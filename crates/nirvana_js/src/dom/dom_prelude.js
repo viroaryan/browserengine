@@ -1739,8 +1739,60 @@
     });
     dval('importNode', function (n, deep) { return n.cloneNode(!!deep); });
     dval('adoptNode', function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; });
-    dval('elementFromPoint', function () { return null; });
-    dval('elementsFromPoint', function () { return []; });
+    // CSSOM View 5.1: hit testing on the painted page. Hits are retargeted against the
+    // scope asking (the document, or a shadow root): a node inside a shadow tree the scope
+    // cannot see is reported as that tree's host, one level out at a time.
+    function retargetTo(el, scope) {
+      for (var i = 0; el && i < 64; i++) {
+        var root = el.getRootNode ? el.getRootNode() : D;
+        if (!root || root === scope || root === D || !root.host) return el;
+        el = root.host;
+      }
+      return el;
+    }
+    function pointArg(v, method, owner) {
+      var n = Number(v);
+      // WebIDL `double`: NaN and the infinities are a TypeError, not a miss.
+      if (!isFinite(n)) throw new TypeError("Failed to execute '" + method + "' on '" + owner + "': The provided double value is non-finite.");
+      return n;
+    }
+    function pointHits(x, y, scope) {
+      var vp = g.__nirvanaViewport ? g.__nirvanaViewport() : [g.innerWidth, g.innerHeight];
+      // Points outside the viewport hit nothing.
+      if (!(x >= 0 && y >= 0 && x <= vp[0] && y <= vp[1])) return [];
+      var raw = g.__nirvanaHitTest ? g.__nirvanaHitTest(x, y) : [], out = [];
+      for (var i = 0; i < raw.length; i++) {
+        var el = retargetTo(raw[i], scope);
+        if (el && out.indexOf(el) < 0) out.push(el);
+      }
+      // The root element is under every point of the viewport.
+      var html = D.documentElement;
+      if (html && out.indexOf(html) < 0) out.push(html);
+      return out;
+    }
+    function pointMethods(target, owner, scopeOf) {
+      function def(name, fn) {
+        try { Object.defineProperty(target, name, { value: fn, writable: true, configurable: true, enumerable: true }); } catch (e) {}
+      }
+      def('elementFromPoint', function elementFromPoint(x, y) {
+        if (arguments.length < 2) throw new TypeError("Failed to execute 'elementFromPoint' on '" + owner + "': 2 arguments required, but only " + arguments.length + " present.");
+        x = pointArg(x, 'elementFromPoint', owner); y = pointArg(y, 'elementFromPoint', owner);
+        var hits = pointHits(x, y, scopeOf(this));
+        return hits.length ? hits[0] : null;
+      });
+      def('elementsFromPoint', function elementsFromPoint(x, y) {
+        if (arguments.length < 2) throw new TypeError("Failed to execute 'elementsFromPoint' on '" + owner + "': 2 arguments required, but only " + arguments.length + " present.");
+        x = pointArg(x, 'elementsFromPoint', owner); y = pointArg(y, 'elementsFromPoint', owner);
+        return pointHits(x, y, scopeOf(this));
+      });
+    }
+    // On the prototypes, so `document.elementFromPoint` is inherited (assert_inherits) and
+    // a shadow root asks with itself as the scope.
+    if (g.Document && g.Document.prototype) pointMethods(g.Document.prototype, 'Document', function () { return D; });
+    else pointMethods(D, 'Document', function () { return D; });
+    if (g.ShadowRoot && g.ShadowRoot.prototype) {
+      pointMethods(g.ShadowRoot.prototype, 'ShadowRoot', function (sr) { return sr && sr.host ? sr : D; });
+    }
     dval('caretRangeFromPoint', function () { return null; });
     dval('getSelection', function () { return g.getSelection(); });
     dval('execCommand', function () { return false; });

@@ -264,6 +264,7 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     let h = handle.clone();
     let el_scroll = host_fn(vm, "__nirvanaElScroll", 1, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        h.flush_layout(super::FlushKind::Layout);
         // `null` when the element has no box (not laid out yet, or `display: none`).
         let Some([cw, ch, sw, sh, clips]) = h.scroll_metrics.borrow().get(&id).copied() else {
             return Ok(Value::Null);
@@ -273,6 +274,18 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(crate::host::array(vm, items))
     });
     global_set(vm, "__nirvanaElScroll", Value::Object(el_scroll));
+    // `__nirvanaHitTest(x, y)`: the elements painted at viewport point (x, y), topmost
+    // first, after bringing layout up to date (`elementsFromPoint`).
+    let h = handle.clone();
+    let hit = host_fn(vm, "__nirvanaHitTest", 2, move |vm, _this, args, _| {
+        let (x, y) = (arg_num(vm, args, 0, f64::NAN), arg_num(vm, args, 1, f64::NAN));
+        if !(x.is_finite() && y.is_finite()) {
+            return crate::dom::element::wrap_all(vm, &h, Vec::new());
+        }
+        let ids = h.elements_at(x as f32, y as f32);
+        crate::dom::element::wrap_all(vm, &h, ids)
+    });
+    global_set(vm, "__nirvanaHitTest", Value::Object(hit));
     // `[naturalWidth, naturalHeight]` of a loaded `<img>`, or `null` before it has loaded.
     let h = handle.clone();
     let img_natural = host_fn(vm, "__nirvanaImgNatural", 1, move |vm, _this, args, _| {
@@ -286,6 +299,7 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     let h = handle.clone();
     let set_el_scroll = host_fn(vm, "__nirvanaSetElScroll", 3, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        h.flush_layout(super::FlushKind::Layout);
         let cur = h.element_scroll.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
         // Before the element has a box, keep the offset as asked: the engine clamps it
         // against the first layout, as a browser's forced layout would.
@@ -485,7 +499,9 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             }
             out
         };
-        if let Some(ref lookup) = *h.computed_style_lookup.borrow()
+        h.flush_layout(super::FlushKind::Style);
+        let lookup = h.computed_style_lookup.borrow().clone();
+        if let Some(lookup) = lookup
             && let Some(val) = lookup(nid, &prop)
         {
             return Ok(js_str(&val));
@@ -598,6 +614,7 @@ fn document_element(dom: &nirvana_dom::DomTree) -> Option<NodeId> {
 
 /// Clamps a page scroll target to `0..=page extent - viewport`, when the page has been laid out.
 fn clamp_page_scroll(h: &DomHandle, x: f32, y: f32) -> (f32, f32) {
+    h.flush_layout(super::FlushKind::Layout);
     let metrics = {
         let dom = h.dom.borrow();
         document_element(&dom).and_then(|html| h.scroll_metrics.borrow().get(&html).copied())

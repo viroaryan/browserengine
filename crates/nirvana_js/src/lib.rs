@@ -30,7 +30,7 @@ pub mod ws;
 
 pub use budget::{BudgetAbort, ScriptBudget};
 pub use console::{LogEntry, LogLevel};
-pub use dom::{DomHandle, ScrollIntent, SharedDom};
+pub use dom::{DomHandle, FlushKind, HitTester, LayoutFlush, LayoutSnapshot, ScrollIntent, SharedDom};
 pub use events::{EventRegistry, EventTargetId};
 pub use permissions::{PageRequests, PermissionState, SitePermissions, WebNotification};
 pub use runtime::JsRuntime;

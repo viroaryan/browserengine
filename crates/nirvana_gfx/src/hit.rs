@@ -75,8 +75,24 @@ fn in_polygon(poly: &[(f32, f32)], (x, y): (f32, f32)) -> bool {
 /// px relative to the viewport's top-left corner, with the page scrolled by
 /// `(scroll_x, scroll_y)`. `None` when no hit area covers the point.
 pub fn hit_test(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32) -> Option<NodeId> {
+    let mut found = None;
+    walk_hits(list, x, y, scroll_x, scroll_y, &mut |node| found = Some(node));
+    found
+}
+
+/// Every node whose hit area covers viewport point `(x, y)`, topmost first, each once
+/// (`document.elementsFromPoint`). Coordinates as in [`hit_test`].
+pub fn hit_test_all(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32) -> Vec<NodeId> {
+    let mut hits = Vec::new();
+    walk_hits(list, x, y, scroll_x, scroll_y, &mut |node| hits.push(node));
+    let mut seen = std::collections::HashSet::new();
+    hits.into_iter().rev().filter(|n| seen.insert(*n)).collect()
+}
+
+/// Calls `hit` with the node of each hit area under the point, in paint order.
+fn walk_hits(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32, hit: &mut dyn FnMut(NodeId)) {
     if !(x.is_finite() && y.is_finite()) {
-        return None;
+        return;
     }
     let (base_x, base_y) = (-scroll_x, -scroll_y);
     let mut fixed_depth = 0u32;
@@ -87,7 +103,6 @@ pub fn hit_test(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32
     // Per open layer: its offset and clip polygon, to test hits inside it.
     // Per open layer: its x and y offsets and, when clipped by a polygon, the polygon.
     let mut layer_info: Vec<LayerHitInfo> = Vec::new();
-    let mut found: Option<NodeId> = None;
 
     for cmd in &list.commands {
         let (raw_ox, raw_oy) = if fixed_depth > 0 {
@@ -174,13 +189,12 @@ pub fn hit_test(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32
                     }
                 });
                 if !outside_shape {
-                    found = Some(*node);
+                    hit(*node);
                 }
             }
             _ => {}
         }
     }
-    found
 }
 
 #[cfg(test)]
@@ -277,6 +291,24 @@ mod tests {
         assert_eq!(hit_test(&list, 10.0, 10.0, 0.0, 0.0), None, "box moved away");
         assert_eq!(hit_test(&list, 210.0, 10.0, 0.0, 0.0), Some(n[0]));
         assert_eq!(hit_test(&list, 280.0, 10.0, 0.0, 0.0), None, "clipped by clip-path");
+    }
+
+    #[test]
+    fn all_hits_come_topmost_first_and_once() {
+        let n = ids(3);
+        let list = DisplayList {
+            commands: vec![
+                hb(0.0, 0.0, 100.0, 100.0, n[0]),
+                hb(0.0, 0.0, 50.0, 50.0, n[1]),
+                // A second fragment of the same node (a wrapped line) counts once.
+                hb(0.0, 0.0, 30.0, 30.0, n[1]),
+                hb(60.0, 60.0, 10.0, 10.0, n[2]),
+            ],
+        };
+        assert_eq!(hit_test_all(&list, 10.0, 10.0, 0.0, 0.0), vec![n[1], n[0]]);
+        assert_eq!(hit_test_all(&list, 65.0, 65.0, 0.0, 0.0), vec![n[2], n[0]]);
+        assert!(hit_test_all(&list, 500.0, 5.0, 0.0, 0.0).is_empty());
+        assert!(hit_test_all(&list, f32::NAN, 5.0, 0.0, 0.0).is_empty());
     }
 
     #[test]

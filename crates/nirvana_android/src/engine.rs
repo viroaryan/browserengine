@@ -93,7 +93,7 @@ struct LayoutKey {
 
 /// The content-box size of every query container (`container-type` other than
 /// `normal`) in a layout tree, keyed by element.
-fn measure_query_containers(styles: &StyleTree, root: Option<&LayoutBox>) -> ContainerSizes {
+pub(crate) fn measure_query_containers(styles: &StyleTree, root: Option<&LayoutBox>) -> ContainerSizes {
     let mut out = ContainerSizes::new();
     let Some(root) = root else {
         return out;
@@ -114,7 +114,7 @@ fn measure_query_containers(styles: &StyleTree, root: Option<&LayoutBox>) -> Con
 }
 
 /// Equal sets of containers whose sizes differ by less than a hundredth of a pixel.
-fn same_container_sizes(a: &ContainerSizes, b: &ContainerSizes) -> bool {
+pub(crate) fn same_container_sizes(a: &ContainerSizes, b: &ContainerSizes) -> bool {
     a.len() == b.len()
         && a.iter().all(|(id, (w, h))| {
             b.get(id).is_some_and(|(w2, h2)| (w - w2).abs() < 0.01 && (h - h2).abs() < 0.01)
@@ -192,6 +192,10 @@ pub struct NirvanaEngine {
     external_stylesheets: Vec<StyleSheet>,
     /// What a script's `getAnimations()` needs to bring styles up to date first.
     style_flush: std::rc::Rc<std::cell::RefCell<StyleFlush>>,
+    /// What scripts' forced style and layout passes need (see `crate::sync_layout`).
+    sync_layout: std::rc::Rc<std::cell::RefCell<crate::sync_layout::SyncLayoutState>>,
+    /// Scripts run in every page before its own (see `add_document_start_script`).
+    document_start_scripts: Vec<String>,
     /// Query container sizes measured by the last layout (`@container`).
     container_sizes: Option<std::sync::Arc<ContainerSizes>>,
     external_stylesheet_sources: Vec<String>,
@@ -222,7 +226,8 @@ pub struct NirvanaEngine {
     hovered_element: Option<NodeId>,
     /// Element named by the URL fragment (`:target`).
     target_element: Option<NodeId>,
-    display_list: Option<DisplayList>,
+    /// Shared with scripts' hit testing (`elementFromPoint`).
+    display_list: Option<std::rc::Rc<DisplayList>>,
     /// Where the last navigation's fetch time went (see `PreparedNavigation::load_breakdown`).
     last_load_breakdown: String,
     /// Web fonts of this page that arrive after its first paint.
@@ -499,6 +504,8 @@ impl NirvanaEngine {
             stylesheets: std::rc::Rc::new(Vec::new()),
             external_stylesheets: Vec::new(),
             style_flush: std::rc::Rc::new(std::cell::RefCell::new(StyleFlush::default())),
+            sync_layout: std::rc::Rc::new(std::cell::RefCell::new(crate::sync_layout::SyncLayoutState::default())),
+            document_start_scripts: Vec::new(),
             container_sizes: None,
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
@@ -1603,7 +1610,7 @@ impl NirvanaEngine {
 
     /// Returns the display list produced by the most recent render pass, if any.
     pub fn display_list(&self) -> Option<&DisplayList> {
-        self.display_list.as_ref()
+        self.display_list.as_deref()
     }
 
     pub fn clear_image_cache(&mut self) {
@@ -1776,6 +1783,7 @@ impl NirvanaEngine {
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
+        self.run_document_start_scripts(&mut js);
 
         let base_url = self.current_url.clone();
         if self.js_enabled {
@@ -2040,6 +2048,7 @@ impl NirvanaEngine {
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
+        self.run_document_start_scripts(&mut js);
 
         let pending = PendingPageScripts {
             js,
@@ -2750,19 +2759,30 @@ impl NirvanaEngine {
             }
         }
         if let Some(ref js) = self.js_runtime {
-            if !layout_reused {
-                let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
-                let mut metrics: HashMap<NodeId, [f32; 5]> = HashMap::new();
-                if let Some(ref root) = layout_root {
-                    collect_js_layout_rects(root, &mut rects);
-                    js.set_sticky_boxes(nirvana_gfx::element_sticky_boxes(root, style_tree));
-                    collect_js_scroll_metrics(root, style_tree, &mut metrics);
-                    // `<html>` reports the viewport and the whole page.
-                    if let Some(html) = document_element_of(&dom) {
-                        let (dw, dh) = calculate_content_extent(root, style_tree, &dom, logical_w);
-                        metrics.insert(html, [logical_w, logical_h, dw.max(logical_w), dh.max(logical_h), 0.0]);
-                    }
+            if !style_reused || !layout_reused {
+                // Scripts now see this frame: forced passes start from here.
+                let shared_version = self.shared_dom.as_ref().and_then(|d| d.try_borrow().ok().map(|d| d.version()));
+                let mut sl = self.sync_layout.borrow_mut();
+                if let Some(v) = shared_version {
+                    sl.frame_published(v, !layout_reused);
                 }
+                sl.viewport = (logical_w, logical_h);
+                sl.element_state = dom.element_state();
+                sl.image_dims = layout_ctx_image_dims.clone();
+                sl.container_sizes = self.container_sizes.clone();
+                sl.scroll_timelines = self.scroll_timelines.clone();
+                sl.max_boxes = max_boxes;
+                sl.mobile_guard = (!self.desktop_mode).then_some(self.site_policy.mobile_bleed_tolerance_px);
+            }
+            if !layout_reused {
+                let geo = layout_root
+                    .as_ref()
+                    .map(|root| crate::sync_layout::script_geometry(root, style_tree, &dom, (logical_w, logical_h)));
+                let (rects, sticky, metrics) = match geo {
+                    Some(g) => (g.rects, g.sticky, g.metrics),
+                    None => Default::default(),
+                };
+                js.set_sticky_boxes(sticky);
                 js.set_layout_rects(rects);
                 js.set_scroll_metrics(metrics);
                 js.set_image_natural_sizes(layout_ctx_image_dims.clone());
@@ -2774,10 +2794,7 @@ impl NirvanaEngine {
             }
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
             if !style_reused {
-                let st_for_js = style_tree_arc.clone();
-                js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
-                    lookup_computed_style_prop(&st_for_js, nid, prop)
-                }));
+                js.set_computed_style_lookup(crate::sync_layout::style_lookup(style_tree_arc.clone()));
             }
         }
 
@@ -2801,8 +2818,20 @@ impl NirvanaEngine {
         }
         self.style_tree = Some(style_tree_arc);
         self.layout_root = layout_root;
-        self.display_list = display_list;
+        self.display_list = display_list.map(std::rc::Rc::new);
         self.dom = Some(dom);
+        self.publish_hit_tester();
+    }
+
+    /// Gives scripts hit testing over the frame just painted (`elementFromPoint`).
+    fn publish_hit_tester(&self) {
+        let Some(ref js) = self.js_runtime else { return };
+        {
+            let mut sl = self.sync_layout.borrow_mut();
+            sl.element_scroll = self.element_scroll.clone();
+        }
+        let Some(list) = self.display_list.clone() else { return };
+        js.set_hit_tester(std::rc::Rc::new(move |x, y, sx, sy| nirvana_gfx::hit::hit_test_all(&list, x, y, sx, sy)));
     }
 
     /// Resolves the opaque viewport canvas colour: root element background propagation.
@@ -4376,6 +4405,9 @@ impl NirvanaEngine {
                 .collect()
         };
         self.budget.reset_stylesheet_usage(sheets.len());
+        let prefix = sheets.len();
+        let mut inline_texts = Vec::new();
+        let mut inline_rebuildable = self.csp_policy.is_none();
         let mut refused_budget = 0usize;
         for (css_text, nonce) in discover_inline_stylesheets(dom) {
             if let Some(ref gate) = gate
@@ -4390,6 +4422,7 @@ impl NirvanaEngine {
                 continue;
             }
             let (vw, vh) = self.css_viewport();
+            inline_texts.push(css_text.clone());
             let key = (vw.to_bits(), vh.to_bits(), css_text);
             let sheet = if let Some(cached) = self.inline_css_cache.get(&key) {
                 cached.clone()
@@ -4404,6 +4437,7 @@ impl NirvanaEngine {
             sheets.push(sheet);
         }
         if refused_budget > 0 {
+            inline_rebuildable = false;
             self.counters.add_budget_truncations(1);
             self.last_budget_report = Some("stylesheet_bytes".to_string());
         }
@@ -4415,11 +4449,13 @@ impl NirvanaEngine {
         if sheets.len() > max_sheets {
             let dropped = sheets.len() - max_sheets;
             sheets.truncate(max_sheets);
+            inline_rebuildable = false;
             self.budget.record_stylesheet_refusals(dropped);
             self.counters.add_budget_truncations(1);
             self.last_budget_report = Some("stylesheets".to_string());
         }
 
+        let before_suffix = sheets.len();
         if let Some(ref auth) = self.author_css {
             sheets.push(auth.clone());
         }
@@ -4430,8 +4466,14 @@ impl NirvanaEngine {
         {
             sheets.push(parse_css(&cosmetic_css));
         }
+        let suffix = sheets.len() - before_suffix;
         self.stylesheets = std::rc::Rc::new(sheets);
         self.style_flush.borrow_mut().sheets = self.stylesheets.clone();
+        {
+            let mut sl = self.sync_layout.borrow_mut();
+            sl.sheets = self.stylesheets.clone();
+            sl.sheet_layout = crate::sync_layout::SheetLayout { prefix, suffix, inline_texts, inline_rebuildable };
+        }
         self.sheets_gen += 1;
         self.register_inline_data_fonts(gate.as_ref());
     }
@@ -5107,6 +5149,42 @@ impl NirvanaEngine {
         res
     }
 
+    /// Adds a script that runs in every page loaded from now on, after the page's
+    /// window and document exist and before any of the page's own scripts (Android
+    /// WebView's `addDocumentStartJavaScript`). The embedder's scripts see the page's
+    /// URL and can wrap or observe the page's APIs. Scripts run in the order added;
+    /// one that throws is reported on the console and the rest still run.
+    pub fn add_document_start_script(&mut self, source: &str) {
+        self.document_start_scripts.push(source.to_string());
+    }
+
+    /// Removes every script added with `add_document_start_script`.
+    pub fn clear_document_start_scripts(&mut self) {
+        self.document_start_scripts.clear();
+    }
+
+    fn run_document_start_scripts(&self, js: &mut nirvana_js::JsRuntime) {
+        if !self.js_enabled {
+            return;
+        }
+        for source in &self.document_start_scripts {
+            if let Err(e) = js.eval(source) {
+                let _ = js.eval(&format!("console.error({})", js_string_literal(&format!("document start script: {e}"))));
+            }
+        }
+    }
+
+    /// Forced style and layout passes scripts ran since the last frame (see
+    /// `crate::sync_layout`).
+    pub fn forced_layout_passes(&self) -> u32 {
+        self.sync_layout.borrow().forced_passes()
+    }
+
+    /// Forced style and layout passes scripts ran since the page loaded.
+    pub fn forced_layout_total(&self) -> u64 {
+        self.sync_layout.borrow().forced_total()
+    }
+
     /// Connects the page's Web Animations API to the CSS animation timeline.
     fn connect_animation_host(&self, js: &nirvana_js::JsRuntime, dom: &std::rc::Rc<std::cell::RefCell<DomTree>>) {
         let timeline = self.css_timeline.clone();
@@ -5116,6 +5194,18 @@ impl NirvanaEngine {
             f.sheets = self.stylesheets.clone();
             f.styled = None;
         }
+        {
+            let mut sl = self.sync_layout.borrow_mut();
+            sl.reset();
+            sl.viewport = self.css_viewport();
+            sl.sheets = self.stylesheets.clone();
+            sl.max_boxes = self.budget.limits().max_layout_boxes;
+            sl.mobile_guard = (!self.desktop_mode).then_some(self.site_policy.mobile_bleed_tolerance_px);
+            sl.image_dims.clear();
+            sl.container_sizes = None;
+            sl.scroll_timelines = None;
+        }
+        crate::sync_layout::connect(js, &self.sync_layout, dom, &timeline);
         let flush = self.style_flush.clone();
         let dom = std::rc::Rc::downgrade(dom);
         js.set_animation_host(std::rc::Rc::new(move |op: &str, args: &[String]| {
@@ -5647,7 +5737,7 @@ impl NirvanaEngine {
                 strip_viewport_clips(&mut list, css_h, doc_h);
                 Some(list)
             }
-            _ => Some(screen_list.clone()),
+            _ => Some((**screen_list).clone()),
         }
     }
 
@@ -5751,7 +5841,7 @@ fn scroll_geometry_for(b: &LayoutBox, st: &StyleTree) -> nirvana_layout::scroll:
 }
 
 /// The `<html>` element.
-fn document_element_of(dom: &DomTree) -> Option<NodeId> {
+pub(crate) fn document_element_of(dom: &DomTree) -> Option<NodeId> {
     dom.children(dom.root_id())
         .into_iter()
         .find(|&c| dom.node_type(c) == Some(NodeType::Element))
@@ -5760,7 +5850,7 @@ fn document_element_of(dom: &DomTree) -> Option<NodeId> {
 /// `[client_width, client_height, scroll_width, scroll_height, clips]` for every element
 /// box. Only scroll containers measure their content; other boxes report their padding
 /// box. `clips` is 1 for a box that clips its overflow.
-fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<NodeId, [f32; 5]>) {
+pub(crate) fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<NodeId, [f32; 5]>) {
     let mut stack = vec![b];
     while let Some(b) = stack.pop() {
         if !matches!(b.box_type, nirvana_layout::box_type::BoxType::PseudoElement { .. })
@@ -5792,7 +5882,7 @@ fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<No
 /// * `overflow-x` other than `visible` on `<html>`, or on `<body>` when `<html>` leaves it
 ///   visible, applies to the viewport (CSS Overflow 3 §3.3); `hidden` or `clip` there means
 ///   the page never scrolls sideways, so the width is the viewport's.
-fn calculate_content_extent(
+pub(crate) fn calculate_content_extent(
     root: &LayoutBox,
     st: &StyleTree,
     dom: &DomTree,
@@ -6229,7 +6319,7 @@ fn shadow_host_tag(dom: &DomTree, node_id: NodeId) -> Option<String> {
     None
 }
 
-fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
+pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
     let mut sheets = Vec::new();
     let mut stack = vec![dom.root_id()];
     while let Some(node_id) = stack.pop() {
@@ -7531,7 +7621,7 @@ fn extract_meta_refresh_url(html: &str) -> Option<String> {
     None
 }
 
-fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {
+pub(crate) fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {
     if !matches!(b.box_type, nirvana_layout::box_type::BoxType::PseudoElement { .. })
         && let Some(id) = b.node_id()
     {
@@ -7567,7 +7657,7 @@ fn format_css_len(l: &nirvana_style::values::Length) -> String {
     }
 }
 
-fn lookup_computed_style_prop(
+pub(crate) fn lookup_computed_style_prop(
     style_tree: &StyleTree,
     nid: NodeId,
     prop: &str,
@@ -7809,4 +7899,24 @@ impl Drop for NirvanaEngine {
         // The tab is gone: its page's MediaSource stores go with it.
         self.close_page_media_sources();
     }
+}
+
+/// `s` as a JavaScript string literal.
+fn js_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }

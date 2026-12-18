@@ -465,6 +465,9 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let h = handle.clone();
         let f = host_fn(vm, "getBoundingClientRect", 0, move |vm, this, _args, _| {
             let id = node_id(vm, &this);
+            if id.is_some() {
+                h.flush_layout(super::FlushKind::Layout);
+            }
             let rect = id.and_then(|id| h.layout_rects.borrow().get(&id).copied());
             // Scrolled ancestor boxes move their content up and left.
             let (ex, ey) = match id {

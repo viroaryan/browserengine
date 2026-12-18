@@ -6,9 +6,15 @@
 //! names. Every page renders in its own child process at 800 x 600, scale 1, so a crash or
 //! hang fails one test and never the run.
 //!
+//! Script tests (pages that load `/resources/testharness.js`) run with `th`: each
+//! subtest scores on its own, as on wpt.fyi, and the harness status (`OK`, `ERROR`,
+//! `TIMEOUT`) is reported per page.
+//!
 //! ```text
 //! wpt_reftest run <wpt-root> <base-url> <dir-or-file>... [--filter SUBSTR] [--out results.tsv]
+//! wpt_reftest th <wpt-root> <base-url> <dir-or-file>... [--filter SUBSTR] [--out results.tsv]
 //! wpt_reftest shot <url> <out.rgba>
+//! wpt_reftest thpage <url> <out.json>
 //! ```
 //!
 //! `<base-url>` serves `<wpt-root>` (for example `python3 -m http.server` in that folder),
@@ -30,8 +36,10 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("shot") if args.len() >= 3 => shot(&args[1], &args[2]),
         Some("run") if args.len() >= 4 => run(&args[1..]),
+        Some("th") if args.len() >= 4 => run_testharness(&args[1..]),
+        Some("thpage") if args.len() >= 3 => th_page(&args[1], &args[2]),
         _ => {
-            eprintln!("usage: wpt_reftest run <wpt-root> <base-url> <dir-or-file>... [--filter S] [--out FILE]\n       wpt_reftest shot <url> <out.rgba>");
+            eprintln!("usage: wpt_reftest run <wpt-root> <base-url> <dir-or-file>... [--filter S] [--out FILE]\n       wpt_reftest th <wpt-root> <base-url> <dir-or-file>... [--filter S] [--out FILE]\n       wpt_reftest shot <url> <out.rgba>");
             2
         }
     };
@@ -175,9 +183,14 @@ enum Shot {
 }
 
 fn render(me: &Path, url: &str, tmp: &Path) -> Shot {
+    child_run(me, "shot", url, tmp)
+}
+
+/// Runs `me <mode> <url> <tmp>` in a child process and reads what it wrote to `tmp`.
+fn child_run(me: &Path, mode: &str, url: &str, tmp: &Path) -> Shot {
     let _ = std::fs::remove_file(tmp);
     let child = Command::new(me)
-        .args(["shot", url, &tmp.to_string_lossy()])
+        .args([mode, url, &tmp.to_string_lossy()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
@@ -334,4 +347,364 @@ fn run(args: &[String]) -> i32 {
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
     0
+}
+
+/// Installed before the page's scripts: once testharness.js has defined its API, asks
+/// for the results when the harness completes and keeps them as JSON in
+/// `window.__wptResult`.
+const HARNESS_HOOK: &str = r#"(function () {
+  var hooked = false, real;
+  function done(tests, status) {
+    var out = [];
+    for (var i = 0; i < tests.length; i++) {
+      out.push([String(tests[i].name), tests[i].status, String(tests[i].message || '')]);
+    }
+    window.__wptResult = JSON.stringify({ status: status.status, message: String(status.message || ''), tests: out });
+  }
+  function hook() {
+    if (hooked || typeof real !== 'function') return;
+    try { real(done); hooked = true; } catch (e) {}
+  }
+  Object.defineProperty(window, 'add_completion_callback', {
+    configurable: true,
+    get: function () { return real; },
+    set: function (v) { real = v; Promise.resolve().then(hook); }
+  });
+  document.addEventListener('DOMContentLoaded', hook);
+  window.addEventListener('load', hook);
+})();"#;
+
+/// The script test page `url`: runs it until the harness completes (with the page's
+/// timers on a simulated clock, so a harness timeout comes in seconds of real time) and
+/// writes the harness result JSON to `out`.
+fn th_page(url: &str, out: &str) -> i32 {
+    let mut engine = NirvanaEngine::new(W, H);
+    engine.set_scale_factor(1.0);
+    engine.set_device_width_layout(true);
+    engine.add_document_start_script(HARNESS_HOOK);
+    if let Err(e) = engine.navigate(url) {
+        eprintln!("load error: {e}");
+        return 3;
+    }
+    engine.render();
+    let started = Instant::now();
+    let result = |e: &mut NirvanaEngine| {
+        e.evaluate_js("typeof window.__wptResult === 'string' ? window.__wptResult : ''")
+            .ok()
+            .filter(|v| !v.is_empty())
+    };
+    // 70 s of page time covers testharness's long timeout (60 s).
+    let mut json = None;
+    for _ in 0..(70_000 / 16) {
+        if let Some(j) = result(&mut engine) {
+            json = Some(j);
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            break;
+        }
+        engine.step_timers(16);
+        if engine.advance_animations() {
+            engine.render();
+        }
+    }
+    let json = json.unwrap_or_else(|| r#"{"status":2,"message":"no harness result","tests":[]}"#.to_string());
+    match std::fs::write(out, json) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("write: {e}");
+            5
+        }
+    }
+}
+
+/// Whether `html` is a testharness.js test page.
+fn is_testharness(html: &str) -> bool {
+    html.contains("/resources/testharness.js") && references(html).is_empty()
+}
+
+const SUBTEST_STATUS: [&str; 5] = ["PASS", "FAIL", "TIMEOUT", "NOTRUN", "PRECONDITION_FAILED"];
+const HARNESS_STATUS: [&str; 4] = ["OK", "ERROR", "TIMEOUT", "PRECONDITION_FAILED"];
+
+/// A harness result: (harness status, message, subtests as (name, status, message)).
+type HarnessResult = (usize, String, Vec<(String, usize, String)>);
+
+/// Reads the JSON `__wptResult` holds. A small reader for its fixed shape: an object
+/// with `status`, `message` and `tests`, a list of `[name, status, message]`.
+fn parse_result(json: &str) -> Option<HarnessResult> {
+    let mut p = JsonReader { s: json.as_bytes(), i: 0 };
+    let v = p.value()?;
+    let Json::Obj(fields) = v else { return None };
+    let get = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    let status = match get("status")? {
+        Json::Num(n) => *n as usize,
+        _ => return None,
+    };
+    let message = match get("message") {
+        Some(Json::Str(m)) => m.clone(),
+        _ => String::new(),
+    };
+    let mut tests = Vec::new();
+    if let Some(Json::Arr(items)) = get("tests") {
+        for item in items {
+            if let Json::Arr(t) = item
+                && let [Json::Str(name), Json::Num(st), rest @ ..] = t.as_slice()
+            {
+                let msg = match rest.first() {
+                    Some(Json::Str(m)) => m.clone(),
+                    _ => String::new(),
+                };
+                tests.push((name.clone(), *st as usize, msg));
+            }
+        }
+    }
+    Some((status, message, tests))
+}
+
+enum Json {
+    Null,
+    Bool,
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+struct JsonReader<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl JsonReader<'_> {
+    fn ws(&mut self) {
+        while self.s.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        self.ws();
+        if self.s.get(self.i) == Some(&c) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn value(&mut self) -> Option<Json> {
+        self.ws();
+        match *self.s.get(self.i)? {
+            b'{' => {
+                self.i += 1;
+                let mut fields = Vec::new();
+                if self.eat(b'}') {
+                    return Some(Json::Obj(fields));
+                }
+                loop {
+                    self.ws();
+                    let Json::Str(k) = self.value()? else { return None };
+                    if !self.eat(b':') {
+                        return None;
+                    }
+                    fields.push((k, self.value()?));
+                    if self.eat(b'}') {
+                        return Some(Json::Obj(fields));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut items = Vec::new();
+                if self.eat(b']') {
+                    return Some(Json::Arr(items));
+                }
+                loop {
+                    items.push(self.value()?);
+                    if self.eat(b']') {
+                        return Some(Json::Arr(items));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.string().map(Json::Str),
+            b't' if self.s[self.i..].starts_with(b"true") => {
+                self.i += 4;
+                Some(Json::Bool)
+            }
+            b'f' if self.s[self.i..].starts_with(b"false") => {
+                self.i += 5;
+                Some(Json::Bool)
+            }
+            b'n' if self.s[self.i..].starts_with(b"null") => {
+                self.i += 4;
+                Some(Json::Null)
+            }
+            _ => {
+                let start = self.i;
+                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || b"+-.eE".contains(c)) {
+                    self.i += 1;
+                }
+                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok().map(Json::Num)
+            }
+        }
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.i += 1;
+        let mut out: Vec<u16> = Vec::new();
+        let mut bytes: Vec<u8> = Vec::new();
+        let flush = |bytes: &mut Vec<u8>, out: &mut Vec<u16>| {
+            out.extend(String::from_utf8_lossy(bytes).encode_utf16());
+            bytes.clear();
+        };
+        loop {
+            let c = *self.s.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => {
+                    flush(&mut bytes, &mut out);
+                    return Some(String::from_utf16_lossy(&out));
+                }
+                b'\\' => {
+                    flush(&mut bytes, &mut out);
+                    let e = *self.s.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'n' => out.push(u16::from(b'\n')),
+                        b't' => out.push(u16::from(b'\t')),
+                        b'r' => out.push(u16::from(b'\r')),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'u' => {
+                            let hex = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;
+                            out.push(u16::from_str_radix(hex, 16).ok()?);
+                            self.i += 4;
+                        }
+                        other => out.push(u16::from(other)),
+                    }
+                }
+                _ => bytes.push(c),
+            }
+        }
+    }
+}
+
+/// One line of a results file: tabs and newlines in names and messages become spaces.
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+fn run_testharness(args: &[String]) -> i32 {
+    let root = PathBuf::from(&args[0]);
+    let base = args[1].trim_end_matches('/').to_string();
+    let mut filter = None;
+    let mut out_file = None;
+    let mut inputs = Vec::new();
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--filter" => {
+                filter = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "--out" => {
+                out_file = args.get(i + 1).cloned();
+                i += 1;
+            }
+            other => inputs.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let me = std::env::current_exe().expect("own path");
+    let tmp_dir = std::env::temp_dir().join(format!("wpt_th_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).expect("temp dir");
+    let mut files = Vec::new();
+    for input in &inputs {
+        collect(&root.join(input), filter.as_deref(), &mut files);
+    }
+    let (mut pages, mut harness_ok, mut sub_pass, mut sub_total) = (0usize, 0usize, 0usize, 0usize);
+    let mut lines = Vec::new();
+    for file in &files {
+        let Ok(html) = std::fs::read_to_string(file) else { continue };
+        if !is_testharness(&html) {
+            continue;
+        }
+        pages += 1;
+        let rel = file.strip_prefix(&root).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        let url = format!("{base}/{rel}");
+        let parsed = match child_run(&me, "thpage", &url, &tmp_dir.join("result.json")) {
+            Shot::Ok(bytes) => parse_result(&String::from_utf8_lossy(&bytes)).ok_or_else(|| "unreadable result".to_string()),
+            Shot::Failed(why) => Err(why),
+        };
+        match parsed {
+            Err(why) => {
+                lines.push(format!("BROKEN\t{rel}\t{}", clean(&why)));
+            }
+            Ok((status, message, tests)) => {
+                let hs = HARNESS_STATUS.get(status).copied().unwrap_or("ERROR");
+                if status == 0 {
+                    harness_ok += 1;
+                }
+                lines.push(format!("{hs}\t{rel}\t{}", clean(&message)));
+                for (name, st, msg) in tests {
+                    sub_total += 1;
+                    if st == 0 {
+                        sub_pass += 1;
+                    }
+                    let ss = SUBTEST_STATUS.get(st).copied().unwrap_or("FAIL");
+                    lines.push(format!("{ss}\t{rel} | {}\t{}", clean(&name), clean(&msg)));
+                }
+            }
+        }
+        if let Some(last) = lines.last() {
+            println!("{last}");
+        }
+    }
+    println!(
+        "TOTAL\tpages {pages}\tharness ok {harness_ok}\tsubtests {sub_pass}/{sub_total}\t{:.1}%",
+        if sub_total > 0 { sub_pass as f64 * 100.0 / sub_total as f64 } else { 0.0 }
+    );
+    if let Some(out) = out_file
+        && let Ok(mut f) = std::fs::File::create(out)
+    {
+        for l in &lines {
+            let _ = writeln!(f, "{l}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_harness_result() {
+        let json = r#"{"status":0,"message":"","tests":[["a \"b\"",0,""],["c\u00e9",1,"assert_equals: expected 1 but got 2"]]}"#;
+        let (status, _, tests) = parse_result(json).expect("parses");
+        assert_eq!(status, 0);
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].0, "a \"b\"");
+        assert_eq!(tests[1], ("c\u{e9}".to_string(), 1, "assert_equals: expected 1 but got 2".to_string()));
+    }
+
+    #[test]
+    fn rejects_broken_json() {
+        assert!(parse_result("{\"status\":").is_none());
+        assert!(parse_result("[]").is_none());
+    }
+
+    #[test]
+    fn spots_testharness_pages() {
+        assert!(is_testharness(r#"<script src="/resources/testharness.js"></script>"#));
+        assert!(!is_testharness(r#"<link rel="match" href="a-ref.html"><script src="/resources/testharness.js"></script>"#));
+        assert!(!is_testharness("<p>reftest</p>"));
+    }
 }

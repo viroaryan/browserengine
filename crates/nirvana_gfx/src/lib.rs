@@ -24,6 +24,7 @@ mod sticky;
 pub use sticky::element_sticky_boxes;
 pub mod svg;
 pub mod tile_compositor;
+pub mod transform_geometry;
 pub mod webp_anim;
 
 pub use builder::{

@@ -377,6 +377,21 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes hit testing over the page as painted, for `elementFromPoint`.
+    pub fn set_hit_tester(&self, tester: crate::dom::HitTester) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.hit_tester.borrow_mut() = Some(tester);
+        }
+    }
+
+    /// Connects the engine's forced style and layout pass: geometry and style reads made
+    /// after the page changed run it first, so they see the change.
+    pub fn set_layout_flush(&self, flush: crate::dom::LayoutFlush) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.layout_flush.borrow_mut() = Some(flush);
+        }
+    }
+
     /// Installs a live `StyleTree`-backed computed property lookup for `window.getComputedStyle(el)`.
     pub fn set_computed_style_lookup(&self, lookup: crate::dom::ComputedStyleLookup) {
         if let Some(ref handle) = self.dom_handle {

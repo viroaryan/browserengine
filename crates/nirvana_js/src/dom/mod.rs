@@ -38,6 +38,43 @@ pub type ComputedStyleLookup = Rc<dyn Fn(NodeId, &str) -> Option<String>>;
 /// string arguments in, a string (JSON or an id) out. See `nirvana_style::web_animations`.
 pub type AnimationHost = Rc<dyn Fn(&str, &[String]) -> String>;
 
+/// How much of the rendering pipeline a script read needs brought up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlushKind {
+    /// Computed styles only (`getComputedStyle`).
+    Style,
+    /// Styles and box geometry (`getBoundingClientRect`, `offsetWidth`, `scrollHeight`).
+    Layout,
+}
+
+/// What a forced style or layout pass hands to scripts. Fields left `None` keep the
+/// geometry from the last pass (a style flush leaves the boxes alone).
+#[derive(Default)]
+pub struct LayoutSnapshot {
+    /// Border boxes `[x, y, width, height, is_fixed]`, as in [`DomHandle::layout_rects`].
+    pub rects: Option<HashMap<NodeId, [f32; 5]>>,
+    /// Sticky boxes inside element scrollers, as in [`DomHandle::sticky_boxes`].
+    pub sticky: Option<HashMap<NodeId, (NodeId, nirvana_core::sticky::StickyBox)>>,
+    /// Scroll metrics, as in [`DomHandle::scroll_metrics`].
+    pub metrics: Option<HashMap<NodeId, [f32; 5]>>,
+    /// The computed style lookup of the fresh style pass.
+    pub computed_style: Option<ComputedStyleLookup>,
+    /// Hit testing over the fresh layout.
+    pub hit_tester: Option<HitTester>,
+}
+
+/// What is painted at a viewport point `(x, y)` in CSS px with the page scrolled by
+/// `(scroll_x, scroll_y)`: every node whose hit area covers it, topmost first (text
+/// nodes included). Built by the engine from the painted page, so stacking, clips,
+/// transforms and `pointer-events` count.
+pub type HitTester = Rc<dyn Fn(f32, f32, f32, f32) -> Vec<NodeId>>;
+
+/// The engine's forced style and layout pass (HTML's "update the rendering" run early, as
+/// browsers do when a script reads geometry after changing the page). `None` when the
+/// last pass is still current, or when the engine declines (a page that forces layout
+/// in a loop runs out of its per-frame allowance and reads the last geometry).
+pub type LayoutFlush = Rc<dyn Fn(FlushKind) -> Option<LayoutSnapshot>>;
+
 #[derive(Clone)]
 pub struct DomHandle {
     pub dom: SharedDom,
@@ -80,6 +117,12 @@ pub struct DomHandle {
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
     /// The engine's animation timeline, once the engine installs it.
     pub animation_host: Rc<RefCell<Option<AnimationHost>>>,
+    /// Hit testing over the page as last laid out, for `elementFromPoint`.
+    pub hit_tester: Rc<RefCell<Option<HitTester>>>,
+    /// The engine's forced style and layout pass, once the engine installs it.
+    pub layout_flush: Rc<RefCell<Option<LayoutFlush>>>,
+    /// Set while a forced pass runs, so a read it causes does not start another.
+    layout_flushing: Rc<Cell<bool>>,
     /// Backing `DocumentFragment` nodes for `<template>.content`, cloned deeply by `cloneNode(true)`.
     pub template_contents: Rc<RefCell<HashMap<NodeId, NodeId>>>,
     /// Names the WindowProperties object currently exposes (`window.someId`).
@@ -122,6 +165,9 @@ impl DomHandle {
             element_scroll_dirty: Rc::new(Cell::new(false)),
             computed_style_lookup: Rc::new(RefCell::new(None)),
             animation_host: Rc::new(RefCell::new(None)),
+            hit_tester: Rc::new(RefCell::new(None)),
+            layout_flush: Rc::new(RefCell::new(None)),
+            layout_flushing: Rc::new(Cell::new(false)),
             template_contents: Rc::new(RefCell::new(HashMap::new())),
             named: Rc::new(named::NamedProps::default()),
         }
@@ -129,6 +175,65 @@ impl DomHandle {
 }
 
 impl DomHandle {
+    /// Brings styles (and, for [`FlushKind::Layout`], box geometry) up to date before a
+    /// script reads them, so a read right after a change sees the change. Returns whether
+    /// anything new was published.
+    pub fn flush_layout(&self, kind: FlushKind) -> bool {
+        let Some(flush) = self.layout_flush.borrow().clone() else { return false };
+        if self.layout_flushing.replace(true) {
+            return false;
+        }
+        let snapshot = flush(kind);
+        self.layout_flushing.set(false);
+        let Some(snap) = snapshot else { return false };
+        self.publish_layout(snap);
+        true
+    }
+
+    /// Replaces the geometry and styles scripts read with `snap`'s (fields it leaves
+    /// `None` stay as they are).
+    pub fn publish_layout(&self, snap: LayoutSnapshot) {
+        if let Some(rects) = snap.rects {
+            *self.layout_rects.borrow_mut() = rects;
+        }
+        if let Some(sticky) = snap.sticky {
+            *self.sticky_boxes.borrow_mut() = sticky;
+        }
+        if let Some(metrics) = snap.metrics {
+            *self.scroll_metrics.borrow_mut() = metrics;
+        }
+        if let Some(lookup) = snap.computed_style {
+            *self.computed_style_lookup.borrow_mut() = Some(lookup);
+        }
+        if let Some(tester) = snap.hit_tester {
+            *self.hit_tester.borrow_mut() = Some(tester);
+        }
+    }
+
+    /// The elements painted at viewport point `(x, y)`, topmost first, each once: text
+    /// hits count as their parent element. Empty before the page is laid out.
+    pub fn elements_at(&self, x: f32, y: f32) -> Vec<NodeId> {
+        self.flush_layout(FlushKind::Layout);
+        let Some(tester) = self.hit_tester.borrow().clone() else { return Vec::new() };
+        let (sx, sy) = *self.scroll_offset.borrow();
+        let hits = tester(x, y, sx, sy);
+        let dom = self.dom.borrow();
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for mut id in hits {
+            while dom.node_type(id).is_some_and(|t| t != nirvana_dom::NodeType::Element) {
+                match dom.parent(id) {
+                    Some(p) => id = p,
+                    None => break,
+                }
+            }
+            if dom.node_type(id) == Some(nirvana_dom::NodeType::Element) && seen.insert(id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
     /// Every JS object this handle keeps alive: node wrappers and shared natives.
     pub(crate) fn roots(&self, out: &mut Vec<ObjRef>) {
         out.extend(self.node_wrappers.borrow().values().copied());

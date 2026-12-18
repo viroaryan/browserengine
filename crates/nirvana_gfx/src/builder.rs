@@ -768,7 +768,6 @@ fn compositing_layer(
     b: &LayoutBox,
     s: &nirvana_style::values::ComputedValues,
 ) -> Option<Option<crate::display_list::Layer>> {
-    use nirvana_style::effects as fx;
     let needs = !s.transform_ops.is_empty()
         || !s.filters.is_empty()
         || s.clip_path.is_some()
@@ -778,24 +777,7 @@ fn compositing_layer(
     }
     let bb = b.dimensions.border_box();
     let (w, h) = (bb.width(), bb.height());
-    let matrix = if s.transform_ops.is_empty() && s.parent_perspective <= 0.0 {
-        None
-    } else {
-        // `transform-box: content-box` measures the origin and percentages on the content
-        // box; every other value means the border box for a CSS box.
-        let rb = if s.transform_box == 1 { b.dimensions.content } else { bb };
-        let ox = rb.x() + fx::resolve(&s.transform_origin.0, rb.width());
-        let oy = rb.y() + fx::resolve(&s.transform_origin.1, rb.height());
-        let local = fx::compose(&s.transform_ops, rb.width(), rb.height());
-        let mut m = fx::mat_mul(&fx::translate3d(ox, oy, 0.0), &fx::mat_mul(&local, &fx::translate3d(-ox, -oy, 0.0)));
-        if s.parent_perspective > 0.0 && !s.transform_ops.is_empty() {
-            // Seen through the parent's perspective, from the centre of this box.
-            let (cx, cy) = (bb.x() + w * 0.5, bb.y() + h * 0.5);
-            let p = fx::TransformOp::Perspective(s.parent_perspective).matrix(0.0, 0.0);
-            let pm = fx::mat_mul(&fx::translate3d(cx, cy, 0.0), &fx::mat_mul(&p, &fx::translate3d(-cx, -cy, 0.0)));
-            m = fx::mat_mul(&pm, &m);
-        }
-        let f = fx::flatten(&m);
+    let matrix = if let Some(f) = crate::transform_geometry::layer_matrix(b, s) {
         if s.backface_hidden {
             // Facing away when the projected box winds the other way round.
             let proj = |x: f32, y: f32| {
@@ -817,6 +799,8 @@ fn compositing_layer(
             && f[6].abs() < 1e-7
             && f[7].abs() < 1e-7;
         (!identity).then_some(f)
+    } else {
+        None
     };
     let clip = s
         .clip_path
@@ -2079,9 +2063,18 @@ fn paint_list_marker(
     let font = &style.font;
     let width = nirvana_font::measure_run(font, &marker, font_size, 0.0);
     let content = layout_box.dimensions.content;
+    let origin = Point::new((content.x() - width - 6.0).max(0.0), content.y());
+    // The marker box belongs to its list item (CSS Lists §3.1), so a tap or
+    // `elementFromPoint` on an outside bullet lands on the `<li>`, not the list around it.
+    if !style.pointer_events_none && width > 0.0 {
+        list.push(DisplayCommand::HitBox {
+            rect: Rect::new(origin.x, origin.y, width + 6.0, font_size * 1.2),
+            node: id,
+        });
+    }
     list.push(DisplayCommand::Text {
         text: marker,
-        origin: Point::new((content.x() - width - 6.0).max(0.0), content.y()),
+        origin,
         color: style.painted_color(),
         font_size,
         font: font.clone(),

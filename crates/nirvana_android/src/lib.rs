@@ -26,6 +26,7 @@ pub mod sandbox;
 pub mod scroll_timelines;
 pub mod smooth_scroll_sched;
 pub mod surface;
+pub mod sync_layout;
 pub mod tabs;
 pub mod web_platform_bridge;
 
