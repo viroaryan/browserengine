@@ -198,3 +198,24 @@ fn the_generated_programs_actually_reach_the_jit() {
         .count();
     assert!(reached >= 30, "only {reached} of 40 generated programs were JIT-compiled");
 }
+
+#[test]
+fn loops_that_pause_for_the_budget_resume_with_their_state() {
+    // Each loop runs past one budget slice (16,384 back edges), so the compiled code pauses
+    // and resumes. A resume used to re-enter the loop header before the back edge's phi
+    // moves ran: `for (i < a.length) a[i] = i` over a typed array then never finished.
+    let programs = [
+        "function g(){var a=new Uint8Array(100000); for (var i=0;i<a.length;i++) a[i]=i; return a[99999]+a[40000]} g()",
+        "function g(d,s){var dv=new Uint8Array(d), sv=new Uint8Array(s); for (var i=0;i<sv.length;i++) dv[i]=sv[i]+1; return dv[sv.length-1]} g(new ArrayBuffer(70000), new ArrayBuffer(70000))",
+        "function g(){var a=0,b=1; for (var i=0;i<50000;i++){var t=(a+b)%1000003; a=b; b=t;} return a+':'+b} g()",
+        "function g(){var x=new Float64Array(40000), s=0; for (var i=0;i<x.length;i++){x[i]=i*0.5;} for (var j=x.length-1;j>=0;j--) s+=x[j]; return s} g()",
+        "function g(){var n=0, i=0; do { n=(n*31+i)|0; i++; } while (i<60000); return n} g()",
+        "function g(){var s=0; for (var i=0;i<300;i++) for (var j=0;j<300;j++) s=(s+i*j)%65521; return s} g()",
+    ];
+    for src in programs {
+        let interp = run(src.to_string(), Mode::Interp);
+        assert!(!interp.starts_with("ERROR") && interp != "PANIC", "{src}: {interp}");
+        assert_eq!(run(src.to_string(), Mode::Tier1), interp, "tier 1: {src}");
+        assert_eq!(run(src.to_string(), Mode::Tier2), interp, "tier 2: {src}");
+    }
+}

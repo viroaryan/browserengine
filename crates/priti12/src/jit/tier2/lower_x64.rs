@@ -615,7 +615,17 @@ pub fn lower_x64(func: &IrFunc, alloc: &RegAllocResult) -> (Vec<u8>, T2Layout) {
         let next_bb = alloc.block_order.get(bidx + 1).copied();
         let block = func.block(bb);
 
-        for inst in &block.insts {
+        // The budget check sits at the top of the loop header, not on the back edge: a
+        // resumed run re-enters at the header label, where every live value (the header's
+        // phis included) is already in its location. A check on the back edge would resume
+        // before that edge's phi moves ran, re-reading stale or reused locations (a loop
+        // with `i < a.length` then never finished).
+        let header_check = block.resume_id.map(|rid| IrInst {
+            dst: None,
+            ty: IrType::Undef,
+            op: IrOp::BudgetCheck { resume_id: rid, is_self_rec: func.uses_self_call },
+        });
+        for inst in header_check.iter().chain(block.insts.iter().filter(|i| !matches!(i.op, IrOp::BudgetCheck { .. }))) {
             emit_inst(
                 &mut a,
                 func,
