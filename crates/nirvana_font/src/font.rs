@@ -71,6 +71,11 @@ impl Font {
         Self::from_bytes_index(data, 0)
     }
 
+    /// The sfnt bytes this font was parsed from and its index in a collection.
+    pub fn sfnt_data(&self) -> (&Arc<Vec<u8>>, u32) {
+        (&self.raw_bytes, self.collection_index)
+    }
+
     /// Parses a font face at `collection_index` from TTF/OTF/TTC bytes.
     pub fn from_bytes_index(data: &[u8], collection_index: u32) -> Result<Self, &'static str> {
         let settings = FontSettings {

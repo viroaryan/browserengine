@@ -90,11 +90,15 @@ pub struct SyncLayoutState {
     forced: (u32, f32),
     /// Forced passes since the page loaded.
     forced_total: u64,
+    /// The font registry generation the recorded geometry was measured with. A web font
+    /// that finishes loading changes text metrics without changing the DOM version.
+    font_gen: u64,
 }
 
 impl SyncLayoutState {
     /// Called once per frame: the frame published fresh geometry for DOM `version`.
     pub fn frame_published(&mut self, version: u64, layout: bool) {
+        self.font_gen = nirvana_font::font_generation();
         self.styled = Some(version);
         if layout {
             self.laid_out = Some(version);
@@ -251,6 +255,14 @@ pub fn force(
     let live = dom.try_borrow().ok()?;
     let version = live.version();
     let mut s = state.try_borrow_mut().ok()?;
+    let font_gen = nirvana_font::font_generation();
+    if s.font_gen != font_gen {
+        // A font loaded since the geometry scripts saw was measured: measure again.
+        s.font_gen = font_gen;
+        s.styled = None;
+        s.laid_out = None;
+        s.fresh_style = None;
+    }
     let seen = match kind {
         FlushKind::Style => s.styled,
         FlushKind::Layout => s.laid_out,

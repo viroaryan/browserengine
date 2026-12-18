@@ -3,6 +3,7 @@
 
 pub mod color;
 pub mod color_emoji_fonts;
+pub mod css_font_loading;
 pub mod font;
 pub mod indic_scripts;
 pub mod intl_shaping_bidi;
@@ -26,7 +27,9 @@ pub use run::{
     PlacedGlyph, font_for_char, line_break_opportunities, measure_run, measure_run_directed,
     rasterize_run, rasterize_run_directed, space_width,
 };
-pub use webfont::register_web_font;
+pub use webfont::{
+    WebFontCheck, check_web_font, register_local_alias, register_script_font, register_web_font, unregister_script_font,
+};
 pub use color_emoji_fonts::{
     Affine2x3, BigGlyphMetrics, BitmapStrike, CbdtCblcDecoder, CbdtError, CbdtGlyphSpec,
     CbdtStrikeSpec, CbdtTable, CblcCbdtBuilder, CblcIndexSubTable, CblcTable, ClipBox,

@@ -165,7 +165,7 @@ fn make_non_compressible_tile(seed: u8) -> TileBuffer {
         *byte = seed.wrapping_add((i.wrapping_mul(37) ^ (i >> 3)) as u8);
     }
     // Force opaque alpha so it's deterministic
-    for px in raw.chunks_exact_mut(4) {
+    for px in raw.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     let buf = TileBuffer::from_rgba(256, 256, &raw, ContentEpoch(1));
@@ -349,7 +349,7 @@ fn s03_backdrop_blur_cache_avoids_cpu_readback_on_scroll_hits() {
 #[test]
 fn s03_rounded_backdrop_upsample_preserves_outside_pixels() {
     let mut src = vec![0u8; 64 * 64 * 4];
-    for px in src.chunks_exact_mut(4) {
+    for px in src.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[200, 100, 50, 255]);
     }
     let surf = DownsampledBlurSurface::compute(&src, 64, 64, TileRect::new(0, 0, 64, 64), radius_to_q8(8.0));

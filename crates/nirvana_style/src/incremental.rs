@@ -2509,6 +2509,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.max_height != new.max_height
         || f32_ne(old.aspect_ratio, new.aspect_ratio)
         || old.min_width_fit_content != new.min_width_fit_content
+        || old.width_fit_content != new.width_fit_content
         || old.min_height_content != new.min_height_content
         || old.max_height_content != new.max_height_content
         || old.object_fit != new.object_fit
@@ -2561,6 +2562,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.align_center != new.align_center
         || old.align_end != new.align_end
         || old.align_start != new.align_start
+        || old.align_items_baseline != new.align_items_baseline
         || old.align_content_center != new.align_content_center
         || old.align_content_end != new.align_content_end
         || old.align_content_start != new.align_content_start

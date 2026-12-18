@@ -131,10 +131,7 @@ impl<'a> Lexer<'a> {
     /// Whether the next code points start an identifier.
     fn starts_ident(&self, off: usize) -> bool {
         match self.peek(off) {
-            Some('-') => match self.peek(off + 1) {
-                Some(c) if is_name_start(c) || c == '-' => true,
-                _ => false,
-            },
+            Some('-') => matches!(self.peek(off + 1), Some(c) if is_name_start(c) || c == '-'),
             Some(c) => is_name_start(c),
             None => false,
         }

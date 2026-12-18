@@ -1405,7 +1405,7 @@ pub fn create_image_bitmap(
 }
 
 fn premultiply_rgba_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 255 {
             continue;
@@ -1423,7 +1423,7 @@ fn premultiply_rgba_in_place(buf: &mut [u8]) {
 }
 
 fn unpremultiply_rgba_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 0 || a == 255 {
             continue;

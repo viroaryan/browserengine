@@ -3143,7 +3143,7 @@ pub fn tonemap_hdr_to_srgb(
         TransferFunction::Hlg => 1000.0 / sdr_white_nits.max(80.0),
         _ => 1.0,
     };
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
         let mut r = transfer.to_linear(px[0] as f32 / 255.0) * scale;
         let mut g = transfer.to_linear(px[1] as f32 / 255.0) * scale;
         let mut b = transfer.to_linear(px[2] as f32 / 255.0) * scale;

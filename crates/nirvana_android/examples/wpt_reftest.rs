@@ -270,10 +270,9 @@ fn script_test_page(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let (stem, page_ext) = if let Some(stem) = name.strip_suffix(".any.js") {
         (stem, ".any.html")
-    } else if let Some(stem) = name.strip_suffix(".window.js") {
-        (stem, ".window.html")
     } else {
-        return None;
+        let stem = name.strip_suffix(".window.js")?;
+        (stem, ".window.html")
     };
     if page_ext == ".any.html" {
         let source = std::fs::read_to_string(path).ok()?;
@@ -453,6 +452,11 @@ fn th_page(url: &str, out: &str) -> i32 {
         }
         if started.elapsed() > Duration::from_secs(20) {
             break;
+        }
+        // Worker threads run on real time: keep the page clock from racing ahead of them,
+        // or a test's own timeout fires before a worker has started.
+        if engine.live_workers() > 0 {
+            std::thread::sleep(Duration::from_millis(16));
         }
         engine.step_timers(16);
         if engine.advance_animations() {

@@ -440,7 +440,7 @@ fn average_color(image: &crate::image::DecodedImage) -> Option<nirvana_core::col
         return None;
     }
     let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
-    for p in image.rgba_pixels.chunks_exact(4) {
+    for p in image.rgba_pixels.as_chunks::<4>().0.iter() {
         let al = u64::from(p[3]);
         r += u64::from(p[0]) * al;
         g += u64::from(p[1]) * al;

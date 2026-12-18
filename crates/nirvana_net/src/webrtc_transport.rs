@@ -681,11 +681,11 @@ impl Aes128 {
     /// Encrypt a single 16-byte block in place.
     pub fn encrypt_block(&self, block: &mut [u8; 16]) {
         Self::add_round_key(block, &self.round_keys[0]);
-        for round in 1..10 {
+        for rk in &self.round_keys[1..10] {
             Self::sub_bytes(block);
             Self::shift_rows(block);
             Self::mix_columns(block);
-            Self::add_round_key(block, &self.round_keys[round]);
+            Self::add_round_key(block, rk);
         }
         Self::sub_bytes(block);
         Self::shift_rows(block);

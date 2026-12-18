@@ -1127,7 +1127,7 @@ impl PaintSurface {
     }
 
     pub fn fill(&mut self, color: Rgba8) {
-        for chunk in self.pixels.chunks_exact_mut(4) {
+        for chunk in self.pixels.as_chunks_mut::<4>().0.iter_mut() {
             chunk[0] = color.r;
             chunk[1] = color.g;
             chunk[2] = color.b;
@@ -1210,7 +1210,7 @@ impl PaintSurface {
     /// Count pixels whose color differs from `bg`.
     pub fn count_pixels_differing_from(&self, bg: Rgba8) -> usize {
         let mut count = 0;
-        for chunk in self.pixels.chunks_exact(4) {
+        for chunk in self.pixels.as_chunks::<4>().0.iter() {
             if chunk[0] != bg.r || chunk[1] != bg.g || chunk[2] != bg.b || chunk[3] != bg.a {
                 count += 1;
             }

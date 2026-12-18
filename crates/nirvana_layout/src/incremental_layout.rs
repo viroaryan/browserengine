@@ -2850,9 +2850,7 @@ impl LayoutDirtyTree {
 
     /// Resets all dirty flags and scheduled roots.
     pub fn clear_all(&mut self) {
-        for f in &mut self.flags {
-            *f = LayoutDirtyFlags::NONE;
-        }
+        self.flags.fill(LayoutDirtyFlags::NONE);
         self.dirty_count = 0;
         self.scheduled_roots.clear();
         self.scheduled_root_set.clear();

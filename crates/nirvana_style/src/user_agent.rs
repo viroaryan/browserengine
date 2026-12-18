@@ -15,10 +15,27 @@ dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup {
     display: block;
 }
 
-head, script, style, noscript, link, meta, title, template, datalist, dialog, desc,
+head, script, style, noscript, link, meta, title, template, datalist, desc,
 defs, symbol, clippath, lineargradient, radialgradient, metadata, mask, option, optgroup,
 source, area, track, param, base, col, colgroup, rp {
     display: none;
+}
+
+dialog:not([open]) {
+    display: none;
+}
+
+dialog {
+    position: absolute;
+    left: 0;
+    right: 0;
+    width: fit-content;
+    height: fit-content;
+    margin: auto;
+    border: solid;
+    padding: 1em;
+    background-color: canvas;
+    color: canvastext;
 }
 
 template[shadowrootmode], template[shadowroot] {

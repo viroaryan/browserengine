@@ -36,7 +36,6 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Aryan <@viroaryan>"]
 license = "LicenseRef-Nirvana-Proprietary"
-license-file = "LICENSE"
 publish = false
 
 [workspace.lints.rust]

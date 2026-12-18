@@ -2482,7 +2482,7 @@ impl ImageLoadLifecycleManager {
         img.decoded_bytes = decoded_bytes;
         img.mime_type = mime_type;
 
-        let pending_promises: Vec<DecodePromiseId> = img.pending_decode_promises.drain(..).collect();
+        let pending_promises: Vec<DecodePromiseId> = std::mem::take(&mut img.pending_decode_promises);
         let node_id = img.node_id;
         let current_src = img.current_src.clone();
         let callbacks = img.onload_callbacks.clone();
@@ -2531,7 +2531,7 @@ impl ImageLoadLifecycleManager {
         img.natural_height = 0;
         img.decoded_bytes = 0;
 
-        let pending_promises: Vec<DecodePromiseId> = img.pending_decode_promises.drain(..).collect();
+        let pending_promises: Vec<DecodePromiseId> = std::mem::take(&mut img.pending_decode_promises);
         let node_id = img.node_id;
         let attempted_src = img.current_src.clone();
         let callbacks = img.onerror_callbacks.clone();
@@ -2582,7 +2582,7 @@ impl ImageLoadLifecycleManager {
             };
             let selected = select_best_image_source(&img.src, &img.srcset, viewport_width, dpr);
             img.request_generation += 1;
-            let stale: Vec<DecodePromiseId> = img.pending_decode_promises.drain(..).collect();
+            let stale: Vec<DecodePromiseId> = std::mem::take(&mut img.pending_decode_promises);
 
             if selected.is_empty() {
                 img.current_src.clear();

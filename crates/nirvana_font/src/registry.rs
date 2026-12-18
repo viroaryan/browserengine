@@ -467,6 +467,17 @@ impl FontRegistry {
         ))
     }
 
+    /// The face a `local()` font source names: an exact family match among the system
+    /// and already-registered faces, closest to `weight` / `italic`. Generic families and
+    /// family substitutes do not count, since `local()` names one installed face.
+    pub fn local_face(&self, family: &str, weight: u16, italic: bool) -> Option<Arc<FontFace>> {
+        let key = normalize_family(family);
+        if key.is_empty() {
+            return None;
+        }
+        self.resolve_in_family(&key, weight, italic).map(|r| r.face)
+    }
+
     /// Draws a variable font at the requested weight and the normal width (CSS
     /// `font-stretch: 100%`) instead of its default instance, the way a browser does.
     fn instantiate(&self, r: ResolvedFont, weight: u16) -> ResolvedFont {
@@ -766,6 +777,40 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     }
     // Bumped after the face is in, so a reader that sees the new value also sees the face.
     FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Puts `face` in the registry, replacing a face already there with the same family,
+/// weight and style: the last `FontFace` added wins, as in a CSS font face set.
+pub(crate) fn replace_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
+    let reg = registry();
+    if let Ok(mut map) = reg.loaded.lock() {
+        let entry = map.entry(normalized_key.to_string()).or_default();
+        entry.retain(|f| !(f.weight == face.weight && f.italic == face.italic));
+        entry.push(face);
+        entry.sort_by_key(|f| f.weight);
+    }
+    FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Takes out the face registered under `normalized_key` with this weight and style whose
+/// font data is `sfnt`. Returns whether one was there.
+pub(crate) fn remove_dynamic_face(normalized_key: &str, weight: u16, italic: bool, sfnt: &[u8]) -> bool {
+    let reg = registry();
+    let mut removed = false;
+    if let Ok(mut map) = reg.loaded.lock()
+        && let Some(entry) = map.get_mut(normalized_key)
+    {
+        let before = entry.len();
+        entry.retain(|f| !(f.weight == weight && f.italic == italic && f.font.sfnt_data().0.as_slice() == sfnt));
+        removed = entry.len() != before;
+        if entry.is_empty() {
+            map.remove(normalized_key);
+        }
+    }
+    if removed {
+        FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    removed
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ fn brute(w: u32, h: u32, poly: &[(f32, f32)]) -> Vec<u8> {
 }
 
 fn alphas(px: &[u8]) -> Vec<u8> {
-    px.chunks_exact(4).map(|p| p[3]).collect()
+    px.as_chunks::<4>().0.iter().map(|p| p[3]).collect()
 }
 
 fn layer(w: u32, h: u32) -> Vec<u8> {

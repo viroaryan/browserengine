@@ -732,6 +732,9 @@ pub struct ComputedValues {
     pub flex_shrink: f32,
     pub flex_shrink_zero: bool,
     pub min_width_fit_content: bool,
+    /// `width: fit-content | max-content`: an auto-like width that shrinks to the content
+    /// (capped at the available width) instead of filling the containing block.
+    pub width_fit_content: bool,
     /// `min-height: min-content | max-content | fit-content`: the box's content height.
     pub min_height_content: bool,
     /// `max-height: min-content | max-content | fit-content` (the content height caps it).
@@ -752,6 +755,9 @@ pub struct ComputedValues {
     /// `align-items: flex-start | start | self-start | baseline`: items keep their own
     /// cross size instead of stretching to the line.
     pub align_start: bool,
+    /// `align-items: baseline | first baseline | last baseline` (a subset of
+    /// `align_start`): flex layout aligns these items by their baselines.
+    pub align_items_baseline: bool,
     /// The `safe` overflow keyword on `align-items`, `align-self` and `justify-content`:
     /// a box that would overflow its container is aligned to the start instead.
     pub align_items_safe: bool,
@@ -1203,6 +1209,7 @@ impl Default for ComputedValues {
             flex_shrink: 1.0,
             flex_shrink_zero: false,
             min_width_fit_content: false,
+            width_fit_content: false,
             min_height_content: false,
             max_height_content: false,
             flex_wrap_balance: false,
@@ -1225,6 +1232,7 @@ impl Default for ComputedValues {
             justify_items_end: false,
             align_end: false,
             align_start: false,
+            align_items_baseline: false,
             align_items_safe: false,
             align_self_safe: false,
             justify_content_safe: false,

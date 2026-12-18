@@ -5526,6 +5526,16 @@ impl NirvanaEngine {
         changed
     }
 
+    /// Live dedicated and shared worker threads of the page's realm. They run on real
+    /// time, so a host that steps the page's clock faster than real time (a test
+    /// runner) paces its steps while any are alive.
+    pub fn live_workers(&self) -> usize {
+        self.js_runtime.as_ref().map_or(0, |js| {
+            let stats = js.worker_stats();
+            stats.active_dedicated + stats.active_shared
+        })
+    }
+
     /// True when page scripts have in-flight `fetch()` or `XMLHttpRequest` requests.
     pub fn has_pending_network(&self) -> bool {
         self.js_runtime

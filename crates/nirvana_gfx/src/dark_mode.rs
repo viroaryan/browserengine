@@ -135,7 +135,7 @@ fn classify_and_flip(image: &DecodedImage) -> Option<DecodedImage> {
         return None;
     }
     let (mut transparent, mut inked, mut dark, mut colourful) = (0u64, 0u64, 0u64, 0u64);
-    for px in image.rgba_pixels.chunks_exact(4) {
+    for px in image.rgba_pixels.as_chunks::<4>().0.iter() {
         if px[3] < 16 {
             transparent += 1;
             continue;
@@ -162,7 +162,7 @@ fn classify_and_flip(image: &DecodedImage) -> Option<DecodedImage> {
         return None;
     }
     let mut rgba = image.rgba_pixels.clone();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0.iter_mut() {
         if px[3] == 0 {
             continue;
         }

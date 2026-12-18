@@ -144,7 +144,7 @@ pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], sca
             FilterOp::Opacity(a) => {
                 for y in area.y0 as usize..area.y1 as usize {
                     let row = &mut px[(y * stride + area.x0 as usize) * 4..(y * stride + area.x1 as usize) * 4];
-                    for p in row.chunks_exact_mut(4) {
+                    for p in row.as_chunks_mut::<4>().0.iter_mut() {
                         p[3] = round_u8(p[3] as f32 * a);
                     }
                 }
@@ -154,7 +154,7 @@ pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], sca
                 let (c, o) = (&m.0, &m.1);
                 for y in area.y0 as usize..area.y1 as usize {
                     let row = &mut px[(y * stride + area.x0 as usize) * 4..(y * stride + area.x1 as usize) * 4];
-                    for p in row.chunks_exact_mut(4) {
+                    for p in row.as_chunks_mut::<4>().0.iter_mut() {
                         if p[3] == 0 {
                             continue;
                         }
@@ -420,7 +420,7 @@ pub fn apply_clip_polygon_in(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)],
     let mut crossings: Vec<(f32, i32)> = Vec::with_capacity(poly.len());
     for y in area.y0 as usize..area.y1 as usize {
         let row = &mut px[(y * stride + x0) * 4..(y * stride + x0 + cols) * 4];
-        if row.chunks_exact(4).all(|p| p[3] == 0) {
+        if row.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             continue;
         }
         count.fill(0);
@@ -476,7 +476,7 @@ pub fn apply_clip_polygon_in(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)],
                 }
             }
         }
-        for (p, &n) in row.chunks_exact_mut(4).zip(&count) {
+        for (p, &n) in row.as_chunks_mut::<4>().0.iter_mut().zip(&count) {
             if n < 16 {
                 p[3] = ((u32::from(p[3]) * u32::from(n) + 8) / 16) as u8;
             }

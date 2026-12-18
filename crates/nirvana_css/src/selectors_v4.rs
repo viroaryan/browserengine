@@ -4250,14 +4250,10 @@ impl InvalidationSet {
             && self.descendant_tags.contains(&tag.to_ascii_lowercase()) {
                 return true;
             }
-        if self
+        self
             .descendant_attrs
             .iter()
             .any(|attr| view.attr(id, attr).is_some())
-        {
-            return true;
-        }
-        false
     }
 }
 

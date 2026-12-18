@@ -24,7 +24,7 @@ fn make_box_fragment(id: u64, x: f32, y: f32, w: f32, h: f32, color: ColorRgba) 
 
 fn make_rgba_image(w: u32, h: u32, color: ColorRgba) -> Vec<u8> {
     let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px[0] = color.r;
         px[1] = color.g;
         px[2] = color.b;
@@ -233,7 +233,7 @@ fn l11_display_size_decoder_box_bilinear_lanczos2_and_premultiplied_alpha() {
             .expect("downscale");
         assert_eq!(down.len(), 32 * 32 * 4);
         // Solid color must remain solid across every kernel.
-        for px in down.chunks_exact(4) {
+        for px in down.as_chunks::<4>().0 {
             assert!((px[0] as i32 - 40).abs() <= 1);
             assert!((px[1] as i32 - 120).abs() <= 1);
             assert!((px[2] as i32 - 220).abs() <= 1);

@@ -161,9 +161,9 @@ pub fn forgiving_base64_decode(input: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(data.len() / 4 * 3 + 2);
-    let mut chunks = data.chunks_exact(4);
+    let (chunks, rem) = data.as_chunks::<4>();
     let mut bad = 0u8;
-    for c in &mut chunks {
+    for c in chunks {
         let a = B64_TABLE[c[0] as usize];
         let b = B64_TABLE[c[1] as usize];
         let d = B64_TABLE[c[2] as usize];
@@ -173,7 +173,6 @@ pub fn forgiving_base64_decode(input: &[u8]) -> Option<Vec<u8>> {
         let n = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(d) << 6) | u32::from(e);
         out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut n = 0u32;
         for (i, &ch) in rem.iter().enumerate() {

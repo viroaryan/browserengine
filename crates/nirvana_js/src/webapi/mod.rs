@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use priti12::{Value, Vm};
 
 pub mod compression;
+pub mod font_loading;
 pub mod geometry;
 pub mod transform_list;
 
@@ -29,6 +30,9 @@ pub fn install_web_apis(vm: &mut Vm) {
         Ok(priti12::typed_array::new_array_buffer(vm, out))
     });
     crate::host::global_set(vm, "__nirvanaCryptoFill", Value::Object(rand_fn));
+    if let Err(e) = crate::host::eval_cached_prelude!(vm, DOMEXCEPTION_PRELUDE, "nirvana:domexception") {
+        eprintln!("nirvana_js: DOMException prelude failed: {e}");
+    }
     if let Err(e) = crate::host::eval_cached_prelude!(vm, WEBAPI_SHIM, "nirvana:webapi") {
         eprintln!("nirvana_js: web API shims failed: {e}");
     }
@@ -37,9 +41,11 @@ pub fn install_web_apis(vm: &mut Vm) {
     }
     geometry::install(vm);
     compression::install(vm);
+    font_loading::install(vm);
 }
 
 const STREAMS_PRELUDE: &str = include_str!("streams_prelude.js");
+const DOMEXCEPTION_PRELUDE: &str = include_str!("domexception_prelude.js");
 
 const WEBAPI_SHIM: &str = r#"
     (function() {

@@ -1466,9 +1466,9 @@ fn compute_single_element_style<'r, 'a>(
     {
         computed.offscreen_hidden = true;
     }
-    if computed.visibility_hidden && computed.position != Position::Static {
-        computed.offscreen_hidden = true;
-    }
+    // `visibility: hidden` keeps the box in layout (CSS 2.1 §11.2): measurement probes
+    // read its size, and a `visibility: visible` child still paints. The painter skips
+    // the hidden box itself.
     // Off-screen `.sr-only` / skip-link detection: only hide when `left`/`top` pushes the
     // element far off-screen WITHOUT a matching opposite `right`/`bottom` (symmetric
     // `top: -9999px; bottom: -9999px; left: -9999px; right: -9999px; margin: auto` is a
@@ -2948,11 +2948,12 @@ fn apply_declaration(
             }
         }
         "width" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && matches!(k.to_ascii_lowercase().as_str(), "fit-content" | "max-content")
-            {
+            let fit = matches!(&decl.value, PropertyValue::Keyword(k)
+                if matches!(k.to_ascii_lowercase().as_str(), "fit-content" | "max-content"));
+            if fit {
                 computed.min_width_fit_content = true;
             }
+            computed.width_fit_content = fit;
             apply_length(&mut computed.width, &decl.value, elem_fs);
         }
         "height" => apply_length(&mut computed.height, &decl.value, elem_fs),
@@ -3719,6 +3720,7 @@ fn apply_declaration(
                 computed.align_center = low == "center" || low.ends_with(" center");
                 computed.align_end = low == "flex-end" || low == "end" || low.ends_with(" end");
                 computed.align_start = is_align_start_keyword(&low);
+                computed.align_items_baseline = low.ends_with("baseline");
             }
         }
         // The legacy WebKit box (`display: -webkit-box`, still on many mobile sites):
@@ -3730,6 +3732,7 @@ fn apply_declaration(
                 computed.align_center = low == "center";
                 computed.align_end = low == "end";
                 computed.align_start = low == "start" || low == "baseline";
+                computed.align_items_baseline = low == "baseline";
             }
         }
         "-webkit-box-pack" | "box-pack" => {
@@ -3777,6 +3780,7 @@ fn apply_declaration(
                     computed.align_center = first == "center";
                     computed.align_end = first == "end" || first == "flex-end";
                     computed.align_start = is_align_start_keyword(first);
+                    computed.align_items_baseline = first.ends_with("baseline");
                     computed.justify_items_center = second == "center";
                     computed.justify_items_end = second == "end" || second == "flex-end";
                 } else {

@@ -1036,18 +1036,18 @@ impl TextureCubeMap {
         }
 
         let num_levels = base_size.trailing_zeros() + 1;
-        for face_idx in 0..CUBE_FACE_COUNT {
-            let base = match self.faces[face_idx].base().cloned() {
+        for face in self.faces.iter_mut().take(CUBE_FACE_COUNT) {
+            let base = match face.base().cloned() {
                 Some(b) => b,
                 None => continue,
             };
-            self.faces[face_idx].levels.clear();
-            self.faces[face_idx].levels.insert(0, base);
+            face.levels.clear();
+            face.levels.insert(0, base);
 
             for level in 1..num_levels {
-                let prev = &self.faces[face_idx].levels[&(level - 1)];
+                let prev = &face.levels[&(level - 1)];
                 let next = downsample_mip_level(prev, filter);
-                self.faces[face_idx].levels.insert(level, next);
+                face.levels.insert(level, next);
             }
         }
         Ok(())

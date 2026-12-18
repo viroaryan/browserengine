@@ -69,8 +69,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for block in padded.chunks_exact(64) {
-        for (wi, word) in w.iter_mut().zip(block.chunks_exact(4)) {
+    for block in padded.as_chunks::<64>().0 {
+        for (wi, word) in w.iter_mut().zip(block.as_chunks::<4>().0.iter()) {
             *wi = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {
@@ -134,8 +134,8 @@ fn sha512_core(data: &[u8], iv: [u64; 8]) -> [u64; 8] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u64; 80];
-    for block in padded.chunks_exact(128) {
-        for (wi, word) in w.iter_mut().zip(block.chunks_exact(8)) {
+    for block in padded.as_chunks::<128>().0 {
+        for (wi, word) in w.iter_mut().zip(block.as_chunks::<8>().0.iter()) {
             let mut bytes = [0u8; 8];
             bytes.copy_from_slice(word);
             *wi = u64::from_be_bytes(bytes);

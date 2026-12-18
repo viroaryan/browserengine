@@ -2925,8 +2925,8 @@ impl AbrController {
 
     fn highest_rung_under_bps(&self, budget_bps: f64, max_rung: usize) -> usize {
         let mut best = 0;
-        for i in 0..=max_rung {
-            if (self.ladder[i].bandwidth_bps as f64) <= budget_bps {
+        for (i, rung) in self.ladder.iter().enumerate().take(max_rung + 1) {
+            if (rung.bandwidth_bps as f64) <= budget_bps {
                 best = i;
             }
         }

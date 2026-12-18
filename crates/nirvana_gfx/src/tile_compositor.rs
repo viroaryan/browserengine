@@ -615,11 +615,11 @@ impl TilePayload {
         let mut all_same = true;
         let mut all_opaque = first[3] == 255;
 
-        for px in rgba[..expected].chunks_exact(4) {
+        for px in rgba[..expected].as_chunks::<4>().0.iter() {
             if px[3] != 255 {
                 all_opaque = false;
             }
-            if px != first {
+            if *px != first {
                 all_same = false;
             }
         }
@@ -631,12 +631,12 @@ impl TilePayload {
         // Try RLE4 encoding; keep only if strictly smaller than 75% of raw size.
         let rle_cap = (expected * 3) / 4;
         let mut rle = Vec::with_capacity(rle_cap.min(4096));
-        let mut iter = rgba[..expected].chunks_exact(4);
+        let mut iter = rgba[..expected].as_chunks::<4>().0.iter();
         if let Some(first_px) = iter.next() {
             let mut cur = [first_px[0], first_px[1], first_px[2], first_px[3]];
             let mut run: u8 = 0; // stores count - 1 (0 => 1 pixel, 255 => 256 pixels)
             for px in iter {
-                if px == cur && run < u8::MAX {
+                if *px == cur && run < u8::MAX {
                     run += 1;
                 } else {
                     rle.push(run);
@@ -677,7 +677,7 @@ impl TilePayload {
             }
             Self::Rle4(rle) => {
                 let mut out = Vec::with_capacity(expected);
-                for chunk in rle.chunks_exact(5) {
+                for chunk in rle.as_chunks::<5>().0.iter() {
                     let count = (chunk[0] as usize) + 1;
                     let px = [chunk[1], chunk[2], chunk[3], chunk[4]];
                     for _ in 0..count {
@@ -707,7 +707,7 @@ impl TilePayload {
             Self::Rle4(rle) => {
                 let target = (y as usize) * (width as usize) + (x as usize);
                 let mut pos = 0usize;
-                for chunk in rle.chunks_exact(5) {
+                for chunk in rle.as_chunks::<5>().0.iter() {
                     let count = (chunk[0] as usize) + 1;
                     if target < pos + count {
                         return [chunk[1], chunk[2], chunk[3], chunk[4]];
@@ -3828,7 +3828,7 @@ pub fn apply_compositor_filters_rgba(
             }
             CompositorFilterOp::Brightness(factor) => {
                 let f = factor.max(0.0);
-                for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
+                for px in pixels[..pixel_count * 4].as_chunks_mut::<4>().0.iter_mut() {
                     px[0] = ((px[0] as f32) * f).round().clamp(0.0, 255.0) as u8;
                     px[1] = ((px[1] as f32) * f).round().clamp(0.0, 255.0) as u8;
                     px[2] = ((px[2] as f32) * f).round().clamp(0.0, 255.0) as u8;
@@ -3836,7 +3836,7 @@ pub fn apply_compositor_filters_rgba(
             }
             CompositorFilterOp::Contrast(factor) => {
                 let f = factor.max(0.0);
-                for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
+                for px in pixels[..pixel_count * 4].as_chunks_mut::<4>().0.iter_mut() {
                     for ch in px.iter_mut().take(3) {
                         let v = ((*ch as f32) / 255.0 - 0.5) * f + 0.5;
                         *ch = (v * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -3849,7 +3849,7 @@ pub fn apply_compositor_filters_rgba(
                 let r_lum = 0.2126 * inv;
                 let g_lum = 0.7152 * inv;
                 let b_lum = 0.0722 * inv;
-                for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
+                for px in pixels[..pixel_count * 4].as_chunks_mut::<4>().0.iter_mut() {
                     let r = px[0] as f32;
                     let g = px[1] as f32;
                     let b = px[2] as f32;
@@ -3864,7 +3864,7 @@ pub fn apply_compositor_filters_rgba(
             CompositorFilterOp::Grayscale(amount) => {
                 let a = amount.clamp(0.0, 1.0);
                 let inv = 1.0 - a;
-                for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
+                for px in pixels[..pixel_count * 4].as_chunks_mut::<4>().0.iter_mut() {
                     let r = px[0] as f32;
                     let g = px[1] as f32;
                     let b = px[2] as f32;
@@ -3879,7 +3879,7 @@ pub fn apply_compositor_filters_rgba(
 
     let op = opacity.clamp(0.0, 1.0);
     if (op - 1.0).abs() > 1e-6 {
-        for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
+        for px in pixels[..pixel_count * 4].as_chunks_mut::<4>().0.iter_mut() {
             px[3] = ((px[3] as f32) * op).round().clamp(0.0, 255.0) as u8;
         }
     }

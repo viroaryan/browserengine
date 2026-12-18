@@ -676,7 +676,7 @@ impl SvcParam {
                     ));
                 }
                 let mut keys = Vec::with_capacity(val.len() / 2);
-                for chunk in val.chunks_exact(2) {
+                for chunk in val.as_chunks::<2>().0 {
                     keys.push(u16::from_be_bytes([chunk[0], chunk[1]]));
                 }
                 Ok(Self::Mandatory(keys))
@@ -721,7 +721,7 @@ impl SvcParam {
                     ));
                 }
                 let mut addrs = Vec::with_capacity(val.len() / 4);
-                for c in val.chunks_exact(4) {
+                for c in val.as_chunks::<4>().0 {
                     addrs.push(Ipv4Addr::new(c[0], c[1], c[2], c[3]));
                 }
                 Ok(Self::Ipv4Hint(addrs))
@@ -734,7 +734,7 @@ impl SvcParam {
                     ));
                 }
                 let mut addrs = Vec::with_capacity(val.len() / 16);
-                for c in val.chunks_exact(16) {
+                for c in val.as_chunks::<16>().0 {
                     let mut arr = [0u8; 16];
                     arr.copy_from_slice(c);
                     addrs.push(Ipv6Addr::from(arr));

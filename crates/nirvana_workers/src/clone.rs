@@ -146,6 +146,9 @@ pub enum CloneNode {
         name: String,
         message: String,
         stack: Option<String>,
+        /// A `DOMException` (WebIDL §3.14.1 makes it serializable): it is rebuilt with the
+        /// receiving realm's `DOMException`, keeping its name and so its `code`.
+        dom_exception: bool,
     },
     ArrayBuffer(Vec<u8>),
     /// A `SharedArrayBuffer`: the receiver gets the same memory, not a copy.
@@ -267,6 +270,29 @@ impl SerializedRecord {
 
 /// Serializes a JS `Value` from `vm` into a `Send`-safe [`SerializedRecord`], honoring
 /// `transfer_list` (`ArrayBuffer` detachment & `MessagePort` transfer).
+/// Whether `obj` has the realm's `DOMException.prototype` on its prototype chain.
+fn is_dom_exception(vm: &mut Vm, obj: ObjRef) -> bool {
+    let g = Value::Object(vm.global);
+    let Ok(ctor) = vm.get(&g, "DOMException") else {
+        return false;
+    };
+    if !vm.is_callable(&ctor) {
+        return false;
+    }
+    let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype") else {
+        return false;
+    };
+    let mut cur = obj;
+    for _ in 0..64 {
+        match vm.get_proto_of(cur) {
+            Ok(Some(p)) if p == proto => return true,
+            Ok(Some(p)) => cur = p,
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub fn structured_serialize(
     vm: &mut Vm,
     val: &Value,
@@ -487,8 +513,9 @@ impl<'a> SerCtx<'a> {
                     let name = vm.get(val, "name").ok().and_then(|v| vm.to_string(&v).ok()).map(|s| s.to_string()).unwrap_or_else(|| "Error".into());
                     let message = vm.get(val, "message").ok().and_then(|v| vm.to_string(&v).ok()).map(|s| s.to_string()).unwrap_or_default();
                     let stack = vm.get(val, "stack").ok().and_then(|v| (!v.is_undefined()).then(|| vm.to_string(&v).ok()).flatten()).map(|s| s.to_string());
+                    let dom_exception = is_dom_exception(vm, *obj);
                     let id = self.reserve_node(*obj)?;
-                    self.nodes[id as usize] = CloneNode::Error { name, message, stack };
+                    self.nodes[id as usize] = CloneNode::Error { name, message, stack, dom_exception };
                     return Ok(CloneVal::Node(id));
                 }
 
@@ -585,15 +612,25 @@ pub fn structured_deserialize(vm: &mut Vm, record: &SerializedRecord) -> Result<
                 let ctor = vm.get(&g, "Set").unwrap_or(Value::Undefined);
                 vm.construct(&ctor, &[]).unwrap_or_else(|_| vm.new_object())
             }
-            CloneNode::Error { name, message, stack } => {
+            CloneNode::Error { name, message, stack, dom_exception } => {
                 let g = Value::Object(vm.global);
-                let ctor = vm
-                    .get(&g, name)
-                    .ok()
-                    .filter(|c| vm.is_callable(c))
-                    .unwrap_or_else(|| vm.get(&g, "Error").unwrap_or(Value::Undefined));
-                let err = vm.construct(&ctor, &[Value::str(message)]).unwrap_or_else(|_| vm.new_object());
-                let _ = vm.set(&err, Rc::from("name"), Value::str(name), false);
+                let dom_ctor = if *dom_exception {
+                    vm.get(&g, "DOMException").ok().filter(|c| vm.is_callable(c))
+                } else {
+                    None
+                };
+                let err = if let Some(ctor) = dom_ctor {
+                    vm.construct(&ctor, &[Value::str(message), Value::str(name)]).unwrap_or_else(|_| vm.new_object())
+                } else {
+                    let ctor = vm
+                        .get(&g, name)
+                        .ok()
+                        .filter(|c| vm.is_callable(c))
+                        .unwrap_or_else(|| vm.get(&g, "Error").unwrap_or(Value::Undefined));
+                    let err = vm.construct(&ctor, &[Value::str(message)]).unwrap_or_else(|_| vm.new_object());
+                    let _ = vm.set(&err, Rc::from("name"), Value::str(name), false);
+                    err
+                };
                 if let Some(st) = stack {
                     let _ = vm.set(&err, Rc::from("stack"), Value::str(st), false);
                 }
@@ -954,16 +991,15 @@ fn encode_node(out: &mut Vec<u8>, n: &CloneNode) {
                 encode_val(out, v);
             }
         }
-        CloneNode::Error { name, message, stack } => {
+        CloneNode::Error { name, message, stack, dom_exception } => {
             out.push(7);
             put_str(out, name);
             put_str(out, message);
-            match stack {
-                Some(st) => {
-                    out.push(1);
-                    put_str(out, st);
-                }
-                None => out.push(0),
+            // Bit 0: a stack string follows. Bit 1: the error is a DOMException.
+            let flags = u8::from(stack.is_some()) | (u8::from(*dom_exception) << 1);
+            out.push(flags);
+            if let Some(st) = stack {
+                put_str(out, st);
             }
         }
         // Shared memory can't be written out; decoding this tag reports the error.
@@ -1054,8 +1090,9 @@ fn decode_node(b: &[u8], c: &mut usize) -> Result<CloneNode, DataCloneError> {
         7 => {
             let name = get_str(b, c)?;
             let message = get_str(b, c)?;
-            let stack = if get_u8(b, c)? != 0 { Some(get_str(b, c)?) } else { None };
-            Ok(CloneNode::Error { name, message, stack })
+            let flags = get_u8(b, c)?;
+            let stack = if flags & 1 != 0 { Some(get_str(b, c)?) } else { None };
+            Ok(CloneNode::Error { name, message, stack, dom_exception: flags & 2 != 0 })
         }
         SHARED_BUFFER_TAG => Err(DataCloneError("a SharedArrayBuffer cannot be serialized".into())),
         8 => {

@@ -272,7 +272,7 @@ fn read_face_names(data: &[u8], face_off: usize, num_tables: u16) -> (Option<Str
         let raw = &tbl[start..start + length];
         let decoded = if platform == 3 || platform == 0 {
             let u16s: Vec<u16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16(&u16s).ok()

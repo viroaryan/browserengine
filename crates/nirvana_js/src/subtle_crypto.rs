@@ -88,7 +88,7 @@ pub fn fill_random_bytes(out: &mut [u8]) {
     }
     // Gather 32 bytes of fresh OS entropy from 4 independent RandomState seeds.
     let mut seed = [0u8; 32];
-    for chunk in seed.chunks_exact_mut(8) {
+    for chunk in seed.as_chunks_mut::<8>().0 {
         let word = RandomState::new().build_hasher().finish().to_le_bytes();
         chunk.copy_from_slice(&word);
     }
@@ -1007,11 +1007,11 @@ impl AesCipher {
         let mut s = input;
         Self::add_round_key(&mut s, &self.round_keys[0]);
 
-        for r in 1..self.rounds {
+        for rk in &self.round_keys[1..self.rounds] {
             Self::sub_bytes(&mut s);
             Self::shift_rows(&mut s);
             Self::mix_columns(&mut s);
-            Self::add_round_key(&mut s, &self.round_keys[r]);
+            Self::add_round_key(&mut s, rk);
         }
 
         Self::sub_bytes(&mut s);
@@ -1307,7 +1307,7 @@ pub fn aes_cbc_encrypt(key: &[u8], iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8
     prev.copy_from_slice(iv);
     let mut out = Vec::with_capacity(padded.len());
 
-    for chunk in padded.chunks_exact(16) {
+    for chunk in padded.as_chunks::<16>().0 {
         let mut block = [0u8; 16];
         for i in 0..16 {
             block[i] = chunk[i] ^ prev[i];
@@ -1337,7 +1337,7 @@ pub fn aes_cbc_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u
     prev.copy_from_slice(iv);
     let mut out = Vec::with_capacity(ciphertext.len());
 
-    for chunk in ciphertext.chunks_exact(16) {
+    for chunk in ciphertext.as_chunks::<16>().0 {
         let mut ct_block = [0u8; 16];
         ct_block.copy_from_slice(chunk);
         let dec = cipher.decrypt_block(ct_block);

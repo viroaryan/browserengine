@@ -184,17 +184,24 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                     None => (d.margin_box().width(), d.margin.left, false),
                 }
             };
+            // `wrap-reverse` swaps cross-start and cross-end (CSS Flexbox §5.2), so on a
+            // single-line column flex-start items (and baseline items, which have no
+            // baseline in the horizontal cross axis and fall back to flex-start) sit at the
+            // right edge and flex-end items at the left.
+            let end_off = Some((container_w - cw).max(0.0));
+            let (at_start, at_end) = if style.flex_wrap_reverse { (end_off, None) } else { (None, end_off) };
             let offset = match item_align {
                 AlignSelf::Center => Some(((container_w - cw) * 0.5).max(0.0)),
-                AlignSelf::End => Some((container_w - cw).max(0.0)),
-                AlignSelf::Start | AlignSelf::Stretch => None,
+                AlignSelf::End => at_end,
+                // A stretched item with a definite width also sits at cross-start.
+                AlignSelf::Start | AlignSelf::Stretch => at_start,
                 AlignSelf::Auto => {
                     if style.align_center {
                         Some(((container_w - cw) * 0.5).max(0.0))
                     } else if style.align_end {
-                        Some((container_w - cw).max(0.0))
+                        at_end
                     } else {
-                        None
+                        at_start
                     }
                 }
             };
@@ -209,6 +216,9 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 translate_layout_box(&mut lbox.children[idx], dx, 0.0);
             }
             cursor_y += lbox.children[idx].dimensions.margin_box().height();
+        }
+        if style.flex_wrap_reverse && style.align_items_baseline {
+            align_column_baselines_wrap_reverse(lbox, &ordered_indices, origin_x + container_w, style_tree);
         }
         // Main axis of a column: when the items overflow a definite height (or a
         // `max-height`), resolve flexible lengths properly so items shrink (or flex-basis 0
@@ -723,6 +733,42 @@ fn resolve_flexible_lengths(items: &mut [FlexItem], line: &[usize], avail: f32) 
     for &k in line {
         let it = &mut items[k];
         it.target = it.target.max(0.0);
+    }
+}
+
+/// `align-items: baseline` on a single-line `wrap-reverse` column (CSS Flexbox §8.3):
+/// horizontal text has no baseline in the horizontal cross axis, so each item's baseline
+/// is synthesized at its line-left (start) margin edge. Measured from cross-start, which
+/// `wrap-reverse` puts at the right edge, the widest item has the largest baseline
+/// distance and sits flush right; every other `align-self: auto` item lines its left
+/// edge up with that item's.
+fn align_column_baselines_wrap_reverse(
+    lbox: &mut LayoutBox,
+    ordered: &[usize],
+    cross_start_x: f32,
+    style_tree: &StyleTree,
+) {
+    let mut members: Vec<(usize, f32, f32)> = Vec::new();
+    for &idx in ordered {
+        let child = &lbox.children[idx];
+        let Some(cs) = child.effective_style(style_tree) else { continue };
+        if cs.align_self != AlignSelf::Auto
+            || cs.margin_left == Length::Auto
+            || cs.margin_right == Length::Auto
+            || matches!(cs.position, nirvana_style::values::Position::Absolute | nirvana_style::values::Position::Fixed)
+        {
+            continue;
+        }
+        let mb = child.dimensions.margin_box();
+        members.push((idx, mb.x(), mb.width()));
+    }
+    let Some(widest) = members.iter().map(|m| m.2).reduce(f32::max) else { return };
+    let left = cross_start_x - widest;
+    for (idx, x, _) in members {
+        let dx = left - x;
+        if dx.abs() > 0.1 {
+            translate_layout_box(&mut lbox.children[idx], dx, 0.0);
+        }
     }
 }
 

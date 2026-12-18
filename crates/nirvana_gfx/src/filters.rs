@@ -288,7 +288,7 @@ impl ColorMatrix5x4 {
     pub fn apply(&self, buf: &mut RgbaBuffer) {
         let m = &self.m;
         const INV255: f32 = 1.0 / 255.0;
-        for px in buf.pixels.chunks_exact_mut(4) {
+        for px in buf.pixels.as_chunks_mut::<4>().0.iter_mut() {
             let r = px[0] as f32 * INV255;
             let g = px[1] as f32 * INV255;
             let b = px[2] as f32 * INV255;
@@ -830,7 +830,7 @@ impl FeComponentTransfer {
         let lg = self.g.build_lut();
         let lb = self.b.build_lut();
         let la = self.a.build_lut();
-        for px in buf.pixels.chunks_exact_mut(4) {
+        for px in buf.pixels.as_chunks_mut::<4>().0.iter_mut() {
             px[0] = lr[px[0] as usize];
             px[1] = lg[px[1] as usize];
             px[2] = lb[px[2] as usize];

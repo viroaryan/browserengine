@@ -50,7 +50,7 @@ impl LayoutBox {
         self.calculate_block_width(containing_block, style, style_tree);
         if let Some(bw) = self.forced_width {
             self.apply_forced_width(bw, containing_block.content.width(), style);
-        } else if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
+        } else if (self.shrink_to_fit || style.width_fit_content) && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
             self.shrink_width_to_content(containing_block, style, style_tree);
         } else if self.display_mode == Display::Table
             && resolve_optional_length(&style.width, containing_block.content.width()).is_none()

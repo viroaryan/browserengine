@@ -1396,8 +1396,8 @@ impl DynamicsCompressorNode {
 
         for i in 0..RENDER_QUANTUM_FRAMES {
             let mut peak = 0.0_f32;
-            for ch in 0..n_ch {
-                peak = peak.max(input.channels[ch][i].abs());
+            for chan in input.channels.iter().take(n_ch) {
+                peak = peak.max(chan[i].abs());
             }
             let level_db = if peak > 1e-6 {
                 20.0 * peak.log10()
