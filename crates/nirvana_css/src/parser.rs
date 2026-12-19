@@ -171,6 +171,15 @@ impl CssParser {
             (!self.container_stack.is_empty()).then(|| Arc::from(self.container_stack.clone()));
     }
 
+    /// A fresh name for an anonymous `@layer { }`. Every anonymous layer is its own
+    /// layer (CSS Cascade 5 §6.4.2), across style sheets too, so the numbers come from
+    /// one counter for the whole process.
+    fn next_anon_layer(&mut self) -> String {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        self.anon_layer_seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        format!("__anon_{}", self.anon_layer_seq)
+    }
+
     fn current_layer(&self) -> Option<String> {
         if self.layer_stack.is_empty() {
             None
@@ -415,8 +424,7 @@ impl CssParser {
             let seg = if let Some(first) = names.into_iter().next() {
                 first
             } else {
-                self.anon_layer_seq += 1;
-                format!("__anon_{}", self.anon_layer_seq)
+                self.next_anon_layer()
             };
             let full = self.qualify_layer(&seg);
             self.register_layer(full);
@@ -609,8 +617,7 @@ impl CssParser {
                         let seg = if let Some(first) = names.into_iter().next() {
                             first
                         } else {
-                            self.anon_layer_seq += 1;
-                            format!("__anon_{}", self.anon_layer_seq)
+                            self.next_anon_layer()
                         };
                         let full = self.qualify_layer(&seg);
                         self.register_layer(full);

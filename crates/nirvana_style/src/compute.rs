@@ -341,6 +341,101 @@ fn match_entry(dom: &DomTree, node: Id<Node>, entry: &IndexedSelector<'_>, ignor
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rollback {
+    /// `revert`: back to the user-agent origin.
+    Origin,
+    /// `revert-layer`: back past the declaration's own cascade layer.
+    Layer,
+    /// `revert-rule`: back to the previous declaration in cascade order.
+    Rule,
+}
+
+fn rollback_keyword(d: &Declaration) -> Option<Rollback> {
+    let PropertyValue::Keyword(k) = &d.value else { return None };
+    match k.trim().to_ascii_lowercase().as_str() {
+        "revert" => Some(Rollback::Origin),
+        "revert-layer" => Some(Rollback::Layer),
+        "revert-rule" => Some(Rollback::Rule),
+        _ => None,
+    }
+}
+
+/// Resolves `revert`, `revert-layer` and `revert-rule` (CSS Cascade 5 §7.3, §7.4): when a
+/// property's winning declaration is one of them, it and the declarations it rolls back
+/// past drop out, and the next one down wins, repeating while that one rolls back too.
+/// With nothing left the property takes its inherited or initial value. `keys` gives
+/// each declaration's (user-agent origin?, layer rank).
+fn resolve_rollbacks<'d>(ordered: &[&'d Declaration], keys: &[(bool, u32)]) -> Vec<&'d Declaration> {
+    let mut dropped = vec![false; ordered.len()];
+    let mut by_prop: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, d) in ordered.iter().enumerate() {
+        by_prop.entry(d.name.to_ascii_lowercase()).or_default().push(i);
+    }
+    for idxs in by_prop.values() {
+        if !idxs.iter().any(|&i| rollback_keyword(ordered[i]).is_some()) {
+            continue;
+        }
+        while let Some(&top) = idxs.iter().rev().find(|&&i| !dropped[i]) {
+            let Some(kind) = rollback_keyword(ordered[top]) else { break };
+            dropped[top] = true;
+            let key = keys.get(top).copied().unwrap_or((false, u32::MAX));
+            for &i in idxs.iter().filter(|&&i| i < top) {
+                let k = keys.get(i).copied().unwrap_or((false, u32::MAX));
+                let past = match kind {
+                    Rollback::Origin => !key.0 && !k.0,
+                    Rollback::Layer => k == key,
+                    Rollback::Rule => false,
+                };
+                if past {
+                    dropped[i] = true;
+                }
+            }
+        }
+    }
+    ordered.iter().zip(dropped).filter(|(_, d)| !d).map(|(d, _)| *d).collect()
+}
+
+/// Cascade ranks for layer names (CSS Cascade 5 §6.4.2): layers in first-seen order,
+/// each sub-layer ranked before its parent, because a layer's own rules come after
+/// (and beat) the layers nested in it. `@property` defaults rank 0, lowest of all.
+fn layer_ranks_post_order<'a>(seen: &[&'a str]) -> HashMap<&'a str, u32> {
+    // Children of each layer (by full name; "" is the top) in first-seen order. A
+    // sub-layer seen before its parent (`@layer A.B;`) adds the parent then.
+    let mut children: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    let mut known: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    for &name in seen {
+        if name == "__property_defaults" {
+            continue;
+        }
+        let mut parent = "";
+        for (i, _) in name.match_indices('.').chain(std::iter::once((name.len(), ""))) {
+            let path = &name[..i];
+            if known.insert(path) {
+                children.entry(parent).or_default().push(path);
+            }
+            parent = path;
+        }
+    }
+    let mut ranks: HashMap<&'a str, u32> = HashMap::new();
+    ranks.insert("__property_defaults", 0);
+    let mut next = 1u32;
+    // Post-order walk without recursion: (layer, children visited).
+    let mut stack: Vec<(&'a str, bool)> = children.get("").map(|c| c.iter().rev().map(|&n| (n, false)).collect()).unwrap_or_default();
+    while let Some((name, expanded)) = stack.pop() {
+        if expanded {
+            ranks.insert(name, next);
+            next = next.saturating_add(1);
+            continue;
+        }
+        stack.push((name, true));
+        if let Some(kids) = children.get(name) {
+            stack.extend(kids.iter().rev().map(|&n| (n, false)));
+        }
+    }
+    ranks
+}
+
 /// Whether a selector names the scope root (`:scope` or `&`) anywhere in its compounds.
 fn selector_mentions_scope(sel: &Selector) -> bool {
     fn names(s: &SimpleSelector) -> bool {
@@ -755,26 +850,18 @@ impl<'a> RuleIndex<'a> {
 
         // Build unified author cascade layer priority table in first-seen declaration order.
         // `@property` defaults sit at rank 0 so any explicit author layer or unlayered rule wins.
-        let mut layer_ranks: HashMap<&'a str, u32> = HashMap::new();
-        layer_ranks.insert("__property_defaults", 0);
-        let mut next_rank = 1u32;
+        // Layer names in first-seen order across the sheets.
+        let mut seen: Vec<&'a str> = Vec::new();
+        let mut seen_set: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
         for sheet in author_sheets {
-            for name in &sheet.layer_order {
-                if !layer_ranks.contains_key(name.as_str()) {
-                    layer_ranks.insert(name.as_str(), next_rank);
-                    next_rank = next_rank.saturating_add(1);
-                }
-            }
-            for rule in &sheet.rules {
-                if let Some(ref lname) = rule.layer
-                    && !layer_ranks.contains_key(lname.as_str())
-                {
-                    layer_ranks.insert(lname.as_str(), next_rank);
-                    next_rank = next_rank.saturating_add(1);
+            let names = sheet.layer_order.iter().map(String::as_str).chain(sheet.rules.iter().filter_map(|r| r.layer.as_deref()));
+            for name in names {
+                if seen_set.insert(name) {
+                    seen.push(name);
                 }
             }
         }
-
+        let layer_ranks = layer_ranks_post_order(&seen);
         for sheet in author_sheets {
             for rule in &sheet.rules {
                 let rank = rule
@@ -1586,6 +1673,20 @@ fn compute_single_element_style<'r, 'a>(
         .chain(important.iter().map(|m| m.decl))
         .chain(inline_important.iter())
         .collect();
+    if ordered.iter().any(|d| rollback_keyword(d).is_some()) {
+        // Where each declaration sits in the cascade, in the same order as `ordered`:
+        // (UA origin?, layer rank). Hints rank below every author layer.
+        let keys: Vec<(bool, u32)> = normal[..ua_end]
+            .iter()
+            .map(|m| (true, m.layer_rank))
+            .chain(hints.iter().map(|_| (false, 0)))
+            .chain(normal[ua_end..].iter().map(|m| (m.origin == 0, m.layer_rank)))
+            .chain(inline_normal.iter().map(|_| (false, u32::MAX)))
+            .chain(important.iter().map(|m| (m.origin == 0, m.layer_rank)))
+            .chain(inline_important.iter().map(|_| (false, u32::MAX)))
+            .collect();
+        ordered = resolve_rollbacks(&ordered, &keys);
+    }
     // `sibling-index()` / `sibling-count()`: substitute this element's numbers and re-parse.
     let counted: Vec<(usize, Vec<Declaration>)>;
     if ordered.iter().any(|d| uses_tree_counting(&d.value))
