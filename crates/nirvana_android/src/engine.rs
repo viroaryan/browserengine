@@ -6769,18 +6769,20 @@ pub fn fetch_navigation_offline_safe(
 
     let html_ms = nav_started.elapsed().as_millis();
     let parse_start = std::time::Instant::now();
-    let (mut dom, dom_truncated) = parse_html_with_options(
-        &html,
-        ParseOptions {
-            scripting: snap.js_enabled,
-            max_nodes: snap.limits.max_dom_nodes,
-        },
-    );
+    let parse_options = ParseOptions {
+        scripting: snap.js_enabled,
+        max_nodes: snap.limits.max_dom_nodes,
+    };
+    // A document served as XHTML is XML: `<div/>` closes itself and tables get no
+    // implied `<tbody>`.
+    let xhtml = nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path());
+    let (mut dom, dom_truncated) = if xhtml {
+        nirvana_html::parse_xhtml_document(&html, parse_options)
+    } else {
+        parse_html_with_options(&html, parse_options)
+    };
     if dom_truncated {
         let _ = prune_dom_tree(&mut dom, snap.limits.max_dom_nodes);
-    }
-    if nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path()) {
-        nirvana_html::unwrap_cdata_sections(&mut dom);
     }
     // Swap lazy-load placeholders for the real image addresses before images are fetched.
     nirvana_html::hydrate_lazy_media(&mut dom);
