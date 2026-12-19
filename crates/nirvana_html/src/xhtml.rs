@@ -21,6 +21,20 @@ pub fn is_xhtml(content_type: Option<&str>, url_path: &str) -> bool {
     }
 }
 
+/// Parses a document that was served as XHTML: with the XML parser when it is
+/// well-formed, otherwise with the HTML parser (minus the CDATA markers), so a broken
+/// page still renders. The second value is true when the node cap cut the tree short.
+pub fn parse_xhtml_document(text: &str, options: crate::ParseOptions) -> (DomTree, bool) {
+    match crate::xml_parser::parse_xml_document(text, options.max_nodes) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            let (mut dom, truncated) = crate::parse_html_with_options(text, options);
+            unwrap_cdata_sections(&mut dom);
+            (dom, truncated)
+        }
+    }
+}
+
 /// Removes XML `CDATA` section markers from the text of `<style>` and `<script>` elements.
 /// Returns how many text nodes changed.
 pub fn unwrap_cdata_sections(dom: &mut DomTree) -> usize {
