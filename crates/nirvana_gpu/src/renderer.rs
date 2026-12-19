@@ -39,8 +39,13 @@ const LAYER: u32 = 10;
 const SHADOW: u32 = 11;
 const CONIC: u32 = 12;
 const STYLED_BORDER: u32 = 13;
+/// Multiplies the layer being drawn by a mask's coverage (CSS Masking 1).
+const MASK: u32 = 14;
 
-const INSTANCE_SIZE: usize = 96;
+const INSTANCE_SIZE: usize = 128;
+/// `vec4`s per rounded clip in the clip buffer: the box, then the radii of the top
+/// corners and of the bottom corners.
+const CLIP_STRIDE: usize = 3;
 const RAMP_ROWS: u32 = 256;
 /// Gradient colour table width: `nirvana_gfx::gradient::LUT_SIZE`.
 const RAMP_WIDTH: u32 = nirvana_gfx::gradient::LUT_SIZE as u32;
@@ -59,12 +64,21 @@ struct Instance {
     p0: [f32; 4],
     p1: [f32; 4],
     p2: [f32; 4],
+    /// Corner radii (top-left, top-right) and (bottom-right, bottom-left), `(x, y)` each.
+    p3: [f32; 4],
+    p4: [f32; 4],
     info: [u32; 4],
+}
+
+/// The radii as two `vec4`s: the top corners, then the bottom ones (clockwise).
+fn radii_lanes(r: &nirvana_core::Radii) -> ([f32; 4], [f32; 4]) {
+    let [tl, tr, br, bl] = r.0;
+    ([tl.0, tl.1, tr.0, tr.1], [br.0, br.1, bl.0, bl.1])
 }
 
 impl Instance {
     fn write(&self, out: &mut Vec<u8>) {
-        for v in self.quad.iter().chain(&self.color).chain(&self.p0).chain(&self.p1).chain(&self.p2) {
+        for v in self.quad.iter().chain(&self.color).chain(&self.p0).chain(&self.p1).chain(&self.p2).chain(&self.p3).chain(&self.p4) {
             out.extend_from_slice(&v.to_ne_bytes());
         }
         for v in &self.info {
@@ -159,6 +173,8 @@ enum FrameStep {
     Blur(BlurCmd),
     BeginLayer(u32),
     CompositeLayer { src_id: u32, dst_id: Option<u32>, inst: u32 },
+    /// Multiplies the current layer by the coverage image bound as `set`.
+    Mask { inst: u32, set: Handle },
     EndLayer(Option<u32>),
 }
 
@@ -174,6 +190,8 @@ struct PassSet {
     load_pass: Handle,
     load_pipeline: Handle,
     load_blur_pipeline: Handle,
+    /// Load pass, blend `dst * src.a`: multiplies what is drawn by a mask's coverage.
+    mask_pipeline: Handle,
     blur_pass: Handle,
     blur_pipeline: Handle,
 }
@@ -232,6 +250,9 @@ pub struct Renderer {
     images: HashMap<usize, Texture>,
     /// Colour glyphs (emoji) as images, keyed by their pixel buffer.
     color_glyphs: HashMap<usize, (Arc<Vec<u8>>, Arc<DecodedImage>)>,
+    /// Mask coverage images by content hash, with the frame they were last used in, so
+    /// an unchanged mask is uploaded once.
+    mask_images: HashMap<u64, (Arc<DecodedImage>, u64)>,
     temp: Vec<Texture>,
     frame: u64,
     set0_buffer: Handle,
@@ -370,6 +391,7 @@ impl Renderer {
                 dummy: Texture { image: dummy_image, set: 0, keep: None, last_used: 0, bytes: 4 },
                 images: HashMap::new(),
                 color_glyphs: HashMap::new(),
+                mask_images: HashMap::new(),
                 temp: Vec::new(),
                 frame: 0,
                 set0_buffer: 0,
@@ -404,9 +426,19 @@ impl Renderer {
         self.gpu.wsi.as_ref().is_some_and(|w| w.create_android_surface.is_some())
     }
 
-    /// Whether every command of `list` can be drawn on the GPU (including backdrop blur).
-    pub fn supports(_list: &DisplayList) -> bool {
-        true
+    /// Whether every command of `list` can be drawn on the GPU. What it cannot draw yet:
+    /// layers with a blend mode, a clip-path, or a blur or drop-shadow filter, and
+    /// backdrop filters other than a plain blur. Those frames are painted on the CPU.
+    pub fn supports(list: &DisplayList) -> bool {
+        list.commands.iter().all(|cmd| match cmd {
+            DisplayCommand::PushLayer(layer) => {
+                layer.blend == MixBlendMode::Normal
+                    && layer.clip.is_none()
+                    && !layer.filters.iter().any(|f| matches!(f, FilterOp::Blur(_) | FilterOp::DropShadow { .. }))
+            }
+            DisplayCommand::BackdropFilter { filters, opacity, .. } => backdrop_is_blur(filters, *opacity),
+            _ => true,
+        })
     }
 
     fn image_set(&self, view: Handle) -> Result<Handle, String> {
@@ -856,6 +888,9 @@ impl Renderer {
         for t in std::mem::take(&mut self.temp) {
             self.free_texture(t);
         }
+        // Masks not drawn last frame are dropped; their textures go with them.
+        let frame = self.frame;
+        self.mask_images.retain(|_, (_, used)| frame - *used <= 1);
         self.evict_images();
 
         let t0 = Instant::now();
@@ -879,6 +914,7 @@ impl Renderer {
             self.instances.write(0, &bytes);
         }
         if frame.rclips.is_empty() {
+            frame.rclips.push([0.0; 4]);
             frame.rclips.push([0.0; 4]);
             frame.rclips.push([0.0; 4]);
         }
@@ -1155,6 +1191,30 @@ impl Renderer {
                         pipe_bound = true;
                         bound_set1 = src.set;
                     }
+                    FrameStep::Mask { inst, set } => {
+                        // Always in a load pass on the layer being drawn, whose pipelines the
+                        // mask pipeline shares.
+                        if pass_open {
+                            (d.cmd_end_render_pass)(cmd);
+                        }
+                        let fb = cur_layer.map(|i| target.layers[i as usize].framebuffer).unwrap_or(target.framebuffer);
+                        let rpbi_load = vk::RenderPassBeginInfo {
+                            s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                            render_pass: ps.load_pass,
+                            framebuffer: fb,
+                            render_area: full_scissor,
+                            ..Default::default()
+                        };
+                        (d.cmd_begin_render_pass)(cmd, &rpbi_load, vk::SUBPASS_CONTENTS_INLINE);
+                        bind_common(ps.mask_pipeline, full_scissor);
+                        (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &set, 0, null());
+                        (d.cmd_draw)(cmd, 4, 1, 0, inst);
+                        pass_open = true;
+                        pass_is_clear = false;
+                        // The next batch binds the ordinary pipeline again.
+                        pipe_bound = false;
+                        bound_set1 = set;
+                    }
                     FrameStep::EndLayer(dst_id) => {
                         if pass_open {
                             (d.cmd_end_render_pass)(cmd);
@@ -1372,6 +1432,7 @@ impl Drop for Renderer {
                 (d.destroy_pipeline)(dev, ps.clear_pipeline, null());
                 (d.destroy_pipeline)(dev, ps.load_pipeline, null());
                 (d.destroy_pipeline)(dev, ps.load_blur_pipeline, null());
+                (d.destroy_pipeline)(dev, ps.mask_pipeline, null());
                 (d.destroy_pipeline)(dev, ps.blur_pipeline, null());
                 (d.destroy_render_pass)(dev, ps.clear_pass, null());
                 (d.destroy_render_pass)(dev, ps.load_pass, null());
@@ -1458,11 +1519,11 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
             vk::PipelineShaderStageCreateInfo { s_type: vk::st::PIPELINE_SHADER_STAGE_CREATE_INFO, stage: vk::SHADER_STAGE_FRAGMENT, module: fs, p_name: c"main".as_ptr(), ..Default::default() },
         ];
         let binding = vk::VertexInputBindingDescription { binding: 0, stride: INSTANCE_SIZE as u32, input_rate: vk::VERTEX_INPUT_RATE_INSTANCE };
-        let attrs: Vec<vk::VertexInputAttributeDescription> = (0..6)
+        let attrs: Vec<vk::VertexInputAttributeDescription> = (0..8)
             .map(|i| vk::VertexInputAttributeDescription {
                 location: i,
                 binding: 0,
-                format: if i == 5 { vk::FORMAT_R32G32B32A32_UINT } else { vk::FORMAT_R32G32B32A32_SFLOAT },
+                format: if i == 7 { vk::FORMAT_R32G32B32A32_UINT } else { vk::FORMAT_R32G32B32A32_SFLOAT },
                 offset: i * 16,
             })
             .collect();
@@ -1488,14 +1549,20 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
         let dyn_states = [vk::DYNAMIC_STATE_VIEWPORT, vk::DYNAMIC_STATE_SCISSOR];
         let ds = vk::PipelineDynamicStateCreateInfo { s_type: vk::st::PIPELINE_DYNAMIC_STATE_CREATE_INFO, dynamic_state_count: 2, p_dynamic_states: dyn_states.as_ptr(), ..Default::default() };
 
-        let mk_pipe = |rp: Handle, blend_enable: u32, write_mask: vk::Flags| -> Result<Handle, String> {
+        let mk_pipe_with = |rp: Handle, blend_enable: u32, write_mask: vk::Flags, multiply: bool| -> Result<Handle, String> {
+            // Source-over for premultiplied colour, or (masks) dst * src.a.
+            let (src_f, dst_f) = if multiply {
+                (vk::BLEND_FACTOR_ZERO, vk::BLEND_FACTOR_SRC_ALPHA)
+            } else {
+                (vk::BLEND_FACTOR_ONE, vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+            };
             let blend = vk::PipelineColorBlendAttachmentState {
                 blend_enable,
-                src_color_blend_factor: vk::BLEND_FACTOR_ONE,
-                dst_color_blend_factor: vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                src_color_blend_factor: src_f,
+                dst_color_blend_factor: dst_f,
                 color_blend_op: vk::BLEND_OP_ADD,
-                src_alpha_blend_factor: vk::BLEND_FACTOR_ONE,
-                dst_alpha_blend_factor: vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                src_alpha_blend_factor: src_f,
+                dst_alpha_blend_factor: dst_f,
                 alpha_blend_op: vk::BLEND_OP_ADD,
                 color_write_mask: write_mask,
             };
@@ -1521,7 +1588,9 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
             Ok(pipeline)
         };
 
+        let mk_pipe = |rp: Handle, blend_enable: u32, write_mask: vk::Flags| mk_pipe_with(rp, blend_enable, write_mask, false);
         let clear_pipeline = mk_pipe(clear_pass, 1, vk::COLOR_COMPONENT_RGBA)?;
+        let mask_pipeline = mk_pipe_with(load_pass, 1, vk::COLOR_COMPONENT_RGBA, true)?;
         let load_pipeline = mk_pipe(load_pass, 1, vk::COLOR_COMPONENT_RGBA)?;
         let load_blur_pipeline = mk_pipe(load_pass, 0, vk::COLOR_COMPONENT_RGB)?;
         let blur_pipeline = mk_pipe(blur_pass, 0, vk::COLOR_COMPONENT_RGBA)?;
@@ -1531,6 +1600,7 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
             load_pass,
             load_pipeline,
             load_blur_pipeline,
+            mask_pipeline,
             blur_pass,
             blur_pipeline,
         })
@@ -1650,7 +1720,7 @@ struct ClipState {
     w: u32,
     h: u32,
     rects: Vec<(u32, u32, u32, u32)>,
-    rounded: Vec<Option<([f32; 4], f32)>>,
+    rounded: Vec<Option<([f32; 4], nirvana_core::Radii)>>,
     segment: Option<(u32, u32)>,
 }
 
@@ -1679,9 +1749,9 @@ impl ClipState {
     }
 
     /// `Canvas::push_rounded_clip` with `effects::RoundedClip::new`.
-    fn push_rounded(&mut self, rect: Rect, radius: f32) {
+    fn push_rounded(&mut self, rect: Rect, radius: nirvana_core::Radii) {
         self.push(rect);
-        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+        let r = radius.fit_uniform(rect.width(), rect.height());
         if let Some(slot) = self.rounded.last_mut() {
             *slot = Some(([rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()], r));
         }
@@ -1700,17 +1770,62 @@ impl ClipState {
         if let Some(s) = self.segment {
             return s;
         }
-        let start = (out.len() / 2) as u32;
+        let start = (out.len() / CLIP_STRIDE) as u32;
         let mut count = 0;
         for (r, rad) in self.rounded.iter().flatten() {
-            out.push(*r);
-            out.push([*rad, 0.0, 0.0, 0.0]);
+            push_clip(out, *r, rad);
             count += 1;
         }
         let s = if count == 0 { (0, 0) } else { (start, count) };
         self.segment = Some(s);
         s
     }
+}
+
+/// Appends one rounded clip (box and radii) to the clip buffer.
+fn push_clip(out: &mut Vec<[f32; 4]>, rect: [f32; 4], radii: &nirvana_core::Radii) {
+    let (a, b) = radii_lanes(radii);
+    out.push(rect);
+    out.push(a);
+    out.push(b);
+}
+
+/// Whether a backdrop filter is one the GPU draws: blurs only, at full opacity.
+fn backdrop_is_blur(filters: &[FilterOp], opacity: f32) -> bool {
+    opacity >= 0.999 && filters.iter().all(|f| matches!(f, FilterOp::Blur(_)))
+}
+
+/// The device-pixel area (x0, y0, x1, y1), within the canvas, where a mask's layers can
+/// paint: the union of their commands' rectangles, or the whole canvas when a layer
+/// holds anything else (text, transforms, nested layers).
+fn mask_paint_area(mask: &nirvana_gfx::display_list::LayerMask, off: (f32, f32), s: f32, cw: u32, ch: u32) -> (i64, i64, i64, i64) {
+    let whole = (0, 0, cw as i64, ch as i64);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for paint in &mask.layers {
+        for cmd in &paint.list.commands {
+            let r = match cmd {
+                DisplayCommand::DrawImage { rect, .. }
+                | DisplayCommand::Gradient { rect, .. }
+                | DisplayCommand::TiledGradient { rect, .. }
+                | DisplayCommand::SolidColor { rect, .. }
+                | DisplayCommand::RoundedRect { rect, .. } => rect,
+                DisplayCommand::PushClip { .. } | DisplayCommand::PushRoundedClip { .. } | DisplayCommand::PopClip | DisplayCommand::HitBox { .. } => continue,
+                _ => return whole,
+            };
+            x0 = x0.min(r.x());
+            y0 = y0.min(r.y());
+            x1 = x1.max(r.x() + r.width());
+            y1 = y1.max(r.y() + r.height());
+        }
+    }
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) || x1 <= x0 || y1 <= y0 {
+        return (0, 0, 0, 0);
+    }
+    let dx0 = (((x0 + off.0) * s).floor() as i64 - 1).clamp(0, cw as i64);
+    let dy0 = (((y0 + off.1) * s).floor() as i64 - 1).clamp(0, ch as i64);
+    let dx1 = (((x1 + off.0) * s).ceil() as i64 + 1).clamp(dx0, cw as i64);
+    let dy1 = (((y1 + off.1) * s).ceil() as i64 + 1).clamp(dy0, ch as i64);
+    (dx0, dy0, dx1, dy1)
 }
 
 struct Builder<'a> {
@@ -1752,7 +1867,7 @@ impl Builder<'_> {
     fn push(&mut self, quad: [f32; 4], color: [f32; 4], kind: u32, p0: [f32; 4], p1: [f32; 4], flags: u32, set: Option<Handle>) {
         let (start, count) = self.clips.segment(&mut self.f.rclips);
         let index = self.f.instances.len() as u32;
-        self.f.instances.push(Instance { quad, color, p0, p1, p2: [0.0; 4], info: [kind, start, count, flags] });
+        self.f.instances.push(Instance { quad, color, p0, p1, info: [kind, start, count, flags], ..Default::default() });
         match self.f.steps.last_mut() {
             Some(FrameStep::Batch(b)) if set.is_none() || b.set.is_none() || b.set == set => {
                 b.count += 1;
@@ -1769,7 +1884,7 @@ impl Builder<'_> {
 
     /// `Canvas::draw_box_shadow`: the same blurred-rounded-rect formula per fragment.
     #[allow(clippy::too_many_arguments)]
-    fn box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+    fn box_shadow(&mut self, rect: Rect, radius: nirvana_core::Radii, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
         if color.a == 0 {
             return;
         }
@@ -1778,14 +1893,26 @@ impl Builder<'_> {
         let Some(q) = self.snap(bx0, by0, bx1, by1) else { return };
         let sh = g.shape;
         let n = if g.solid { 0 } else { sh.slices() };
-        let flags = inset as u32 | (g.solid as u32) << 1;
+        // A sharp shape keeps its own radii per corner; they go in the clip buffer, in
+        // a slot of their own whose index rides in the flags.
+        let slot = if sh.is_sharp() {
+            let k = (self.f.rclips.len() / CLIP_STRIDE) as u32;
+            push_clip(&mut self.f.rclips, [sh.x0, sh.y0, sh.x1, sh.y1], &sh.radii);
+            k
+        } else {
+            0
+        };
+        let flags = inset as u32 | (g.solid as u32) << 1 | slot << 2;
         self.push(q, col(color), SHADOW, [sh.x0, sh.y0, sh.x1, sh.y1], [sh.radius, sh.sigma, g.clip.4, n as f32], flags, None);
+        let (a, b) = radii_lanes(&g.clip_radii);
         if let Some(i) = self.f.instances.last_mut() {
             i.p2 = [g.clip.0, g.clip.1, g.clip.2, g.clip.3];
+            i.p3 = a;
+            i.p4 = b;
         }
     }
 
-    fn backdrop_blur(&mut self, rect: Rect, radius: f32, blur_px: f32) {
+    fn backdrop_blur(&mut self, rect: Rect, radius: nirvana_core::Radii, blur_px: f32) {
         let rad = (blur_px.round() as i32).clamp(1, 24);
         let (w, h) = (self.clips.w as i64, self.clips.h as i64);
         let x0 = (rect.x().floor() as i64).clamp(0, w) as i32;
@@ -1798,21 +1925,20 @@ impl Builder<'_> {
         let quad = [x0 as f32, y0 as f32, x1 as f32, y1 as f32];
         let p0 = [x0 as f32, y0 as f32, (x1 - 1) as f32, (y1 - 1) as f32];
         let p1 = [rad as f32, 0.0, 0.0, 0.0];
-        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-        let (clip_start, clip_count) = if r > 0.5 {
-            let start = (self.f.rclips.len() / 2) as u32;
-            self.f.rclips.push([rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()]);
-            self.f.rclips.push([r, 0.0, 0.0, 0.0]);
+        let r = radius.fit_uniform(rect.width(), rect.height());
+        let (clip_start, clip_count) = if r.max_radius() > 0.5 {
+            let start = (self.f.rclips.len() / CLIP_STRIDE) as u32;
+            push_clip(&mut self.f.rclips, [rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()], &r);
             (start, 1)
         } else {
             (0, 0)
         };
         let inst_h = self.f.instances.len() as u32;
-        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_H, 0, 0, 0] });
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, info: [BLUR_H, 0, 0, 0], ..Default::default() });
         let inst_v_mid = self.f.instances.len() as u32;
-        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_V, 0, 0, 0] });
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, info: [BLUR_V, 0, 0, 0], ..Default::default() });
         let inst_v_final = self.f.instances.len() as u32;
-        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_V, clip_start, clip_count, 0] });
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, info: [BLUR_V, clip_start, clip_count, 0], ..Default::default() });
         self.f.has_blur = true;
         self.f.draw_calls += 4;
         self.f.steps.push(FrameStep::Blur(BlurCmd {
@@ -1857,44 +1983,64 @@ impl Builder<'_> {
         }
     }
 
-    fn fill_rounded_rect(&mut self, rect: Rect, radius: f32, color: Rgba) {
+    /// `Canvas::fill_rounded_rect`: the middle rows are a plain span; the rows of the
+    /// corner bands are cut by each corner's own curve.
+    fn fill_rounded_rect(&mut self, rect: Rect, radius: nirvana_core::Radii, color: Rgba) {
         if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-        if r <= 0.5 {
+        let radii = radius.fit_uniform(rect.width(), rect.height());
+        if radii.max_radius() <= 0.5 {
             self.fill_rect(rect, color);
             return;
         }
         let Some(q) = self.snap(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()) else { return };
-        let (il, ir) = (rect.x() + r, rect.x() + rect.width() - r);
-        let (it, ib) = (rect.y() + r, rect.y() + rect.height() - r);
-        let (x0, x1) = (q[0] as i64, q[2] as i64);
-        let il_u = (il.ceil() as i64).clamp(x0, x1);
-        let ir_u = (ir.floor() as i64).clamp(il_u, x1);
-        self.push(q, col(color), ROUNDED_RECT, [il, it, ir, ib], [r, il_u as f32, ir_u as f32, 0.0], 0, None);
+        let [tl, tr, br, bl] = radii.0;
+        let (x0, y0, x1, y1) = (q[0] as i64, q[1] as i64, q[2] as i64, q[3] as i64);
+        let band_top = rect.y() + tl.1.max(tr.1);
+        let band_bottom = rect.y() + rect.height() - bl.1.max(br.1);
+        let mid_y0 = (band_top.ceil() as i64).clamp(y0, y1);
+        let mid_y1 = (band_bottom.floor() as i64).clamp(mid_y0, y1);
+        let solid_l = rect.x() + tl.0.max(bl.0);
+        let solid_r = rect.x() + rect.width() - tr.0.max(br.0);
+        let il_u = (solid_l.ceil() as i64).clamp(x0, x1);
+        let ir_u = (solid_r.floor() as i64).clamp(il_u, x1);
+        let p0 = [rect.x(), rect.y(), rect.width(), rect.height()];
+        let p1 = [il_u as f32, ir_u as f32, mid_y0 as f32, mid_y1 as f32];
+        self.push(q, col(color), ROUNDED_RECT, p0, p1, 0, None);
+        let (a, b) = radii_lanes(&radii);
+        if let Some(i) = self.f.instances.last_mut() {
+            i.p3 = a;
+            i.p4 = b;
+        }
     }
 
-    fn draw_rounded_borders(&mut self, rect: Rect, radius: f32, widths: EdgeSizes, color: Rgba) {
+    /// `Canvas::draw_rounded_borders`: the outer rounded edge's coverage less the inner
+    /// (padding) edge's, whose radii are the outer ones less the adjacent widths.
+    fn draw_rounded_borders(&mut self, rect: Rect, radius: nirvana_core::Radii, widths: EdgeSizes, color: Rgba) {
         if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
+        let outer = radius.fit_uniform(rect.width(), rect.height());
         let stroke = widths.top.max(widths.right).max(widths.bottom).max(widths.left);
-        if radius <= 1.0 || stroke <= 0.0 {
+        if outer.max_radius() <= 1.0 || stroke <= 0.0 {
             self.draw_borders(rect, widths, color);
             return;
         }
-        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-        let Some(q) = self.snap(rect.x() - 1.0, rect.y() - 1.0, rect.x() + rect.width() + 1.0, rect.y() + rect.height() + 1.0) else { return };
-        let (hw, hh) = (rect.width() * 0.5, rect.height() * 0.5);
-        let p0 = [rect.x() + hw, rect.y() + hh, (hw - r).max(0.0), (hh - r).max(0.0)];
-        let sides = (widths.top > 0.0) as u32 | ((widths.right > 0.0) as u32) << 1 | ((widths.bottom > 0.0) as u32) << 2 | ((widths.left > 0.0) as u32) << 3;
-        self.push(q, col(color), ROUNDED_BORDER, p0, [r, stroke, 0.0, 0.0], sides, None);
+        let Some(q) = self.snap(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()) else { return };
+        let p0 = [rect.x(), rect.y(), rect.width(), rect.height()];
+        let p1 = [widths.top, widths.right, widths.bottom, widths.left];
+        self.push(q, col(color), ROUNDED_BORDER, p0, p1, 0, None);
+        let (a, b) = radii_lanes(&outer);
+        if let Some(i) = self.f.instances.last_mut() {
+            i.p3 = a;
+            i.p4 = b;
+        }
     }
 
     /// `Canvas::draw_styled_border`: one instance per piece, evaluated by the same
     /// sample function as `nirvana_gfx::border`.
-    fn draw_styled_border(&mut self, rect: Rect, radius: f32, widths: EdgeSizes, sides: &[nirvana_gfx::border::BorderSide; 4]) {
+    fn draw_styled_border(&mut self, rect: Rect, radius: nirvana_core::Radii, widths: EdgeSizes, sides: &[nirvana_gfx::border::BorderSide; 4]) {
         use nirvana_gfx::border::{self, Pattern};
         let g = border::Geometry::new(
             rect.x(),
@@ -1924,8 +2070,11 @@ impl Builder<'_> {
             };
             let flags = piece.side as u32 | kind << 2 | code(piece.d0) << 4 | code(piece.d1) << 8;
             self.push(q, col(piece.color), STYLED_BORDER, [g.x0, g.y0, g.x1, g.y1], g.w, flags, None);
+            let (a, b) = radii_lanes(&g.radii);
             if let Some(i) = self.f.instances.last_mut() {
                 i.p2 = [g.radius, dash, period, 0.0];
+                i.p3 = a;
+                i.p4 = b;
             }
         }
     }
@@ -2012,9 +2161,20 @@ impl Builder<'_> {
         if image.width > max || image.height > max {
             return Err(BuildError::Gpu(format!("image {}x{} exceeds the GPU limit", image.width, image.height)));
         }
+        let set = self.image_set_for(image)?;
+        let inv_w = image.width as f32 / rect.width();
+        let inv_h = image.height as f32 / rect.height();
+        let p0 = [rect.x(), rect.y(), inv_w, inv_h];
+        let p1 = [(image.width - 1) as f32, (image.height - 1) as f32, 0.0, 0.0];
+        self.push(q, [0.0; 4], IMAGE, p0, p1, 0, Some(set));
+        Ok(())
+    }
+
+    /// The descriptor set of `image`'s texture, uploading it the first time it is drawn.
+    fn image_set_for(&mut self, image: &Arc<DecodedImage>) -> Result<Handle, BuildError> {
         let key = Arc::as_ptr(image) as usize;
         let frame = self.r.frame;
-        let set = match self.r.images.get_mut(&key) {
+        Ok(match self.r.images.get_mut(&key) {
             Some(t) => {
                 t.last_used = frame;
                 t.set
@@ -2027,12 +2187,59 @@ impl Builder<'_> {
                 self.new_images.push(key);
                 set
             }
+        })
+    }
+
+    /// `Canvas` masking (`nirvana_gfx::canvas::mask_coverage`): the mask's coverage is
+    /// worked out the same way over the area its layers can paint, uploaded as an
+    /// image, and multiplied into layer `id`; outside that area the layer is cleared.
+    fn mask_layer(&mut self, mask: &nirvana_gfx::display_list::LayerMask, off: (f32, f32), s: f32) -> Result<(), BuildError> {
+        let (cw, ch) = (self.width, self.clips.h);
+        let (rx0, ry0, rx1, ry1) = mask_paint_area(mask, off, s, cw, ch);
+        let (rw, rh) = ((rx1 - rx0) as u32, (ry1 - ry0) as u32);
+        let max = self.r.gpu.max_image_dimension;
+        if rw > max || rh > max {
+            return Err(BuildError::Gpu(format!("mask {rw}x{rh} exceeds the GPU limit")));
+        }
+        let set = if rw == 0 || rh == 0 {
+            self.r.dummy.set
+        } else {
+            let base = (off.0 - rx0 as f32 / s, off.1 - ry0 as f32 / s);
+            let cov = nirvana_gfx::canvas::mask_coverage(mask, rw, rh, base, s, (0, 0, rw as usize, rh as usize));
+            let mut rgba = vec![255u8; cov.len() * 4];
+            for (px, c) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&cov) {
+                px[3] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            let key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (rw, rh).hash(&mut h);
+                rgba.hash(&mut h);
+                h.finish()
+            };
+            let frame = self.r.frame;
+            let image = match self.r.mask_images.get_mut(&key) {
+                Some((img, used)) => {
+                    *used = frame;
+                    img.clone()
+                }
+                None => {
+                    let img = Arc::new(DecodedImage::new(rw, rh, rgba));
+                    self.r.mask_images.insert(key, (img.clone(), frame));
+                    img
+                }
+            };
+            self.image_set_for(&image)?
         };
-        let inv_w = image.width as f32 / rect.width();
-        let inv_h = image.height as f32 / rect.height();
-        let p0 = [rect.x(), rect.y(), inv_w, inv_h];
-        let p1 = [(image.width - 1) as f32, (image.height - 1) as f32, 0.0, 0.0];
-        self.push(q, [0.0; 4], IMAGE, p0, p1, 0, Some(set));
+        let inst = self.f.instances.len() as u32;
+        self.f.instances.push(Instance {
+            quad: [0.0, 0.0, cw as f32, ch as f32],
+            p0: [rx0 as f32, ry0 as f32, rw as f32, rh as f32],
+            info: [MASK, 0, 0, 0],
+            ..Default::default()
+        });
+        self.f.steps.push(FrameStep::Mask { inst, set });
+        self.f.draw_calls += 1;
         Ok(())
     }
 
@@ -2106,13 +2313,17 @@ impl Builder<'_> {
             let (s_top, s_bot) = (shear_at(gy_base), shear_at(gy_end - 1));
             let (s_min, s_max) = (s_top.min(s_bot), s_top.max(s_bot));
             let (ax, ay) = self.glyph_slot(g)?;
-            for smear in 0..smear_count {
-                let x0 = gx_base + smear + s_min;
-                let x1 = gx_base + smear + g.width as i64 + s_max;
-                let Some(q) = self.snap(x0 as f32, gy_base as f32, x1 as f32, gy_end as f32) else { continue };
-                let p0 = [(gx_base + smear) as f32, gy_base as f32, g.width as f32, g.height as f32];
+            // Synthetic bold: one instance that takes the strongest coverage of the
+            // `smear_count` glyph pixels reaching each pixel (`Canvas::draw_text`).
+            let x0 = gx_base + s_min;
+            let x1 = gx_base + smear_count - 1 + g.width as i64 + s_max;
+            if let Some(q) = self.snap(x0 as f32, gy_base as f32, x1 as f32, gy_end as f32) {
+                let p0 = [gx_base as f32, gy_base as f32, g.width as f32, g.height as f32];
                 let p1 = [ax as f32, ay as f32, baseline_y, shear];
                 self.push(q, col(color), GLYPH, p0, p1, 0, None);
+                if let Some(i) = self.f.instances.last_mut() {
+                    i.p2 = [smear_count as f32, 0.0, 0.0, 0.0];
+                }
             }
         }
         if underline {
@@ -2161,6 +2372,9 @@ impl Builder<'_> {
             self.f.steps.push(FrameStep::EndLayer(dst_id));
             return Ok(());
         }
+        if let Some(mask) = &layer.mask {
+            self.mask_layer(mask, off, s)?;
+        }
 
         let inv_matrix = if let Some(m) = layer.matrix {
             let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
@@ -2194,6 +2408,7 @@ impl Builder<'_> {
                 p1,
                 p2,
                 info: [LAYER, cs, cc, flags],
+                ..Default::default()
             });
             f.steps.push(FrameStep::CompositeLayer { src_id, dst_id: target_dst, inst });
             f.draw_calls += 1;
@@ -2332,17 +2547,17 @@ impl Builder<'_> {
                 }
                 DisplayCommand::RoundedRect { rect, radius, color } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.fill_rounded_rect(sr(rect, ox, oy), radius.max_radius() * s, *color);
+                        self.fill_rounded_rect(sr(rect, ox, oy), *radius * s, *color);
                     }
                 }
                 DisplayCommand::StyledBorder { rect, radius, widths, sides } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.draw_styled_border(sr(rect, ox, oy), radius.max_radius() * s, sw(widths), sides);
+                        self.draw_styled_border(sr(rect, ox, oy), *radius * s, sw(widths), sides);
                     }
                 }
                 DisplayCommand::RoundedBorder { rect, radius, widths, color } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.draw_rounded_borders(sr(rect, ox, oy), radius.max_radius() * s, sw(widths), *color);
+                        self.draw_rounded_borders(sr(rect, ox, oy), *radius * s, sw(widths), *color);
                     }
                 }
                 DisplayCommand::Text { text, origin, color, font_size, font, letter_spacing, underline, rtl } => {
@@ -2368,16 +2583,19 @@ impl Builder<'_> {
                     }
                 }
                 DisplayCommand::PushClip { rect } => self.clips.push(sr(rect, ox, oy)),
-                DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), radius.max_radius() * s),
+                DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), *radius * s),
                 DisplayCommand::PopClip => self.clips.pop(),
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.backdrop_blur(sr(rect, ox, oy), radius.max_radius() * s, *blur_px * s);
+                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
                     }
                 }
-                // The GPU path draws the blur part of a backdrop filter; the other
-                // functions are drawn by the CPU renderer.
+                // The GPU draws a backdrop filter that is a plain blur; other functions
+                // send the frame to the CPU painter.
                 DisplayCommand::BackdropFilter { rect, radius, filters, opacity } => {
+                    if !backdrop_is_blur(filters, *opacity) {
+                        return Err(BuildError::Gpu("backdrop filters other than blur are painted on the CPU".into()));
+                    }
                     let blur: f32 = filters
                         .iter()
                         .map(|f| match f {
@@ -2386,7 +2604,7 @@ impl Builder<'_> {
                         })
                         .sum();
                     if blur > 0.5 && *opacity > 0.5 && visible(rect, ox, oy, moved_layers > 0) {
-                        self.backdrop_blur(sr(rect, ox, oy), radius.max_radius() * s, blur * s);
+                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, blur * s);
                     }
                 }
                 DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
@@ -2398,7 +2616,7 @@ impl Builder<'_> {
                         rect.height() + offset_y.abs() + 2.0 * reach,
                     );
                     if visible(&area, ox, oy, moved_layers > 0) {
-                        self.box_shadow(sr(rect, ox, oy), radius.max_radius() * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
+                        self.box_shadow(sr(rect, ox, oy), *radius * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
                     }
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {

@@ -7,7 +7,9 @@ layout(location = 1) in vec4 a_color;  // straight RGBA, 0..255
 layout(location = 2) in vec4 a_p0;
 layout(location = 3) in vec4 a_p1;
 layout(location = 4) in vec4 a_p2;
-layout(location = 5) in uvec4 a_info;  // kind, rounded-clip start, rounded-clip count, flags
+layout(location = 5) in vec4 a_p3;    // corner radii: top-left (x, y), top-right (x, y)
+layout(location = 6) in vec4 a_p4;    // corner radii: bottom-right (x, y), bottom-left (x, y)
+layout(location = 7) in uvec4 a_info;  // kind, rounded-clip start, rounded-clip count, flags
 
 layout(push_constant) uniform Frame { vec2 inv_half_size; } frame;
 
@@ -16,6 +18,8 @@ layout(location = 1) flat out vec4 v_p0;
 layout(location = 2) flat out vec4 v_p1;
 layout(location = 3) flat out vec4 v_p2;
 layout(location = 4) flat out uvec4 v_info;
+layout(location = 5) flat out vec4 v_p3;
+layout(location = 6) flat out vec4 v_p4;
 
 void main() {
     int i = gl_VertexIndex;
@@ -27,4 +31,6 @@ void main() {
     v_p1 = a_p1;
     v_p2 = a_p2;
     v_info = a_info;
+    v_p3 = a_p3;
+    v_p4 = a_p4;
 }

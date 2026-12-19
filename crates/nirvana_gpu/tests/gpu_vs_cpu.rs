@@ -20,6 +20,8 @@ fn renderer() -> Option<std::sync::MutexGuard<'static, Renderer>> {
             Some(Mutex::new(r))
         }
         Err(e) => {
+            // A broken shader is a bug, not a missing driver: fail rather than skip.
+            assert!(!e.contains("shader"), "GPU renderer failed to build its shaders: {e}");
             eprintln!("no GPU renderer ({e}); skipping");
             None
         }
@@ -375,4 +377,104 @@ fn compositing_layers_match_cpu() {
     transformed.push(C::SolidColor { rect: Rect::new(-210.0, 20.0, 60.0, 60.0), color: rgba(20, 130, 220, 255) });
     transformed.push(C::PopLayer);
     compare("layers_matrix_and_filter", &transformed, 320, 200, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 350);
+}
+
+#[test]
+fn per_corner_and_elliptic_radii() {
+    use nirvana_core::Radii;
+    let tab = Radii([(16.0, 16.0), (16.0, 16.0), (0.0, 0.0), (0.0, 0.0)]);
+    let oval = Radii([(60.0, 25.0), (60.0, 25.0), (60.0, 25.0), (60.0, 25.0)]);
+    let leaf = Radii([(40.0, 40.0), (0.0, 0.0), (40.0, 40.0), (0.0, 0.0)]);
+    let mixed = Radii([(8.0, 30.0), (24.0, 6.0), (2.0, 2.0), (35.0, 18.0)]);
+    let mut l = DisplayList::new();
+    l.push(C::RoundedRect { rect: Rect::new(10.25, 10.5, 140.0, 70.0), radius: tab, color: rgba(20, 110, 220, 255) });
+    l.push(C::RoundedRect { rect: Rect::new(170.0, 12.3, 120.0, 50.0), radius: oval, color: rgba(240, 120, 20, 200) });
+    l.push(C::RoundedRect { rect: Rect::new(310.6, 8.0, 90.0, 90.0), radius: leaf, color: rgba(40, 170, 90, 255) });
+    l.push(C::RoundedBorder { rect: Rect::new(12.0, 100.4, 150.0, 80.0), radius: mixed, widths: EdgeSizes::new(3.0, 7.0, 2.0, 5.0), color: rgba(130, 0, 160, 255) });
+    l.push(C::RoundedBorder { rect: Rect::new(180.5, 100.0, 110.0, 70.0), radius: oval, widths: EdgeSizes::new(0.0, 4.0, 4.0, 0.0), color: rgba(200, 30, 30, 230) });
+    l.push(C::BoxShadow { rect: Rect::new(320.0, 120.0, 70.0, 50.0), radius: mixed, offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 3.0, color: rgba(0, 0, 0, 200), inset: false });
+    l.push(C::BoxShadow { rect: Rect::new(320.0, 200.0, 70.0, 50.0), radius: tab, offset_x: 4.0, offset_y: 4.0, blur: 10.0, spread: 0.0, color: rgba(0, 0, 0, 120), inset: false });
+    l.push(C::BoxShadow { rect: Rect::new(200.0, 200.0, 90.0, 50.0), radius: leaf, offset_x: 2.0, offset_y: 2.0, blur: 0.0, spread: 1.0, color: rgba(0, 60, 0, 180), inset: true });
+    l.push(C::PushRoundedClip { rect: Rect::new(20.0, 200.0, 160.0, 60.0), radius: mixed });
+    l.push(C::SolidColor { rect: Rect::new(0.0, 190.0, 200.0, 80.0), color: rgba(250, 200, 0, 255) });
+    l.push(C::PopClip);
+    l.push(C::StyledBorder {
+        rect: Rect::new(420.0, 20.0, 50.0, 200.0),
+        radius: mixed,
+        widths: EdgeSizes::new(4.0, 6.0, 4.0, 8.0),
+        sides: [nirvana_gfx::border::BorderSide { color: rgba(0, 0, 0, 255), line: nirvana_gfx::border::BorderLine::Dashed }; 4],
+    });
+    compare("radii", &l, 480, 280, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
+    compare("radii_scaled", &l, 1000, 600, (1.5, 2.25), 2.0, rgba(250, 248, 240, 255), 0);
+}
+
+#[test]
+fn css_masks_match_cpu() {
+    use nirvana_gfx::display_list::{LayerMask, MaskPaint};
+    use nirvana_style::background::MaskComposite;
+    let paint = |cmds: Vec<C>, luminance: bool, composite: MaskComposite| {
+        let mut list = DisplayList::new();
+        for c in cmds {
+            list.push(c);
+        }
+        MaskPaint { list, luminance, composite }
+    };
+    // Bottom layer: a fade from opaque to clear; top layer: a luminance checker image
+    // intersected with it.
+    let fade = Gradient::linear(
+        90.0,
+        vec![GradientStop::at(rgba(0, 0, 0, 255), 0.0), GradientStop::at(rgba(0, 0, 0, 0), 1.0)],
+    );
+    let mut px = Vec::new();
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let v = if (x / 2 + y / 2) % 2 == 0 { 255 } else { 60 };
+            px.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let checker = Arc::new(DecodedImage::new(8, 8, px));
+    let mask = LayerMask {
+        layers: vec![
+            paint(vec![C::DrawImage { rect: Rect::new(30.0, 20.0, 120.0, 120.0), image: checker }], true, MaskComposite::Intersect),
+            paint(vec![C::Gradient { rect: Rect::new(20.0, 20.0, 200.0, 120.0), gradient: fade }], false, MaskComposite::Add),
+        ],
+    };
+    let layer = |mask: Option<LayerMask>, opacity: f32| {
+        C::PushLayer(Box::new(Layer {
+            bounds: Rect::new(20.0, 20.0, 200.0, 120.0),
+            opacity,
+            blend: MixBlendMode::Normal,
+            filters: vec![],
+            clip: None,
+            matrix: None,
+            mask: mask.map(Arc::new),
+        }))
+    };
+    let mut l = DisplayList::new();
+    l.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 260.0, 180.0), color: rgba(250, 250, 240, 255) });
+    l.push(layer(Some(mask.clone()), 1.0));
+    l.push(C::SolidColor { rect: Rect::new(20.0, 20.0, 200.0, 120.0), color: rgba(200, 20, 60, 255) });
+    l.push(C::RoundedRect { rect: Rect::new(60.0, 40.0, 100.0, 80.0), radius: nirvana_core::Radii::uniform(20.0), color: rgba(20, 90, 220, 255) });
+    l.push(C::PopLayer);
+    // A layer whose mask paints nothing is cleared entirely.
+    l.push(layer(Some(LayerMask { layers: vec![paint(vec![], false, MaskComposite::Add)] }), 0.8));
+    l.push(C::SolidColor { rect: Rect::new(0.0, 150.0, 260.0, 30.0), color: rgba(0, 0, 0, 255) });
+    l.push(C::PopLayer);
+    assert!(Renderer::supports(&l));
+    // The GPU masks premultiplied colour in 8 bits, so an edge pixel that is already
+    // 1 off can end up 2 off.
+    compare("mask", &l, 260, 180, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 4);
+    compare("mask_scaled", &l, 560, 400, (2.0, 1.0), 2.0, rgba(255, 255, 255, 255), 12);
+}
+
+#[test]
+fn frames_the_gpu_cannot_draw_go_to_the_cpu() {
+    let mut l = DisplayList::new();
+    l.push(C::BackdropFilter { rect: Rect::new(0.0, 0.0, 50.0, 50.0), radius: nirvana_core::Radii::ZERO, filters: vec![FilterOp::Blur(4.0)], opacity: 1.0 });
+    assert!(Renderer::supports(&l), "a plain backdrop blur is drawn on the GPU");
+    l.push(C::BackdropFilter { rect: Rect::new(0.0, 0.0, 50.0, 50.0), radius: nirvana_core::Radii::ZERO, filters: vec![FilterOp::Grayscale(1.0)], opacity: 1.0 });
+    assert!(!Renderer::supports(&l), "grayscale() on the backdrop is CPU-only");
+    let mut l = DisplayList::new();
+    l.push(C::BackdropFilter { rect: Rect::new(0.0, 0.0, 50.0, 50.0), radius: nirvana_core::Radii::ZERO, filters: vec![FilterOp::Blur(4.0)], opacity: 0.5 });
+    assert!(!Renderer::supports(&l), "a half-faded backdrop is CPU-only");
 }

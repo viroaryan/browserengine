@@ -8,6 +8,8 @@ layout(location = 1) flat in vec4 v_p0;
 layout(location = 2) flat in vec4 v_p1;
 layout(location = 3) flat in vec4 v_p2;
 layout(location = 4) flat in uvec4 v_info;
+layout(location = 5) flat in vec4 v_p3;   // radii: top-left (x, y), top-right (x, y)
+layout(location = 6) flat in vec4 v_p4;   // radii: bottom-right (x, y), bottom-left (x, y)
 
 layout(set = 0, binding = 0) uniform sampler2D u_glyphs;  // R8 glyph atlas
 layout(set = 0, binding = 1) uniform sampler2D u_ramps;   // 1024-wide gradient LUT rows
@@ -30,29 +32,62 @@ const uint LAYER = 10u;
 const uint SHADOW = 11u;
 const uint CONIC = 12u;
 const uint STYLED_BORDER = 13u;
+const uint MASK = 14u;
 
 // Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
 float round_away(float x) {
     return sign(x) * floor(abs(x) + 0.5);
 }
 
-// effects::RoundedClip::contains_pixel
-bool in_rounded_clip(vec2 p, vec4 r, float radius) {
+// nirvana_core::Radii::inside_distance: signed distance to the rounded rectangle's
+// edge, positive inside. b = (x0, y0, x1, y1); ra = top-left, top-right radii;
+// rb = bottom-right, bottom-left radii.
+float radii_inside(vec4 b, vec4 ra, vec4 rb, vec2 p) {
+    float d = min(min(p.x - b.x, b.z - p.x), min(p.y - b.y, b.w - p.y));
+    for (int i = 0; i < 4; i++) {
+        vec2 r = (i == 0) ? ra.xy : (i == 1) ? ra.zw : (i == 2) ? rb.xy : rb.zw;
+        if (r.x <= 0.0 || r.y <= 0.0) { continue; }
+        bool left = i == 0 || i == 3;
+        bool top = i == 0 || i == 1;
+        float cx = left ? b.x + r.x : b.z - r.x;
+        float cy = top ? b.y + r.y : b.w - r.y;
+        float qx = left ? cx - p.x : p.x - cx;
+        float qy = top ? cy - p.y : p.y - cy;
+        if (qx <= 0.0 || qy <= 0.0) { continue; }
+        float nx = qx / r.x;
+        float ny = qy / r.y;
+        float k = sqrt(nx * nx + ny * ny);
+        float gx = qx / (r.x * r.x);
+        float gy = qy / (r.y * r.y);
+        float g = sqrt(gx * gx + gy * gy);
+        float outside = (g > 1e-9) ? (k - 1.0) * k / g : -min(r.x, r.y);
+        d = min(d, -outside);
+    }
+    return d;
+}
+
+float radii_max(vec4 ra, vec4 rb) {
+    return max(max(max(ra.x, ra.y), max(ra.z, ra.w)), max(max(rb.x, rb.y), max(rb.z, rb.w)));
+}
+
+// effects::RoundedClip::contains_pixel. c = clip slot (box, then the two radii lanes).
+bool in_rounded_clip(vec2 p, vec4 r, vec4 ra, vec4 rb) {
     if (p.x < r.x || p.x > r.z || p.y < r.y || p.y > r.w) {
         return false;
     }
-    if (radius <= 0.5) {
+    if (radii_max(ra, rb) <= 0.5) {
         return true;
     }
-    float il = r.x + radius;
-    float ir = r.z - radius;
-    float it = r.y + radius;
-    float ib = r.w - radius;
-    float dx = 0.0;
-    if (p.x < il) { dx = il - p.x; } else if (p.x > ir) { dx = p.x - ir; } else { return true; }
-    float dy = 0.0;
-    if (p.y < it) { dy = it - p.y; } else if (p.y > ib) { dy = p.y - ib; } else { return true; }
-    return dx * dx + dy * dy <= radius * radius;
+    return radii_inside(r, ra, rb, p) >= 0.0;
+}
+
+// shadow::rounded_rect_coverage_radii.
+float rr_coverage_radii(vec4 b, vec4 ra, vec4 rb, vec2 c) {
+    float cov_x = clamp(min(b.z, c.x + 0.5) - max(b.x, c.x - 0.5), 0.0, 1.0);
+    float cov_y = clamp(min(b.w, c.y + 0.5) - max(b.y, c.y - 0.5), 0.0, 1.0);
+    float cov = cov_x * cov_y;
+    if (cov <= 0.0 || radii_max(ra, rb) <= 0.5) { return cov; }
+    return min(cov, clamp(radii_inside(b, ra, rb, c) + 0.5, 0.0, 1.0));
 }
 
 // nirvana_gfx::shadow: error function (Abramowitz & Stegun 7.1.26) and normal CDF.
@@ -77,25 +112,10 @@ float shadow_span(vec4 s, float inset, float cx, float inv) {
     return phi((r - cx) * inv) - phi((l - cx) * inv);
 }
 
-// shadow::rounded_rect_coverage.
-float rr_coverage(vec4 b, float radius, vec2 c) {
-    float cov_x = clamp(min(b.z, c.x + 0.5) - max(b.x, c.x - 0.5), 0.0, 1.0);
-    float cov_y = clamp(min(b.w, c.y + 0.5) - max(b.y, c.y - 0.5), 0.0, 1.0);
-    float cov = cov_x * cov_y;
-    float r = min(radius, min((b.z - b.x) * 0.5, (b.w - b.y) * 0.5));
-    if (cov <= 0.0 || r <= 0.5) { return cov; }
-    float dx = 0.0;
-    if (c.x < b.x + r) { dx = b.x + r - c.x; } else if (c.x > b.z - r) { dx = c.x - (b.z - r); }
-    float dy = 0.0;
-    if (c.y < b.y + r) { dy = b.y + r - c.y; } else if (c.y > b.w - r) { dy = c.y - (b.w - r); }
-    if (dx <= 0.0 || dy <= 0.0) { return cov; }
-    return min(cov, clamp(r + 0.5 - sqrt(dx * dx + dy * dy), 0.0, 1.0));
-}
-
 // BlurredRoundedRect::value. s = shape (x0, y0, x1, y1); r = radius; n = slices.
-float shadow_value(vec4 s, float r, float sigma, uint n, vec2 c) {
+float shadow_value(vec4 s, float r, float sigma, uint n, vec2 c, vec4 sra, vec4 srb) {
     if (s.z <= s.x || s.w <= s.y) { return 0.0; }
-    if (sigma < 0.3) { return rr_coverage(s, r, c); }
+    if (sigma < 0.3) { return rr_coverage_radii(s, sra, srb, c); }
     float inv = 1.0 / sigma;
     float v = shadow_span(s, 0.0, c.x, inv) * (phi((s.w - r - c.y) * inv) - phi((s.y + r - c.y) * inv));
     if (n > 0u) {
@@ -172,13 +192,14 @@ float sb_band(uint code) {
 }
 
 // nirvana_gfx::border::sample. flags: side | pattern << 2 | d0 << 4 | d1 << 8.
-bool sb_sample(vec4 g, vec4 w, float r, uint flags, float dash, float period, vec2 p) {
-    if (!sb_in_rrect(p, g, vec2(r), vec2(r), vec2(r), vec2(r))) { return false; }
+bool sb_sample(vec4 g, vec4 w, vec4 ra, vec4 rb, uint flags, float dash, float period, vec2 p) {
+    if (!sb_in_rrect(p, g, ra.xy, ra.zw, rb.xy, rb.zw)) { return false; }
     vec4 inner = vec4(g.x + w.w, g.y + w.x, g.z - w.y, g.w - w.z);
-    vec2 i0 = vec2(max(r - w.w, 0.0), max(r - w.x, 0.0));
-    vec2 i1 = vec2(max(r - w.y, 0.0), max(r - w.x, 0.0));
-    vec2 i2 = vec2(max(r - w.y, 0.0), max(r - w.z, 0.0));
-    vec2 i3 = vec2(max(r - w.w, 0.0), max(r - w.z, 0.0));
+    // Radii::inset: each radius less the adjacent width, down to zero.
+    vec2 i0 = max(ra.xy - vec2(w.w, w.x), vec2(0.0));
+    vec2 i1 = max(ra.zw - vec2(w.y, w.x), vec2(0.0));
+    vec2 i2 = max(rb.xy - vec2(w.y, w.z), vec2(0.0));
+    vec2 i3 = max(rb.zw - vec2(w.w, w.z), vec2(0.0));
     if (sb_in_rrect(p, inner, i0, i1, i2, i3)) { return false; }
     uint side = flags & 3u;
     if (sb_side_of(g, w, p) != side) { return false; }
@@ -213,14 +234,25 @@ void main() {
     vec2 p = gl_FragCoord.xy;
     uint kind = v_info.x;
     for (uint i = 0u; i < v_info.z; i++) {
-        uint k = (v_info.y + i) * 2u;
-        if (!in_rounded_clip(p, clips.rclips[k], clips.rclips[k + 1u].x)) {
+        uint k = (v_info.y + i) * 3u;
+        if (!in_rounded_clip(p, clips.rclips[k], clips.rclips[k + 1u], clips.rclips[k + 2u])) {
             discard;
         }
     }
     vec3 rgb = v_color.rgb;
     float a = v_color.a;
 
+    if (kind == MASK) {
+        // Mask coverage over p0 = (x, y, w, h); none (clear) elsewhere. The pipeline
+        // multiplies what is under it by this alpha.
+        vec2 q = floor(p) - v_p0.xy;
+        float c = 0.0;
+        if (q.x >= 0.0 && q.y >= 0.0 && q.x < v_p0.z && q.y < v_p0.w) {
+            c = texelFetch(u_image, ivec2(q), 0).a;
+        }
+        o_color = vec4(c);
+        return;
+    }
     if (kind == LAYER) {
         // Offscreen PushLayer/PopLayer composite (u_image holds premultiplied RGBA in 0..1).
         uint lflags = v_info.w;
@@ -274,48 +306,39 @@ void main() {
         o_color = vec4(s.rgb * v_color.a, sa);
     } else {
         if (kind == ROUNDED_RECT) {
-        // Canvas::fill_rounded_rect. p0 = inner edges (l, t, r, b); p1 = (radius, il_u, ir_u).
-        float dy = 0.0;
-        if (p.y < v_p0.y) { dy = v_p0.y - p.y; } else if (p.y > v_p0.w) { dy = p.y - v_p0.w; }
+        // Canvas::fill_rounded_rect. p0 = (x, y, w, h); p1 = (il_u, ir_u, mid_y0, mid_y1):
+        // rows [mid_y0, mid_y1) are solid; in the corner bands columns [il_u, ir_u) take
+        // the row's coverage and the rest the corners' own; p3/p4 = radii.
         float x = floor(p.x);
-        if (dy > 0.0 && (x < v_p1.y || x >= v_p1.z)) {
-            float dx = 0.0;
-            if (p.x < v_p0.x) { dx = v_p0.x - p.x; } else if (p.x > v_p0.z) { dx = p.x - v_p0.z; }
-            float dist = sqrt(dx * dx + dy * dy);
-            float cov = clamp(v_p1.x + 0.5 - dist, 0.0, 1.0);
+        float y = floor(p.y);
+        if (y < v_p1.z || y >= v_p1.w) {
+            vec4 b = vec4(v_p0.x, v_p0.y, v_p0.x + v_p0.z, v_p0.y + v_p0.w);
+            float cov = 0.0;
+            if (x >= v_p1.x && x < v_p1.y) {
+                cov = clamp(min(b.w, p.y + 0.5) - max(b.y, p.y - 0.5), 0.0, 1.0);
+            } else {
+                cov = rr_coverage_radii(b, v_p3, v_p4, p);
+            }
             if (cov <= 0.0) { discard; }
             a = round_away(a * cov);
         }
     } else if (kind == ROUNDED_BORDER) {
-        // Canvas::draw_rounded_borders. p0 = (cx, cy, bx, by); p1 = (radius, stroke); flags = sides.
-        float cx = v_p0.x;
-        float cy = v_p0.y;
-        float bx = v_p0.z;
-        float by = v_p0.w;
-        float r = v_p1.x;
-        float stroke = v_p1.y;
-        float qy = abs(p.y - cy) - by;
-        float qx = abs(p.x - cx) - bx;
-        uint sides = v_info.w;
-        if (sides != 15u) {
-            bool on_top = p.y < cy && qy >= -stroke - 1.0 && abs(p.x - cx) <= bx;
-            bool on_bottom = p.y >= cy && qy >= -stroke - 1.0 && abs(p.x - cx) <= bx;
-            bool on_left = p.x < cx && qx >= -stroke - 1.0 && abs(p.y - cy) <= by;
-            bool on_right = p.x >= cx && qx >= -stroke - 1.0 && abs(p.y - cy) <= by;
-            if ((on_top && (sides & 1u) == 0u) || (on_right && (sides & 2u) == 0u)
-                || (on_bottom && (sides & 4u) == 0u) || (on_left && (sides & 8u) == 0u)) {
-                discard;
-            }
+        // Canvas::draw_rounded_borders. p0 = (x, y, w, h); p1 = widths (top, right, bottom,
+        // left); p3/p4 = outer radii. Coverage of the outer edge less that of the inner.
+        vec4 ob = vec4(v_p0.x, v_p0.y, v_p0.x + v_p0.z, v_p0.y + v_p0.w);
+        float outer_cov = rr_coverage_radii(ob, v_p3, v_p4, p);
+        if (outer_cov <= 0.0) { discard; }
+        float ix = v_p0.x + v_p1.w;
+        float iy = v_p0.y + v_p1.x;
+        float iw = max(v_p0.z - v_p1.w - v_p1.y, 0.0);
+        float ih = max(v_p0.w - v_p1.x - v_p1.z, 0.0);
+        float inner_cov = 0.0;
+        if (iw > 0.0 && ih > 0.0) {
+            vec4 ia = max(v_p3 - vec4(v_p1.w, v_p1.x, v_p1.y, v_p1.x), vec4(0.0));
+            vec4 ib2 = max(v_p4 - vec4(v_p1.y, v_p1.z, v_p1.w, v_p1.z), vec4(0.0));
+            inner_cov = rr_coverage_radii(vec4(ix, iy, ix + iw, iy + ih), ia, ib2, p);
         }
-        float sdf = 0.0;
-        if (qx > 0.0 && qy > 0.0) {
-            sdf = sqrt(qx * qx + qy * qy) - r;
-        } else {
-            sdf = max(qx, qy) - r;
-        }
-        if (sdf > 0.5 || sdf < -stroke - 0.5) { discard; }
-        float cov = min(clamp(0.5 - sdf, 0.0, 1.0), clamp(sdf + stroke + 0.5, 0.0, 1.0));
-        if (cov <= 0.0) { discard; }
+        float cov = clamp(outer_cov - inner_cov, 0.0, 1.0);
         a = round_away(a * cov);
     } else if (kind == STYLED_BORDER) {
         // Canvas::draw_styled_border. p0 = box; p1 = widths; p2 = (radius, dash, period).
@@ -324,13 +347,14 @@ void main() {
         for (int j = 0; j < 4; j++) {
             for (int i = 0; i < 4; i++) {
                 vec2 sp = px + vec2((float(i) + 0.5) * 0.25, (float(j) + 0.5) * 0.25);
-                if (sb_sample(v_p0, v_p1, v_p2.x, v_info.w, v_p2.y, v_p2.z, sp)) { n++; }
+                if (sb_sample(v_p0, v_p1, v_p3, v_p4, v_info.w, v_p2.y, v_p2.z, sp)) { n++; }
             }
         }
         if (n == 0u) { discard; }
         a = round_away(a * (float(n) / 16.0));
     } else if (kind == GLYPH) {
-        // Canvas::draw_text. p0 = (gx_base, gy_base, w, h); p1 = (atlas x, atlas y, baseline, shear).
+        // Canvas::draw_text. p0 = (gx_base, gy_base, w, h); p1 = (atlas x, atlas y, baseline,
+        // shear); p2.x = smear count (synthetic bold: the strongest of that many pixels).
         int x = int(floor(p.x));
         int y = int(floor(p.y));
         int shear_dx = 0;
@@ -339,8 +363,16 @@ void main() {
         }
         int gx = x - int(v_p0.x) - shear_dx;
         int gy = y - int(v_p0.y);
-        if (gx < 0 || gy < 0 || gx >= int(v_p0.z) || gy >= int(v_p0.w)) { discard; }
-        uint cov = to8(texelFetch(u_glyphs, ivec2(int(v_p1.x) + gx, int(v_p1.y) + gy), 0).r);
+        int smears = max(int(v_p2.x), 1);
+        int gw = int(v_p0.z);
+        if (gx < 0 || gy < 0 || gx >= gw + smears - 1 || gy >= int(v_p0.w)) { discard; }
+        uint cov = 0u;
+        for (int s = 0; s < smears; s++) {
+            int sx = gx - s;
+            if (sx >= 0 && sx < gw) {
+                cov = max(cov, to8(texelFetch(u_glyphs, ivec2(int(v_p1.x) + sx, int(v_p1.y) + gy), 0).r));
+            }
+        }
         if (cov == 0u) { discard; }
         uint ca = uint(a);
         uint eff = cov;
@@ -432,17 +464,21 @@ void main() {
     } else if (kind == SHADOW) {
         // Canvas::draw_box_shadow. p0 = blurred shape; p1 = (radius, sigma, clip radius,
         // slices); p2 = clip box; flags bit 0 = inset, bit 1 = inset with an empty hole.
-        float cov = rr_coverage(v_p2, v_p1.z, p);
+        // p3/p4 = the clip box's radii; a sharp shape's own radii are in clip slot flags >> 2.
+        float cov = rr_coverage_radii(v_p2, v_p3, v_p4, p);
+        uint slot = (v_info.w >> 2) * 3u;
+        vec4 sra = clips.rclips[slot + 1u];
+        vec4 srb = clips.rclips[slot + 2u];
         float alpha = 0.0;
         if ((v_info.w & 1u) != 0u) {
             if ((v_info.w & 2u) != 0u) {
                 alpha = cov;
             } else {
-                alpha = cov * (1.0 - shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p));
+                alpha = cov * (1.0 - shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p, sra, srb));
             }
         } else {
             if (cov >= 1.0) { discard; }
-            alpha = (1.0 - cov) * shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p);
+            alpha = (1.0 - cov) * shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p, sra, srb);
         }
         a = round_away(a * alpha);
     } else if (kind == TILE) {

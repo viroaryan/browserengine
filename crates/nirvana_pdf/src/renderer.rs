@@ -428,6 +428,14 @@ impl<'a> PageRenderContext<'a> {
         r
     }
 
+    /// Corner radii in PDF points for the device-px box `r`: scaled like the box, fitted
+    /// to it (CSS Backgrounds 3 §5.5).
+    fn radii_pt(&self, r: Rect, radii: nirvana_core::Radii) -> [(f32, f32); 4] {
+        let (sx, sy) = self.effective_scale();
+        let px = nirvana_core::Radii(radii.0.map(|(x, y)| (x * sx, y * sy))).fit_uniform(r.size.width, r.size.height);
+        px.0.map(|(x, y)| (x * self.px_to_pt, y * self.px_to_pt))
+    }
+
     fn effective_scale(&self) -> (f32, f32) {
         let mut sx = 1.0f32;
         let mut sy = 1.0f32;
@@ -570,7 +578,7 @@ fn render_commands_for_page(
                 radius,
                 color,
             } => {
-                render_rounded_rect(ctx, *rect, radius.max_radius(), *color);
+                render_rounded_rect(ctx, *rect, *radius, *color);
             }
             DisplayCommand::Border {
                 rect,
@@ -585,7 +593,7 @@ fn render_commands_for_page(
                 widths,
                 color,
             } => {
-                render_rounded_border(ctx, *rect, radius.max_radius(), *widths, *color);
+                render_rounded_border(ctx, *rect, *radius, *widths, *color);
             }
             DisplayCommand::StyledBorder {
                 rect,
@@ -593,7 +601,7 @@ fn render_commands_for_page(
                 widths,
                 sides,
             } => {
-                render_styled_border(ctx, *rect, radius.max_radius(), *widths, *sides);
+                render_styled_border(ctx, *rect, *radius, *widths, *sides);
             }
             DisplayCommand::Text {
                 text,
@@ -655,7 +663,7 @@ fn render_commands_for_page(
                 inset,
             } => {
                 render_box_shadow(
-                    ctx, *rect, radius.max_radius(), *offset_x, *offset_y, *blur, *spread, *color, *inset,
+                    ctx, *rect, *radius, *offset_x, *offset_y, *blur, *spread, *color, *inset,
                 );
             }
             DisplayCommand::Caret { rect, color }
@@ -674,15 +682,9 @@ fn render_commands_for_page(
             DisplayCommand::PushRoundedClip { rect, radius } => {
                 let r = ctx.map_rect_css(*rect);
                 let (x, y, w, h) = ctx.rect_to_pdf(r);
-                let (sx, _) = ctx.effective_scale();
-                let rad_pt = radius.max_radius() * sx * ctx.px_to_pt;
+                let radii = ctx.radii_pt(r, *radius);
                 ctx.stream.save_state();
-                if rad_pt > 0.01 {
-                    ctx.stream
-                        .rounded_rect_path(x, y, w.max(0.0), h.max(0.0), rad_pt);
-                } else {
-                    ctx.stream.rect(x, y, w.max(0.0), h.max(0.0));
-                }
+                ctx.stream.rounded_rect_path_radii(x, y, w.max(0.0), h.max(0.0), radii);
                 ctx.stream.clip();
                 ctx.stream.end_path();
                 ctx.clip_depth += 1;
@@ -750,7 +752,7 @@ fn render_solid_rect(ctx: &mut PageRenderContext<'_>, rect: Rect, color: Rgba) {
     ctx.stream.restore_state();
 }
 
-fn render_rounded_rect(ctx: &mut PageRenderContext<'_>, rect: Rect, radius: f32, color: Rgba) {
+fn render_rounded_rect(ctx: &mut PageRenderContext<'_>, rect: Rect, radius: nirvana_core::Radii, color: Rgba) {
     let r = ctx.map_rect_css(rect);
     if r.size.width <= 0.0 || r.size.height <= 0.0 {
         return;
@@ -763,17 +765,12 @@ fn render_rounded_rect(ctx: &mut PageRenderContext<'_>, rect: Rect, radius: f32,
         return;
     }
     let (x, y, w, h) = ctx.rect_to_pdf(r);
-    let (sx, _) = ctx.effective_scale();
-    let rad_pt = radius * sx * ctx.px_to_pt;
+    let radii = ctx.radii_pt(r, radius);
 
     ctx.stream.save_state();
     ctx.stream.set_fill_color(pdf_color);
     ctx.stream.set_alpha(pdf_color.a, pdf_color.a);
-    if rad_pt > 0.01 {
-        ctx.stream.rounded_rect_path(x, y, w, h, rad_pt);
-    } else {
-        ctx.stream.rect(x, y, w, h);
-    }
+    ctx.stream.rounded_rect_path_radii(x, y, w, h, radii);
     ctx.stream.fill();
     ctx.stream.restore_state();
 }
@@ -851,10 +848,13 @@ fn render_uniform_border(
     ctx.stream.restore_state();
 }
 
+/// A one-colour border with rounded corners: the outer rounded edge less the inner
+/// (padding) edge, whose radii are the outer ones less the adjacent widths (CSS
+/// Backgrounds 3 §5.2), filled with the even-odd rule so unequal widths come out right.
 fn render_rounded_border(
     ctx: &mut PageRenderContext<'_>,
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     widths: EdgeSizes,
     color: Rgba,
 ) {
@@ -869,39 +869,39 @@ fn render_rounded_border(
     if pdf_color.is_transparent() {
         return;
     }
-    let avg_w_px = (widths.top + widths.right + widths.bottom + widths.left) * 0.25;
-    if avg_w_px <= 0.0 {
+    let (sx, sy) = ctx.effective_scale();
+    let (t, rt, b, l) = (widths.top * sy, widths.right * sx, widths.bottom * sy, widths.left * sx);
+    if t <= 0.0 && rt <= 0.0 && b <= 0.0 && l <= 0.0 {
         return;
     }
-    let (sx, _) = ctx.effective_scale();
-    let stroke_pt = avg_w_px * sx * ctx.px_to_pt;
-    let inset_px = avg_w_px * 0.5;
-    let stroke_rect = Rect::new(
-        r.origin.x + inset_px,
-        r.origin.y + inset_px,
-        (r.size.width - avg_w_px).max(0.0),
-        (r.size.height - avg_w_px).max(0.0),
+    let outer_px = nirvana_core::Radii(radius.0.map(|(x, y)| (x * sx, y * sy))).fit_uniform(r.size.width, r.size.height);
+    let inner_px = outer_px.inset(t, rt, b, l);
+    let inner = Rect::new(
+        r.origin.x + l,
+        r.origin.y + t,
+        (r.size.width - l - rt).max(0.0),
+        (r.size.height - t - b).max(0.0),
     );
-    let (x, y, w, h) = ctx.rect_to_pdf(stroke_rect);
-    let rad_pt = (radius - inset_px).max(0.0) * sx * ctx.px_to_pt;
+    let pt = |radii: nirvana_core::Radii| radii.0.map(|(x, y)| (x * ctx.px_to_pt, y * ctx.px_to_pt));
+    let (ox, oy, ow, oh) = ctx.rect_to_pdf(r);
+    let (ix, iy, iw, ih) = ctx.rect_to_pdf(inner);
+    let (outer_pt, inner_pt) = (pt(outer_px), pt(inner_px));
 
     ctx.stream.save_state();
-    ctx.stream.set_stroke_color(pdf_color);
+    ctx.stream.set_fill_color(pdf_color);
     ctx.stream.set_alpha(pdf_color.a, pdf_color.a);
-    ctx.stream.set_line_width(stroke_pt);
-    if rad_pt > 0.01 {
-        ctx.stream.rounded_rect_path(x, y, w, h, rad_pt);
-    } else {
-        ctx.stream.rect(x, y, w, h);
+    ctx.stream.rounded_rect_path_radii(ox, oy, ow, oh, outer_pt);
+    if iw > 0.0 && ih > 0.0 {
+        ctx.stream.rounded_rect_path_radii(ix, iy, iw, ih, inner_pt);
     }
-    ctx.stream.stroke();
+    ctx.stream.fill_even_odd();
     ctx.stream.restore_state();
 }
 
 fn render_styled_border(
     ctx: &mut PageRenderContext<'_>,
     rect: Rect,
-    _radius: f32,
+    radius: nirvana_core::Radii,
     widths: EdgeSizes,
     sides: [BorderSide; 4],
 ) {
@@ -924,6 +924,25 @@ fn render_styled_border(
     let (x0, y_bottom, w_pt, h_pt) = ctx.rect_to_pdf(r);
     let x1 = x0 + w_pt;
     let y_top = y_bottom + h_pt;
+
+    // Rounded corners: the side strokes are cut to the ring between the outer rounded
+    // edge and the inner (padding) edge.
+    let outer_px = nirvana_core::Radii(radius.0.map(|(x, y)| (x * sx, y * sy))).fit_uniform(r.size.width, r.size.height);
+    let rounded = !outer_px.is_zero();
+    if rounded {
+        let [t, rt, b, l] = edge_widths;
+        let inner_px = outer_px.inset(t, rt, b, l);
+        let inner = Rect::new(r.origin.x + l, r.origin.y + t, (r.size.width - l - rt).max(0.0), (r.size.height - t - b).max(0.0));
+        let pt = |radii: nirvana_core::Radii| radii.0.map(|(x, y)| (x * ctx.px_to_pt, y * ctx.px_to_pt));
+        let (ix, iy, iw, ih) = ctx.rect_to_pdf(inner);
+        let (outer_pt, inner_pt) = (pt(outer_px), pt(inner_px));
+        ctx.stream.save_state();
+        ctx.stream.rounded_rect_path_radii(x0, y_bottom, w_pt, h_pt, outer_pt);
+        if iw > 0.0 && ih > 0.0 {
+            ctx.stream.rounded_rect_path_radii(ix, iy, iw, ih, inner_pt);
+        }
+        ctx.stream.clip_even_odd();
+    }
 
     for (idx, side) in sides.iter().enumerate() {
         let w_px = edge_widths[idx];
@@ -991,6 +1010,9 @@ fn render_styled_border(
                 ctx.stream.stroke();
             }
         }
+        ctx.stream.restore_state();
+    }
+    if rounded {
         ctx.stream.restore_state();
     }
 }
@@ -1281,7 +1303,7 @@ fn render_tiled_gradient(
 fn render_box_shadow(
     ctx: &mut PageRenderContext<'_>,
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     offset_x: f32,
     offset_y: f32,
     blur: f32,
@@ -1316,7 +1338,8 @@ fn render_box_shadow(
     }
 
     let layers = if blur_pos > 0.5 { 4 } else { 1 };
-    let (sx, _) = ctx.effective_scale();
+    let (sx, sy) = ctx.effective_scale();
+    let base_radii = nirvana_core::Radii(radius.0.map(|(x, y)| (x * sx, y * sy))).fit_uniform(r.size.width, r.size.height);
 
     ctx.stream.save_state();
     for i in 0..layers {
@@ -1330,15 +1353,15 @@ fn render_box_shadow(
             shadow_rect.size.height + expand * 2.0,
         );
         let (x, y, w, h) = ctx.rect_to_pdf(layer_rect);
-        let rad_pt = (radius + spread + expand).max(0.0) * sx * ctx.px_to_pt;
+        // Each corner grows with the spread (CSS Backgrounds 3 §7.1.1).
+        let grown = base_radii
+            .outset_in(spread + expand, r.size.width, r.size.height)
+            .fit_uniform(layer_rect.size.width, layer_rect.size.height);
+        let radii = grown.0.map(|(rx, ry)| (rx * ctx.px_to_pt, ry * ctx.px_to_pt));
 
         ctx.stream.set_fill_color(base_color);
         ctx.stream.set_alpha(layer_alpha, layer_alpha);
-        if rad_pt > 0.01 {
-            ctx.stream.rounded_rect_path(x, y, w, h, rad_pt);
-        } else {
-            ctx.stream.rect(x, y, w, h);
-        }
+        ctx.stream.rounded_rect_path_radii(x, y, w, h, radii);
         ctx.stream.fill();
     }
     ctx.stream.restore_state();

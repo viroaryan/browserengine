@@ -902,6 +902,41 @@ impl PdfStream {
             .close_path()
     }
 
+    /// Appends a rounded rectangle whose corners each have their own (possibly
+    /// elliptic) radii, given `(horizontal, vertical)` in CSS order: top-left, top-right,
+    /// bottom-right, bottom-left. `(x, y)` is the bottom-left corner in PDF space (y up).
+    /// The radii should already fit the box.
+    pub fn rounded_rect_path_radii(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [(f32, f32); 4]) -> &mut Self {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let [tl, tr, br, bl] = radii.map(|(rx, ry)| {
+            let (rx, ry) = (clean(rx), clean(ry));
+            if rx <= 0.01 || ry <= 0.01 { (0.0, 0.0) } else { (rx, ry) }
+        });
+        if [tl, tr, br, bl].iter().all(|&(rx, _)| rx <= 0.0) {
+            return self.rect(x, y, w, h);
+        }
+        const KAPPA: f32 = 0.552_284_8;
+        let (x0, y0, x1, y1) = (x, y, x + w, y + h);
+        // Bottom edge (CSS bottom corners), then up the right side, along the top, down the left.
+        self.move_to(x0 + bl.0, y0).line_to(x1 - br.0, y0);
+        if br.0 > 0.0 {
+            self.curve_to(x1 - br.0 + br.0 * KAPPA, y0, x1, y0 + br.1 - br.1 * KAPPA, x1, y0 + br.1);
+        }
+        self.line_to(x1, y1 - tr.1);
+        if tr.0 > 0.0 {
+            self.curve_to(x1, y1 - tr.1 + tr.1 * KAPPA, x1 - tr.0 + tr.0 * KAPPA, y1, x1 - tr.0, y1);
+        }
+        self.line_to(x0 + tl.0, y1);
+        if tl.0 > 0.0 {
+            self.curve_to(x0 + tl.0 - tl.0 * KAPPA, y1, x0, y1 - tl.1 + tl.1 * KAPPA, x0, y1 - tl.1);
+        }
+        self.line_to(x0, y0 + bl.1);
+        if bl.0 > 0.0 {
+            self.curve_to(x0, y0 + bl.1 - bl.1 * KAPPA, x0 + bl.0 - bl.0 * KAPPA, y0, x0 + bl.0, y0);
+        }
+        self.close_path()
+    }
+
     pub fn fill(&mut self) -> &mut Self {
         self.ops.push_str("f\n");
         self

@@ -711,9 +711,15 @@ impl Canvas {
                 };
 
                 let row_offset = gy * glyph.width;
+                let row = &glyph.alpha_mask[row_offset..row_offset + glyph.width];
                 let canvas_row = (cy as usize) * stride;
-                for gx in 0..glyph.width {
-                    let coverage = glyph.alpha_mask[row_offset + gx] as u32;
+                // Synthetic bold widens the glyph by `smear_count - 1` pixels: each pixel
+                // takes the strongest coverage of the glyph pixels that reach it, and is
+                // blended once, so antialiased edges keep their weight.
+                let out_width = glyph.width + smear_count as usize - 1;
+                for gx in 0..out_width {
+                    let lo = gx.saturating_sub(smear_count as usize - 1);
+                    let coverage = row[lo..=gx.min(glyph.width - 1)].iter().copied().max().unwrap_or(0) as u32;
                     if coverage == 0 {
                         continue;
                     }
@@ -727,8 +733,8 @@ impl Canvas {
                         continue;
                     }
                     let inv_a = 255 - eff_a;
-                    for smear in 0..smear_count {
-                        let cx = gx_base + gx as i64 + shear_dx + smear;
+                    {
+                        let cx = gx_base + gx as i64 + shear_dx;
                         if cx < cx0 || cx >= cx1 {
                             continue;
                         }
@@ -1720,14 +1726,45 @@ fn apply_mask(
     s: f32,
     area: crate::layer::PxRect,
 ) {
-    use nirvana_style::background::MaskComposite;
     let (x0, y0) = (area.x0.max(0) as usize, area.y0.max(0) as usize);
     let (x1, y1) = ((area.x1.max(0) as usize).min(w as usize), (area.y1.max(0) as usize).min(h as usize));
     if x1 <= x0 || y1 <= y0 {
         return;
     }
+    let cov = mask_coverage(mask, w, h, base, s, (x0, y0, x1, y1));
     let stride = w as usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y * stride + x;
+            let a = &mut px[i * 4 + 3];
+            *a = (*a as f32 * cov[i]).round() as u8;
+        }
+    }
+}
+
+/// Coverage (0..=1) of a `w`×`h` buffer under an element's mask layers (CSS Masking 1
+/// §7): each layer is painted (its image, positioned and sized), turned into coverage
+/// by its alpha or luminance, and joined to the layers below it by its
+/// `mask-composite` operator. `base` and `s` place the page's CSS px on the buffer as
+/// [`Canvas::render_display_list_with_scale`] does. Only `area` (x0, y0, x1, y1) is
+/// worked out; the rest stays 0. Used by the CPU canvas and by the GPU renderer, so both
+/// mask the same way.
+pub fn mask_coverage(
+    mask: &crate::display_list::LayerMask,
+    w: u32,
+    h: u32,
+    base: (f32, f32),
+    s: f32,
+    area: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    use nirvana_style::background::MaskComposite;
+    let stride = w as usize;
+    let (x0, y0) = (area.0.min(stride), area.1.min(h as usize));
+    let (x1, y1) = (area.2.min(stride), area.3.min(h as usize));
     let mut cov = vec![0.0f32; stride * h as usize];
+    if x1 <= x0 || y1 <= y0 {
+        return cov;
+    }
     for (n, paint) in mask.layers.iter().rev().enumerate() {
         let mut c = Canvas::new(w, h);
         if !paint.list.commands.is_empty() {
@@ -1755,13 +1792,7 @@ fn apply_mask(
             }
         }
     }
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let i = y * stride + x;
-            let a = &mut px[i * 4 + 3];
-            *a = (*a as f32 * cov[i]).round() as u8;
-        }
-    }
+    cov
 }
 
 fn layer_buffer_geom(

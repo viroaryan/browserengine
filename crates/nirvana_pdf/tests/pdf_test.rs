@@ -253,3 +253,42 @@ fn test_display_list_export_multipage_pagination_and_y_flip() {
     let flate_report = validate_pdf_structure(&flate_bytes).expect("flate PDF must pass structural validator");
     assert_eq!(flate_report.version, "%PDF-1.7");
 }
+
+#[test]
+fn per_corner_radii_draw_only_the_rounded_corners() {
+    let mut s = nirvana_pdf::writer::PdfStream::new();
+    // A tab: rounded top corners, square bottom ones.
+    s.rounded_rect_path_radii(0.0, 0.0, 100.0, 40.0, [(10.0, 10.0), (10.0, 10.0), (0.0, 0.0), (0.0, 0.0)]);
+    let ops = s.as_str();
+    assert_eq!(ops.matches(" c\n").count(), 2, "{ops}");
+    // An oval corner reaches 30 along x and 8 along y.
+    let mut s = nirvana_pdf::writer::PdfStream::new();
+    s.rounded_rect_path_radii(0.0, 0.0, 100.0, 40.0, [(30.0, 8.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]);
+    let ops = s.as_str();
+    assert!(ops.contains("30 40 l"), "the curve starts 30pt in from the left: {ops}");
+    assert!(ops.contains("0 32 c"), "and ends 8pt below the top: {ops}");
+    // No radius at all is a plain rectangle.
+    let mut s = nirvana_pdf::writer::PdfStream::new();
+    s.rounded_rect_path_radii(0.0, 0.0, 10.0, 10.0, [(0.0, 0.0); 4]);
+    assert!(s.as_str().contains(" re\n"));
+}
+
+#[test]
+fn rounded_borders_are_filled_rings_in_the_pdf() {
+    let mut dl = DisplayList::new();
+    dl.push(DisplayCommand::RoundedBorder {
+        rect: Rect::new(20.0, 20.0, 200.0, 100.0),
+        radius: nirvana_core::Radii([(20.0, 20.0), (40.0, 10.0), (0.0, 0.0), (5.0, 5.0)]),
+        widths: EdgeSizes::new(2.0, 6.0, 2.0, 6.0),
+        color: Rgba::new(10, 10, 10, 255),
+    });
+    let options = PdfExportOptions { encoding: StreamEncoding::None, ..Default::default() };
+    let pdf = export_display_list_to_pdf(&dl, &options).expect("pdf");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("f*\n"), "outer and inner edges filled even-odd");
+    // Three rounded corners on the outer edge; on the inner edge the 5px bottom-left
+    // radius is used up by the 6px left border, so two: five curves.
+    let page = text.split("f*\n").next().unwrap_or("");
+    assert_eq!(page.matches(" c\n").count(), 5, "corner curves: {page}");
+    validate_pdf_structure(&pdf).expect("valid");
+}
