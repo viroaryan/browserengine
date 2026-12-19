@@ -16,6 +16,7 @@ pub mod token;
 pub mod tokenizer;
 pub mod tree_builder;
 pub mod xhtml;
+pub mod xml_parser;
 
 pub use forms_custom_elements::{
     AcceptRule, ButtonType, ControlKind, ControlPseudoStates, ControlRuntimeOverrides,
@@ -59,7 +60,8 @@ pub use streaming::{
 pub use token::{DoctypeData, TagData, Token};
 pub use tokenizer::Tokenizer;
 pub use tree_builder::{ParseOptions, TreeBuilder};
-pub use xhtml::{is_xhtml, unwrap_cdata_sections};
+pub use xhtml::{is_xhtml, parse_xhtml_document, unwrap_cdata_sections};
+pub use xml_parser::{XmlError, parse_xml_document};
 
 use nirvana_dom::{DomTree, Namespace, NodeId};
 
