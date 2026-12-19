@@ -1,6 +1,17 @@
 # Nirvana Browser Engine — Handoff Report
 
 **Updated:** 2026-12-16 (**Bug-Fix Scale-Up Phases 1–5/5 COMPLETE — +40,016 Non-Test LOC over 571,546 Baseline → 611,562 Non-Test / 697,382 Total LOC**)
+## JS engine (`priti12`) status, paused 2026-12-19
+
+Work is paused at Aryan's request until he resumes it (planned for the following Friday).
+Last JS engine round on main: Round 34 (`5e752a1`). Nothing unfinished is outstanding; Round 35 had not started.
+
+- **test262 (Dec 18):** language 23,914 / 23,979; built-ins 23,791 / 23,908; intl402 3,420 / 3,421; annexB 1,060 / 1,086. The `Atomics.waitAsync/waiterlist-block-indexedposition-wake` pair fails on Round 33 code too when run alone (timing).
+- **Other checks:** workspace 3,399 pass with 1 known fail (`print_to_pdf_test` Hindi glyphs, browser side); `tools/realworld` 19/19 match Node; callgrind empty program 17.19M instructions, dperf 1,726M, ifperf 5,319M.
+- **Round 34:** ICU-style word segmentation with dictionaries (`src/intl/dictbreak.rs`, data from `tools/gen_intl_dict_data.mjs`), O(1) shared string appends (`AppendBuf` in `value.rs`), faster compile (memoized free-variable walk, indexed scopes), cached Intl lookups.
+- **Next step when work resumes:** JS function call overhead (about 120 ns per call vs about 12 ns in Node: `prepare_call`, `push_frame`, `take_call_args`). Working notes: `.task-notes/cmsg_01GVAKWRoGJo7daSmGEtrbJw2aTv5x5XYybDyJiwCp5mit/working-notes.md` in the project files.
+
+
 **Verification status:**
 - **Bug-Fix Phase 1/5 (`nirvana_net::search_engine` + JNI + Android Search Pipeline):** `search_engine_test` **26/26** (`--release`), `cargo clippy -p nirvana_android --no-deps` (`exit 0`), Android Gradle (`BUILD SUCCESSFUL`).
 - **Bug-Fix Phase 2/5 (`nirvana_layout::mobile_viewport` + `NirvanaEngine` + `NirvanaView` Axis Lock):** `mobile_viewport_test` **26/26**, `mobile_containment_e2e_test` **2/2**, `abspos_static_position_test` **6/6**, `cell_align_flex_start_test` **18/18**, `line_clamp_test` **10/10**, `sticky_relative_test` **7/7**, `table_width_test` **6/6**, `tap_interaction_test` **5/5**, `element_scroll_test` **18/18**, `m6_phase2_css_layout_woff2_stacking_test` **19/19**, `performance_bench_test` **3/3**, `scroll_test` **1/1**, `meta_viewport_test` **7/7**, Android Gradle (`BUILD SUCCESSFUL`).
