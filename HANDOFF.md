@@ -1,5 +1,16 @@
 # Nirvana Browser Engine — Handoff Report
 
+## Latest status (19 December 2026, work paused by Aryan until next Friday)
+
+- **main is at round 56** (commit 101a7ce): CSS Typed OM style values and property maps for scripts, and real `CSS.supports()` / `@supports`. Workspace tests 3,556 pass, 0 fail; `cargo clippy --workspace --all-targets` clean; layout reftests 5,807 (unchanged from round 55).
+- Round 56 web test scores: Typed OM 297 → 11,670 checks; css-conditional 1,406 → 1,885 checks and 97 → 134 reftests; cssom 3,428 → 3,436; filter-effects 335 → 345.
+- **Round 57 is unfinished, on branch `wip/round-57`**: a real XML parser for documents served as XHTML (`crates/nirvana_html/src/xml_parser.rs`, used by `parse_xhtml_document` in `xhtml.rs` and the navigation path in `engine.rs`). 699 failing reftests across the suites are `.xht`/`.xhtml` files that the HTML parser misreads (`<div/>` does not close, tables get `<tbody>`). First measurement: css-flexbox reftests 561 → 578.
+  - Still to do before merging: two flexbox tests regress (`flexbox-basic-textarea-horiz-001.xhtml`, `-vert-001.xhtml`, likely textarea content handling in the XML tree), then the full WPT run, workspace tests and clippy.
+- Known accepted losses from round 56: `CSS-supports-CSSStyleDeclaration` "marker" (the style declaration lists `marker`, the CSSOM has no `marker` shorthand) and `selector(::details-content:lang())`.
+- Detailed per-round notes: `/mnt/project-files/.task-notes/cmsg_01GVAKWRoGJo7daSmGEtrbJwGKJnbt23YFjBeuXy2Z34Y7/working-notes.md` (project files).
+
+---
+
 **Updated:** 2026-12-16 (**Bug-Fix Scale-Up Phases 1–5/5 COMPLETE — +40,016 Non-Test LOC over 571,546 Baseline → 611,562 Non-Test / 697,382 Total LOC**)
 ## JS engine (`priti12`) status, paused 2026-12-19
 
