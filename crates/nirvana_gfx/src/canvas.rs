@@ -1054,6 +1054,9 @@ impl Canvas {
                 DisplayCommand::BackdropBlur { blur_px, .. } => {
                     Some(crate::effects::backdrop_blur_reach(*blur_px * s))
                 }
+                // A backdrop filter reads only beneath its own box, but a tile has to
+                // hold all of it to filter it whole.
+                DisplayCommand::BackdropFilter { rect, .. } => Some((rect.width().max(rect.height()) * s).ceil() as u32),
                 _ => None,
             })
             .max();
@@ -1449,6 +1452,21 @@ impl Canvas {
                 DisplayCommand::PopClip => {
                     self.pop_clip();
                 }
+                DisplayCommand::BackdropFilter { rect, radius, filters, opacity } => {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
+                        continue;
+                    }
+                    let dev = Rect::new((rect.x() + off_x) * s, (rect.y() + off_y) * s, rect.width() * s, rect.height() * s);
+                    // The result stays inside the clips in force (an `overflow: hidden` ancestor's
+                    // rounded corners included).
+                    let rect_clip = self.clip_stack.last().copied();
+                    let rounded: Vec<crate::effects::RoundedClip> = self.rounded_clip_stack.iter().flatten().copied().collect();
+                    let visible = |x: u32, y: u32| {
+                        rect_clip.is_none_or(|(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1)
+                            && rounded.iter().all(|rc| rc.contains_pixel(x, y))
+                    };
+                    crate::effects::apply_backdrop_filters(&mut self.pixels, self.width, self.height, dev, *radius * s, filters, s, *opacity, &visible);
+                }
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
                     if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
@@ -1833,7 +1851,7 @@ pub fn overlay_bands(
             (-scroll_x + tx_acc, -scroll_y + ty_acc)
         };
         match cmd {
-            DisplayCommand::BackdropBlur { .. } => return None,
+            DisplayCommand::BackdropBlur { .. } | DisplayCommand::BackdropFilter { .. } => return None,
             DisplayCommand::FixedBegin | DisplayCommand::StickyBegin { .. } if spreading_outer > 0 => {
                 return None;
             }
@@ -1987,6 +2005,7 @@ fn cmd_device_rect(cmd: &DisplayCommand, ox: f32, oy: f32, s: f32) -> Option<cra
         | DisplayCommand::Caret { rect, .. }
         | DisplayCommand::TextSelection { rect, .. }
         | DisplayCommand::BackdropBlur { rect, .. }
+        | DisplayCommand::BackdropFilter { rect, .. }
         | DisplayCommand::TiledGradient { rect, .. } => Some(from_rect(rect, 2.0)),
         DisplayCommand::BoxShadow { rect, offset_x, offset_y, blur, spread, inset, .. } => {
             if *inset {

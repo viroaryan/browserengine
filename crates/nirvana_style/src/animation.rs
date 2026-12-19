@@ -853,6 +853,8 @@ pub enum AnimValue {
     Len(Length),
     Color(Rgba),
     Ops(Vec<TransformOp>),
+    /// A `filter` / `backdrop-filter` list.
+    Filters(Vec<crate::effects::FilterOp>),
 }
 
 /// The properties animations and transitions interpolate. Any other property in a
@@ -866,7 +868,7 @@ pub const INTERPOLATED_PROPERTIES: &[&str] = &[
     "padding-left", "font-size", "letter-spacing", "border-radius", "gap", "row-gap",
     "column-gap", "border-top-width", "border-right-width", "border-bottom-width",
     "border-left-width", "outline-width", "outline-offset", "flex-grow", "flex-shrink",
-    "z-index", "line-height",
+    "z-index", "line-height", "filter", "backdrop-filter",
 ];
 
 fn transform_ops_of(cv: &ComputedValues) -> Vec<TransformOp> {
@@ -896,6 +898,63 @@ fn border_side(name: &str) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// The value of a filter function that leaves the image as it is, used to fill in the
+/// shorter list (Filter Effects 1 §11).
+fn filter_identity(f: &crate::effects::FilterOp) -> Option<crate::effects::FilterOp> {
+    use crate::effects::FilterOp as F;
+    Some(match f {
+        F::Blur(_) => F::Blur(0.0),
+        F::Brightness(_) => F::Brightness(1.0),
+        F::Contrast(_) => F::Contrast(1.0),
+        F::Grayscale(_) => F::Grayscale(0.0),
+        F::Sepia(_) => F::Sepia(0.0),
+        F::Saturate(_) => F::Saturate(1.0),
+        F::HueRotate(_) => F::HueRotate(0.0),
+        F::Invert(_) => F::Invert(0.0),
+        F::Opacity(_) => F::Opacity(1.0),
+        F::DropShadow { .. } => F::DropShadow { x: 0.0, y: 0.0, blur: 0.0, color: Rgba { r: 0, g: 0, b: 0, a: 0 } },
+        F::Url(_) | F::Svg(_) => return None,
+    })
+}
+
+/// Interpolates two filter lists function by function (Filter Effects 1 §11): the
+/// shorter list is padded with identity functions; lists whose functions differ, or
+/// that use `url()`, do not interpolate (they change discretely).
+fn lerp_filters(a: &[crate::effects::FilterOp], b: &[crate::effects::FilterOp], t: f32) -> Option<Vec<crate::effects::FilterOp>> {
+    use crate::effects::FilterOp as F;
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (x, y) = match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), filter_identity(x)?),
+            (None, Some(y)) => (filter_identity(y)?, y.clone()),
+            (None, None) => unreachable!(),
+        };
+        out.push(match (x, y) {
+            (F::Blur(p), F::Blur(q)) => F::Blur(lerp(p, q, t).max(0.0)),
+            (F::Brightness(p), F::Brightness(q)) => F::Brightness(lerp(p, q, t).max(0.0)),
+            (F::Contrast(p), F::Contrast(q)) => F::Contrast(lerp(p, q, t).max(0.0)),
+            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(lerp(p, q, t).clamp(0.0, 1.0)),
+            (F::Sepia(p), F::Sepia(q)) => F::Sepia(lerp(p, q, t).clamp(0.0, 1.0)),
+            (F::Saturate(p), F::Saturate(q)) => F::Saturate(lerp(p, q, t).max(0.0)),
+            (F::HueRotate(p), F::HueRotate(q)) => F::HueRotate(lerp(p, q, t)),
+            (F::Invert(p), F::Invert(q)) => F::Invert(lerp(p, q, t).clamp(0.0, 1.0)),
+            (F::Opacity(p), F::Opacity(q)) => F::Opacity(lerp(p, q, t).clamp(0.0, 1.0)),
+            (F::DropShadow { x: x0, y: y0, blur: b0, color: c0 }, F::DropShadow { x: x1, y: y1, blur: b1, color: c1 }) => {
+                F::DropShadow {
+                    x: lerp(x0, x1, t),
+                    y: lerp(y0, y1, t),
+                    blur: lerp(b0, b1, t).max(0.0),
+                    color: lerp_color(c0, c1, t.clamp(0.0, 1.0)),
+                }
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
 }
 
 /// Reads `property` from computed values, when it is one that interpolates.
@@ -947,6 +1006,8 @@ pub fn extract(property: &str, cv: &ComputedValues) -> Option<AnimValue> {
         "flex-grow" => Num(cv.flex_grow),
         "flex-shrink" => Num(cv.flex_shrink),
         "z-index" => Num(cv.z_index? as f32),
+        "filter" => Filters(cv.filters.clone()),
+        "backdrop-filter" => Filters(cv.backdrop_filters.clone()),
         "line-height" if cv.line_height_factor.is_none() => Num(cv.line_height),
         _ => return None,
     })
@@ -957,6 +1018,17 @@ pub fn write(property: &str, cv: &mut ComputedValues, v: AnimValue) {
     use AnimValue::*;
     match (property, v) {
         ("opacity", Num(n)) => cv.opacity = n.clamp(0.0, 1.0),
+        ("filter", Filters(f)) => {
+            cv.blur_radius = 0.0;
+            cv.filters = f;
+        }
+        ("backdrop-filter", Filters(f)) => {
+            cv.backdrop_blur_radius = f
+                .iter()
+                .map(|o| if let crate::effects::FilterOp::Blur(r) = o { *r } else { 0.0 })
+                .sum();
+            cv.backdrop_filters = f;
+        }
         ("transform", Ops(ops)) => {
             cv.transform = Default::default();
             cv.transform_ops = ops;
@@ -1148,6 +1220,7 @@ pub fn interpolate(a: &AnimValue, b: &AnimValue, t: f32) -> Option<AnimValue> {
         (Len(x), Len(y)) => Len(lerp_len(x, y, t)?),
         (Color(x), Color(y)) => Color(lerp_color(*x, *y, t.clamp(0.0, 1.0))),
         (Ops(x), Ops(y)) => Ops(lerp_ops(x, y, t)?),
+        (Filters(x), Filters(y)) => Filters(lerp_filters(x, y, t)?),
         _ => return None,
     })
 }
@@ -1976,6 +2049,11 @@ fn apply_keyframes(
     }
     let base = computed.clone();
     for (prop, mut frames) in props {
+        // An effect in effect makes the element act as though `will-change` named the
+        // property it animates (Web Animations 1 §5.7).
+        let (stacking, backdrop_root) = crate::compute::will_change_flags(&prop);
+        computed.will_change_stacking |= stacking;
+        computed.will_change_backdrop_root |= backdrop_root;
         // Implicit `from` / `to` keyframes hold the element's own value.
         if frames.first().is_none_or(|f| f.offset > 0.0) {
             frames.insert(0, PropFrame { offset: 0.0, decl: None, easing: None });

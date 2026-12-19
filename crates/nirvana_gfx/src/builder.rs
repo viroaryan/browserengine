@@ -624,7 +624,49 @@ fn render_stacking_context(
         }
         return;
     }
-    let layer = layer.flatten();
+    let mut layer = layer.flatten();
+    // A transform is no Backdrop Root, so a `backdrop-filter` below a box that is only
+    // moved must still see the page behind it: a pure translation is drawn as an offset
+    // rather than in a layer of its own.
+    let mut shifted = false;
+    if let Some(l) = &layer
+        && let Some(m) = l.matrix
+        && l.filters.is_empty()
+        && l.clip.is_none()
+        && l.blend == nirvana_style::values::MixBlendMode::Normal
+        && is_translation(&m)
+        && (style.is_some_and(|s| !s.backdrop_filters.is_empty()) || subtree_has_backdrop(sc_root, style_tree))
+    {
+        list.push(DisplayCommand::PushTransform { tx: m[2], ty: m[5], scale_x: 1.0, scale_y: 1.0, origin: Point::new(0.0, 0.0) });
+        layer = None;
+        shifted = true;
+    }
+    // The element's own backdrop is what is painted behind it, so it reads the parent's
+    // pixels before the element's own layer starts (Filter Effects 2 §3.1). A box under
+    // a 3D/projective matrix keeps its backdrop inside the layer, in layer space.
+    if let Some(s) = style
+        && layer.as_ref().is_none_or(|l| l.matrix.is_none())
+        && let Some(cmd) = backdrop_command(sc_root, s, dom)
+    {
+        list.push(cmd);
+        BACKDROP_DONE.with(|d| d.set(sc_root.node_id()));
+    }
+    // A Backdrop Root with no layer of its own still isolates what a `backdrop-filter`
+    // inside it can see: everything painted before the root is out of reach.
+    if layer.is_none()
+        && let Some(s) = style
+        && s.is_backdrop_root()
+        && subtree_has_backdrop(sc_root, style_tree)
+    {
+        layer = Some(crate::display_list::Layer {
+            bounds: sc_root.dimensions.border_box(),
+            opacity: 1.0,
+            blend: nirvana_style::values::MixBlendMode::Normal,
+            filters: Vec::new(),
+            clip: None,
+            matrix: None,
+        });
+    }
     let has_layer = layer.is_some();
     if let Some(l) = layer {
         list.push(DisplayCommand::PushLayer(Box::new(l)));
@@ -750,6 +792,9 @@ fn render_stacking_context(
     if has_layer {
         list.push(DisplayCommand::PopLayer);
     }
+    if shifted {
+        list.push(DisplayCommand::PopTransform);
+    }
     if has_transform {
         list.push(DisplayCommand::PopTransform);
     }
@@ -760,6 +805,58 @@ fn render_stacking_context(
     } else if element_sticky.is_some() {
         list.push(DisplayCommand::PopTransform);
     }
+}
+
+thread_local! {
+    /// The element whose `backdrop-filter` its stacking context already painted, ahead
+    /// of the element's own layer.
+    static BACKDROP_DONE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The `backdrop-filter` command for a box, if it has one that paints (Filter Effects 2
+/// §3). The root element's has no effect: nothing is painted behind it.
+fn backdrop_command(b: &LayoutBox, s: &nirvana_style::values::ComputedValues, dom: &DomTree) -> Option<DisplayCommand> {
+    if s.backdrop_filters.is_empty() || s.opacity <= 0.001 {
+        return None;
+    }
+    let bbox = b.dimensions.border_box();
+    if bbox.width() <= 0.0 || bbox.height() <= 0.0 {
+        return None;
+    }
+    let id = b.node_id()?;
+    if dom.parent(id) == Some(dom.root_id()) {
+        return None;
+    }
+    // `url(#id)` names an SVG `<filter>`; one naming none drops the list.
+    let filters = if s.backdrop_filters.iter().any(|f| matches!(f, nirvana_style::effects::FilterOp::Url(_))) {
+        crate::svg_filter::resolve_urls(dom, &s.backdrop_filters, (bbox.width(), bbox.height())).unwrap_or_default()
+    } else {
+        s.backdrop_filters.clone()
+    };
+    if filters.is_empty() {
+        return None;
+    }
+    let radius = s.resolved_border_radius(bbox.width(), bbox.height());
+    Some(DisplayCommand::BackdropFilter { rect: bbox, radius, filters, opacity: s.opacity.min(1.0) })
+}
+
+/// Whether a projective matrix only moves (row-major 3x3).
+fn is_translation(m: &[f32; 9]) -> bool {
+    (m[0] - 1.0).abs() < 1e-6
+        && m[1].abs() < 1e-6
+        && m[3].abs() < 1e-6
+        && (m[4] - 1.0).abs() < 1e-6
+        && m[6].abs() < 1e-9
+        && m[7].abs() < 1e-9
+        && (m[8] - 1.0).abs() < 1e-6
+}
+
+/// Whether any box below `b` has a `backdrop-filter`.
+fn subtree_has_backdrop(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+    b.children.iter().any(|c| {
+        c.node_id().and_then(|id| style_tree.get_style(id)).is_some_and(|s| !s.backdrop_filters.is_empty())
+            || subtree_has_backdrop(c, style_tree)
+    })
 }
 
 /// The compositing layer an element needs for its visual effects: `None` when it needs
@@ -1252,12 +1349,9 @@ fn paint_box_self(
             }
         }
 
-        if s.backdrop_blur_radius > 0.5 && bbox.width() > 2.0 && bbox.height() > 2.0 {
-            list.push(DisplayCommand::BackdropBlur {
-                rect: bbox,
-                radius: eff_radius,
-                blur_px: s.backdrop_blur_radius,
-            });
+        let done = BACKDROP_DONE.with(|d| d.get() == layout_box.node_id() && d.replace(None).is_some());
+        if !done && let Some(cmd) = backdrop_command(layout_box, s, dom) {
+            list.push(cmd);
         }
 
         // Only a box that paints a background or a border needs its line fragments, which

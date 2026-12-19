@@ -725,6 +725,9 @@ pub struct ComputedValues {
     pub clip_path: Option<crate::effects::ClipShape>,
     /// `backdrop-filter: blur(Npx)` radius in CSS pixels.
     pub backdrop_blur_radius: f32,
+    /// `backdrop-filter` (Filter Effects 2 §3): the filter list run on what lies behind
+    /// the box, clipped to its border box.
+    pub backdrop_filters: Vec<crate::effects::FilterOp>,
     /// `background-size` mode.
     pub background_size: BackgroundSize,
     /// `background-position` offset/alignment.
@@ -879,6 +882,13 @@ pub struct ComputedValues {
     pub left: Length,
     pub z_index: Option<i32>,
     pub isolation_isolate: bool,
+    /// `will-change` names a property whose non-initial value creates a stacking
+    /// context (CSS Will Change 1 §3).
+    pub will_change_stacking: bool,
+    /// `will-change` names a property whose non-initial value creates a Backdrop Root
+    /// (Filter Effects 2 §3.1): filter, opacity, mask, clip-path, backdrop-filter or
+    /// mix-blend-mode.
+    pub will_change_backdrop_root: bool,
     pub visibility_hidden: bool,
     pub offscreen_hidden: bool,
     pub list_style_none: bool,
@@ -1182,8 +1192,22 @@ impl ComputedValues {
             || !self.filters.is_empty()
             || self.clip_path.is_some()
             || self.backdrop_blur_radius > 0.01
+            || !self.backdrop_filters.is_empty()
             || self.isolation_isolate
+            || self.will_change_stacking
             || self.mix_blend_mode != MixBlendMode::Normal
+    }
+
+    /// Whether this box is a Backdrop Root (Filter Effects 2 §3.1): what a
+    /// `backdrop-filter` inside it sees stops at this box.
+    pub fn is_backdrop_root(&self) -> bool {
+        !self.filters.is_empty()
+            || self.opacity < 0.999
+            || self.mask_image_url.is_some()
+            || self.clip_path.is_some()
+            || !self.backdrop_filters.is_empty()
+            || self.mix_blend_mode != MixBlendMode::Normal
+            || self.will_change_backdrop_root
     }
 
     /// Resolves effective border radius in pixels for a box of dimensions `(w, h)`,
@@ -1258,6 +1282,7 @@ impl Default for ComputedValues {
             filters: Vec::new(),
             clip_path: None,
             backdrop_blur_radius: 0.0,
+            backdrop_filters: Vec::new(),
             background_size: BackgroundSize::Auto,
             background_position: BackgroundPosition::default(),
             background_repeat: BackgroundRepeat::Repeat,
@@ -1359,6 +1384,8 @@ impl Default for ComputedValues {
             left: Length::Auto,
             z_index: None,
             isolation_isolate: false,
+            will_change_stacking: false,
+            will_change_backdrop_root: false,
             visibility_hidden: false,
             offscreen_hidden: false,
             list_style_none: false,

@@ -2678,6 +2678,7 @@ impl NirvanaEngine {
                     nirvana_gfx::display_list::DisplayCommand::FixedBegin
                         | nirvana_gfx::display_list::DisplayCommand::StickyBegin { .. }
                         | nirvana_gfx::display_list::DisplayCommand::BackdropBlur { .. }
+                        | nirvana_gfx::display_list::DisplayCommand::BackdropFilter { .. }
                 )
             });
             let s = self.render_scale();

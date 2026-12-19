@@ -718,6 +718,7 @@ fn render_commands_for_page(
                 pop_layer(ctx);
             }
             DisplayCommand::BackdropBlur { .. }
+            | DisplayCommand::BackdropFilter { .. }
             | DisplayCommand::FixedBegin
             | DisplayCommand::FixedEnd
             | DisplayCommand::StickyBegin { .. }

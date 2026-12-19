@@ -100,6 +100,73 @@ pub fn backdrop_blur_reach(blur_px: f32) -> u32 {
     2 * rad as u32 + 1
 }
 
+/// Runs a `backdrop-filter` list on the framebuffer under `rect` (device px, rounded by
+/// `corner_radius`) and puts the result back inside the rounded box (Filter Effects 2
+/// §3). Filters that reach outside the box (blur, drop shadows) read the backdrop's
+/// edge pixels mirrored, so the edge stays as bright as the middle.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_backdrop_filters(
+    pixels: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    rect: Rect,
+    corner_radius: f32,
+    filters: &[nirvana_style::effects::FilterOp],
+    scale: f32,
+    opacity: f32,
+    visible: &dyn Fn(u32, u32) -> bool,
+) {
+    let x0 = (rect.x().round() as i64).clamp(0, fb_w as i64) as usize;
+    let y0 = (rect.y().round() as i64).clamp(0, fb_h as i64) as usize;
+    let x1 = ((rect.x() + rect.width()).round() as i64).clamp(0, fb_w as i64) as usize;
+    let y1 = ((rect.y() + rect.height()).round() as i64).clamp(0, fb_h as i64) as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let (rw, rh) = (x1 - x0, y1 - y0);
+    let reach = (crate::layer::filter_outset(filters, scale).max(0) as usize).min(512);
+    let (bw, bh) = (rw + 2 * reach, rh + 2 * reach);
+    let stride = fb_w as usize;
+    // Mirrors an index into 0..n (`n` > 0).
+    let mirror = |i: i64, n: i64| -> usize {
+        let period = 2 * n;
+        let m = i.rem_euclid(period);
+        (if m < n { m } else { period - 1 - m }) as usize
+    };
+    let mut buf = vec![0u8; bw * bh * 4];
+    for by in 0..bh {
+        let sy = y0 + mirror(by as i64 - reach as i64, rh as i64);
+        for bx in 0..bw {
+            let sx = x0 + mirror(bx as i64 - reach as i64, rw as i64);
+            let si = (sy * stride + sx) * 4;
+            let di = (by * bw + bx) * 4;
+            buf[di..di + 4].copy_from_slice(&pixels[si..si + 4]);
+        }
+    }
+    let full = crate::layer::PxRect::full(bw as u32, bh as u32);
+    let bbox = (reach as f32, reach as f32, rw as f32, rh as f32);
+    crate::layer::apply_filters_in(&mut buf, bw as u32, bh as u32, filters, scale, full, bbox);
+    let rclip = RoundedClip::new(rect, corner_radius);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if !rclip.contains_pixel(x as u32, y as u32) || !visible(x as u32, y as u32) {
+                continue;
+            }
+            let si = ((y - y0 + reach) * bw + (x - x0 + reach)) * 4;
+            let di = (y * stride + x) * 4;
+            if opacity >= 0.999 {
+                pixels[di..di + 4].copy_from_slice(&buf[si..si + 4]);
+            } else {
+                // Premultiplied source-over of the filtered backdrop at `opacity`.
+                for c in 0..4 {
+                    let (src, dst) = (buf[si + c] as f32, pixels[di + c] as f32);
+                    pixels[di + c] = (src * opacity + dst * (1.0 - opacity)).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 pub fn apply_backdrop_blur(
     pixels: &mut [u8],
     fb_w: u32,

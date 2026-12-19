@@ -2697,6 +2697,8 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.offscreen_hidden != new.offscreen_hidden
         || old.z_index != new.z_index
         || old.isolation_isolate != new.isolation_isolate
+        || old.will_change_stacking != new.will_change_stacking
+        || old.will_change_backdrop_root != new.will_change_backdrop_root
         || old.pointer_events_none != new.pointer_events_none
         || old.appearance_none != new.appearance_none
     {
@@ -2749,6 +2751,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
     if f32_ne(old.blur_radius, new.blur_radius)
         || old.filters != new.filters
         || f32_ne(old.backdrop_blur_radius, new.backdrop_blur_radius)
+        || old.backdrop_filters != new.backdrop_filters
     {
         flags.insert(StyleDiffFlags::FILTER);
         diff = diff.combine(StyleDiff::CompositorOnly);

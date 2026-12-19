@@ -2163,6 +2163,37 @@ fn expand_vars_to_css(
     Some(expanded)
 }
 
+/// What a `will-change` value promises (CSS Will Change 1 §3): whether a named property
+/// would create a stacking context at a non-initial value, and whether one would create
+/// a Backdrop Root (Filter Effects 2 §3.1). `auto`, CSS-wide keywords and anything that
+/// is not a comma-separated list of identifiers promise nothing.
+pub fn will_change_flags(value: &str) -> (bool, bool) {
+    let mut stacking = false;
+    let mut root = false;
+    for item in value.split(',') {
+        let name = item.trim().to_ascii_lowercase();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return (false, false);
+        }
+        match name.as_str() {
+            "will-change" | "none" | "all" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default" => {
+                return (false, false);
+            }
+            "filter" | "-webkit-filter" | "opacity" | "mask" | "mask-image" | "mask-border" | "-webkit-mask"
+            | "-webkit-mask-image" | "clip-path" | "-webkit-clip-path" | "backdrop-filter"
+            | "-webkit-backdrop-filter" | "mix-blend-mode" => {
+                stacking = true;
+                root = true;
+            }
+            "transform" | "translate" | "rotate" | "scale" | "perspective" | "isolation" | "position" | "contain" | "container-type" | "offset-path" | "view-transition-name" => {
+                stacking = true;
+            }
+            _ => {}
+        }
+    }
+    (stacking, root)
+}
+
 /// CSS text for a numeric value, for re-parsing after `var()` substitution.
 fn value_to_css(v: &PropertyValue) -> Option<String> {
     // `inf` is not CSS: an infinite value is written back as `calc(infinity * 1unit)`.
@@ -2723,9 +2754,18 @@ fn apply_declaration(
                 computed.backface_hidden = k.eq_ignore_ascii_case("hidden");
             }
         }
+        "will-change" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let (stacking, root) = crate::compute::will_change_flags(k);
+                computed.will_change_stacking = stacking;
+                computed.will_change_backdrop_root = root;
+            }
+        }
         "backdrop-filter" | "-webkit-backdrop-filter" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.backdrop_blur_radius = parse_blur_px(&k.to_ascii_lowercase(), elem_fs);
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                computed.backdrop_filters = crate::effects::parse_filter(k, &len, &parse_color_text);
             }
         }
         "background-size" => {

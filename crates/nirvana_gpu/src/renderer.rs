@@ -2375,6 +2375,20 @@ impl Builder<'_> {
                         self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
                     }
                 }
+                // The GPU path draws the blur part of a backdrop filter; the other
+                // functions are drawn by the CPU renderer.
+                DisplayCommand::BackdropFilter { rect, radius, filters, opacity } => {
+                    let blur: f32 = filters
+                        .iter()
+                        .map(|f| match f {
+                            nirvana_style::effects::FilterOp::Blur(r) => *r,
+                            _ => 0.0,
+                        })
+                        .sum();
+                    if blur > 0.5 && *opacity > 0.5 && visible(rect, ox, oy, moved_layers > 0) {
+                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, blur * s);
+                    }
+                }
                 DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
                     let reach = if *inset { 0.0 } else { spread.max(0.0) + blur * 2.0 + 1.0 };
                     let area = Rect::new(

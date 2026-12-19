@@ -86,6 +86,16 @@ pub enum DisplayCommand {
     },
     /// Pops the most recently pushed clip rectangle from the canvas clip stack.
     PopClip,
+    /// Runs a `backdrop-filter` list on the framebuffer behind `rect` (rounded by
+    /// `radius`), in CSS px.
+    BackdropFilter {
+        rect: Rect,
+        radius: f32,
+        filters: Vec<nirvana_style::effects::FilterOp>,
+        /// The element's opacity: the filtered backdrop is drawn over the original at
+        /// this alpha, as part of the element's own content (Filter Effects 2 §3).
+        opacity: f32,
+    },
     /// Applies a frosted-glass `backdrop-filter: blur(...)` to the framebuffer behind `rect`.
     BackdropBlur {
         rect: Rect,
