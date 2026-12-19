@@ -4982,13 +4982,13 @@ pub fn build_display_list_from_blocks(blocks: &[PrintContentBlock]) -> DisplayLi
                 let rect = Rect::new(x_px, y_px, width_px, height_px);
                 commands.push(DisplayCommand::RoundedRect {
                     rect,
-                    radius: radius_px,
+                    radius: radius_px.into(),
                     color: fill,
                 });
                 if let Some(bc) = border_color {
                     commands.push(DisplayCommand::RoundedBorder {
                         rect,
-                        radius: radius_px,
+                        radius: radius_px.into(),
                         widths: EdgeSizes {
                             top: 1.0,
                             right: 1.0,

@@ -7713,6 +7713,40 @@ fn format_css_rgba(c: nirvana_core::color::Rgba) -> String {
     }
 }
 
+/// A radius length as `getComputedStyle` gives it: `12px`, `50%` or a `calc()` of both.
+fn format_radius_len(r: nirvana_style::values::RadiusLen) -> String {
+    let px = |v: f32| format!("{}px", (v * 1000.0).round() / 1000.0);
+    let pct = |v: f32| format!("{}%", (v * 1000.0).round() / 1000.0);
+    if r.pct == 0.0 {
+        px(r.px)
+    } else if r.px == 0.0 {
+        pct(r.pct)
+    } else {
+        format!("calc({} + {})", pct(r.pct), px(r.px))
+    }
+}
+
+/// One corner's radii: one value when the two axes agree, otherwise both.
+fn format_corner_radius((h, v): (nirvana_style::values::RadiusLen, nirvana_style::values::RadiusLen)) -> String {
+    if h == v { format_radius_len(h) } else { format!("{} {}", format_radius_len(h), format_radius_len(v)) }
+}
+
+/// The `border-radius` shorthand, with as few values per axis as say the same.
+fn format_border_radius(c: &[(nirvana_style::values::RadiusLen, nirvana_style::values::RadiusLen); 4]) -> String {
+    let side = |vals: [nirvana_style::values::RadiusLen; 4]| -> String {
+        let v: Vec<String> = vals.iter().map(|r| format_radius_len(*r)).collect();
+        let n = if v[1] == v[3] {
+            if v[0] == v[2] { if v[0] == v[1] { 1 } else { 2 } } else { 3 }
+        } else {
+            4
+        };
+        v[..n].join(" ")
+    };
+    let h = side([c[0].0, c[1].0, c[2].0, c[3].0]);
+    let v = side([c[0].1, c[1].1, c[2].1, c[3].1]);
+    if h == v { h } else { format!("{h} / {v}") }
+}
+
 fn format_css_len(l: &nirvana_style::values::Length) -> String {
     use nirvana_style::values::Length;
     match l {
@@ -7931,6 +7965,11 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         "border-right-width" => format!("{}px", s.border_right_width),
         "border-bottom-width" => format!("{}px", s.border_bottom_width),
         "border-left-width" => format!("{}px", s.border_left_width),
+        "border-top-left-radius" | "border-start-start-radius" => format_corner_radius(s.corner_radii[0]),
+        "border-top-right-radius" | "border-start-end-radius" => format_corner_radius(s.corner_radii[1]),
+        "border-bottom-right-radius" | "border-end-end-radius" => format_corner_radius(s.corner_radii[2]),
+        "border-bottom-left-radius" | "border-end-start-radius" => format_corner_radius(s.corner_radii[3]),
+        "border-radius" => format_border_radius(&s.corner_radii),
         "flex-direction" => if s.flex_direction_column { "column" } else { "row" }.to_string(),
         "flex-wrap" => if s.flex_wrap { "wrap" } else { "nowrap" }.to_string(),
         "flex-grow" => format!("{}", s.flex_grow),

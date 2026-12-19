@@ -37,17 +37,19 @@ pub struct Geometry {
     pub y1: f32,
     /// Widths top, right, bottom, left.
     pub w: [f32; 4],
-    /// Outer corner radius, already clamped to half the box.
+    /// The largest outer corner radius, already fitted to the box.
     pub radius: f32,
+    /// Every outer corner's own radii, fitted to the box (CSS Backgrounds 3 §5.5).
+    pub radii: nirvana_core::Radii,
 }
 
 impl Geometry {
-    pub fn new(x: f32, y: f32, width: f32, height: f32, widths: [f32; 4], radius: f32) -> Self {
+    pub fn new(x: f32, y: f32, width: f32, height: f32, widths: [f32; 4], radius: impl Into<nirvana_core::Radii>) -> Self {
         let width = width.max(0.0);
         let height = height.max(0.0);
         let w = widths.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
-        let radius = if radius.is_finite() { radius.max(0.0).min(width * 0.5).min(height * 0.5) } else { 0.0 };
-        Self { x0: x, y0: y, x1: x + width, y1: y + height, w, radius }
+        let radii = radius.into().fit_uniform(width, height);
+        Self { x0: x, y0: y, x1: x + width, y1: y + height, w, radius: radii.max_radius(), radii }
     }
 
     /// Length of a side along its edge.
@@ -244,18 +246,12 @@ fn side_of(g: &Geometry, x: f32, y: f32) -> usize {
 
 /// Whether the sample `(x, y)` is painted by `piece`.
 pub fn sample(g: &Geometry, piece: &Piece, x: f32, y: f32) -> bool {
-    let r = g.radius;
-    let outer = [(r, r); 4];
+    let outer = g.radii.0;
     if !in_rrect(x, y, g.x0, g.y0, g.x1, g.y1, &outer) {
         return false;
     }
     let [t, rw, b, l] = g.w;
-    let inner = [
-        ((r - l).max(0.0), (r - t).max(0.0)),
-        ((r - rw).max(0.0), (r - t).max(0.0)),
-        ((r - rw).max(0.0), (r - b).max(0.0)),
-        ((r - l).max(0.0), (r - b).max(0.0)),
-    ];
+    let inner = g.radii.inset(t, rw, b, l).0;
     if in_rrect(x, y, g.x0 + l, g.y0 + t, g.x1 - rw, g.y1 - b, &inner) {
         return false;
     }

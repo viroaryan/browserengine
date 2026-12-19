@@ -2482,6 +2482,7 @@ fn apply_declaration(
                     computed.border_spec_widths = [BORDER_MEDIUM_PX; 4];
                     computed.border_radius = 0.0;
                     computed.border_radius_pct = 0.0;
+                    computed.corner_radii = Default::default();
                     computed.padding_top = Length::Px(0.0);
                     computed.padding_right = Length::Px(0.0);
                     computed.padding_bottom = Length::Px(0.0);
@@ -3318,17 +3319,9 @@ fn apply_declaration(
                 }
             }
         }
-        "border-radius" => match &decl.value {
-            PropertyValue::Percent(pct) if pct.is_finite() => {
-                computed.border_radius_pct = pct.clamp(0.0, 50.0);
-            }
-            other => {
-                if let Some(p) = resolve_px(other, elem_fs) {
-                    computed.border_radius = p.max(0.0);
-                    computed.border_radius_pct = 0.0;
-                }
-            }
-        },
+        name if nirvana_css::parser::is_radius_property(name) => {
+            apply_radius_decl(computed, name, &decl.value, elem_fs);
+        }
         "aspect-ratio" => {
             if let PropertyValue::Number(r) = decl.value && r.is_finite() && r > 0.0 {
                 computed.aspect_ratio = r.clamp(0.1, 10.0);
@@ -4557,6 +4550,132 @@ fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
         _ => None,
     };
     raw.filter(|v| v.is_finite())
+}
+
+/// One radius length: pixels plus a percentage of the box's side. Negative lengths are
+/// invalid (CSS Backgrounds 3 §5.1).
+fn radius_len(v: &PropertyValue, fs: f32) -> Option<crate::values::RadiusLen> {
+    use crate::values::RadiusLen;
+    let r = match v {
+        PropertyValue::Percent(p) => RadiusLen { px: 0.0, pct: *p },
+        PropertyValue::Calc(node) => {
+            // The expression is linear in the percentage basis.
+            let at0 = node.eval(&calc_context(fs, 0.0));
+            let at100 = node.eval(&calc_context(fs, 100.0));
+            RadiusLen { px: at0, pct: at100 - at0 }
+        }
+        other => RadiusLen::px(resolve_px(other, fs)?),
+    };
+    let negative = (r.px < 0.0 && r.pct <= 0.0) || (r.pct < 0.0 && r.px <= 0.0);
+    (r.px.is_finite() && r.pct.is_finite() && !negative).then_some(r)
+}
+
+/// Splits radius text at top-level spaces, keeping `/` as its own part.
+fn split_radius_text(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            '/' if depth == 0 => {
+                if !cur.trim().is_empty() {
+                    parts.push(cur.trim().to_string());
+                }
+                cur.clear();
+                parts.push("/".to_string());
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.trim().is_empty() {
+                    parts.push(cur.trim().to_string());
+                }
+                cur.clear();
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    parts
+}
+
+/// Reads one length of radius text (`8px`, `50%`, `calc(10% + 2px)`).
+fn radius_len_text(part: &str, fs: f32) -> Option<crate::values::RadiusLen> {
+    let decl = nirvana_css::parser::parse_inline_declarations(&format!("width:{part}"));
+    radius_len(&decl.first()?.value, fs)
+}
+
+/// Expands 1–4 radii the way margins are (top-left, top-right, bottom-right,
+/// bottom-left).
+fn expand_four<T: Copy>(v: &[T]) -> Option<[T; 4]> {
+    Some(match v {
+        [a] => [*a, *a, *a, *a],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => return None,
+    })
+}
+
+/// Applies `border-radius` or one of its corner longhands (CSS Backgrounds 3 §5.1). An
+/// invalid value leaves the radii as they were.
+pub(crate) fn apply_radius_decl(computed: &mut ComputedValues, name: &str, value: &PropertyValue, fs: f32) {
+    let base = name.strip_prefix("-webkit-").unwrap_or(name);
+    let corner = match base {
+        "border-top-left-radius" | "border-start-start-radius" => Some(0),
+        "border-top-right-radius" | "border-start-end-radius" => Some(1),
+        "border-bottom-right-radius" | "border-end-end-radius" => Some(2),
+        "border-bottom-left-radius" | "border-end-start-radius" => Some(3),
+        _ => None,
+    };
+    let parts: Vec<String> = match value {
+        PropertyValue::Keyword(k) => split_radius_text(k),
+        _ => Vec::new(),
+    };
+    if let Some(i) = corner {
+        let pair = if parts.is_empty() {
+            let r = radius_len(value, fs);
+            r.map(|r| (r, r))
+        } else {
+            match parts.as_slice() {
+                [a] => radius_len_text(a, fs).map(|r| (r, r)),
+                [a, b] => radius_len_text(a, fs).zip(radius_len_text(b, fs)),
+                _ => None,
+            }
+        };
+        if let Some(pair) = pair {
+            computed.corner_radii[i] = pair;
+            computed.sync_radius_mirror();
+        }
+        return;
+    }
+    if parts.is_empty() {
+        if let Some(r) = radius_len(value, fs) {
+            computed.set_uniform_radius(r);
+        }
+        return;
+    }
+    let slash = parts.iter().position(|p| p == "/");
+    let (h, v) = match slash {
+        Some(i) => (&parts[..i], &parts[i + 1..]),
+        None => (&parts[..], &parts[..]),
+    };
+    let read = |list: &[String]| -> Option<[crate::values::RadiusLen; 4]> {
+        let lens: Option<Vec<_>> = list.iter().map(|p| radius_len_text(p, fs)).collect();
+        expand_four(&lens?)
+    };
+    if let (Some(h), Some(v)) = (read(h), read(v)) {
+        computed.corner_radii = [(h[0], v[0]), (h[1], v[1]), (h[2], v[2]), (h[3], v[3])];
+        computed.sync_radius_mirror();
+    }
 }
 
 fn calc_context(font_size: f32, percent_basis: f32) -> nirvana_css::calc::CalcContext {

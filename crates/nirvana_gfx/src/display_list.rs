@@ -36,13 +36,13 @@ pub enum DisplayCommand {
     /// Draws a rounded colored rectangle.
     RoundedRect {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         color: Rgba,
     },
     /// Draws rounded borders around a rectangle.
     RoundedBorder {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         widths: EdgeSizes,
         color: Rgba,
     },
@@ -50,7 +50,7 @@ pub enum DisplayCommand {
     /// dashed, dotted, double, groove, ridge, inset and outset borders).
     StyledBorder {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         widths: EdgeSizes,
         /// Top, right, bottom, left.
         sides: [crate::border::BorderSide; 4],
@@ -82,7 +82,7 @@ pub enum DisplayCommand {
     /// Pushes a rounded-rectangle clip mask onto the canvas clip stack (`overflow: hidden` + `border-radius`).
     PushRoundedClip {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
     },
     /// Pops the most recently pushed clip rectangle from the canvas clip stack.
     PopClip,
@@ -90,7 +90,7 @@ pub enum DisplayCommand {
     /// `radius`), in CSS px.
     BackdropFilter {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         filters: Vec<nirvana_style::effects::FilterOp>,
         /// The element's opacity: the filtered backdrop is drawn over the original at
         /// this alpha, as part of the element's own content (Filter Effects 2 §3).
@@ -99,7 +99,7 @@ pub enum DisplayCommand {
     /// Applies a frosted-glass `backdrop-filter: blur(...)` to the framebuffer behind `rect`.
     BackdropBlur {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         blur_px: f32,
     },
     /// One CSS `box-shadow` layer (CSS Backgrounds 3 §7.1): a Gaussian-blurred copy of
@@ -107,7 +107,7 @@ pub enum DisplayCommand {
     /// inset shadows use the padding box and paint only inside it. Lengths in CSS px.
     BoxShadow {
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         offset_x: f32,
         offset_y: f32,
         blur: f32,

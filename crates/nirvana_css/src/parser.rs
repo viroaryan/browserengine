@@ -1277,6 +1277,13 @@ impl CssParser {
             return;
         }
 
+        // `border-radius` and its corner longhands: several lengths (and a `/` between
+        // the horizontal and vertical radii) stay as text for the style system to split.
+        if is_radius_property(&prop_lower) && (values.len() > 1 || clean_tokens.iter().any(|t| matches!(t, Token::Slash))) {
+            push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            return;
+        }
+
         if prop_lower == "unicode-range" {
             push("unicode-range", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             return;
@@ -2494,6 +2501,23 @@ fn pick_image_set(inner: &[Token]) -> Option<PropertyValue> {
         }
     }
     best.map(|(_, v)| v)
+}
+
+/// `border-radius` or one of its corner longhands, physical, logical or `-webkit-`.
+pub fn is_radius_property(prop: &str) -> bool {
+    let p = prop.strip_prefix("-webkit-").unwrap_or(prop);
+    matches!(
+        p,
+        "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"
+            | "border-start-start-radius"
+            | "border-start-end-radius"
+            | "border-end-end-radius"
+            | "border-end-start-radius"
+    )
 }
 
 fn format_tokens(tokens: &[Token]) -> String {

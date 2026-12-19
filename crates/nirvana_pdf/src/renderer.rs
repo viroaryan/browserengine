@@ -570,7 +570,7 @@ fn render_commands_for_page(
                 radius,
                 color,
             } => {
-                render_rounded_rect(ctx, *rect, *radius, *color);
+                render_rounded_rect(ctx, *rect, radius.max_radius(), *color);
             }
             DisplayCommand::Border {
                 rect,
@@ -585,7 +585,7 @@ fn render_commands_for_page(
                 widths,
                 color,
             } => {
-                render_rounded_border(ctx, *rect, *radius, *widths, *color);
+                render_rounded_border(ctx, *rect, radius.max_radius(), *widths, *color);
             }
             DisplayCommand::StyledBorder {
                 rect,
@@ -593,7 +593,7 @@ fn render_commands_for_page(
                 widths,
                 sides,
             } => {
-                render_styled_border(ctx, *rect, *radius, *widths, *sides);
+                render_styled_border(ctx, *rect, radius.max_radius(), *widths, *sides);
             }
             DisplayCommand::Text {
                 text,
@@ -655,7 +655,7 @@ fn render_commands_for_page(
                 inset,
             } => {
                 render_box_shadow(
-                    ctx, *rect, *radius, *offset_x, *offset_y, *blur, *spread, *color, *inset,
+                    ctx, *rect, radius.max_radius(), *offset_x, *offset_y, *blur, *spread, *color, *inset,
                 );
             }
             DisplayCommand::Caret { rect, color }
@@ -675,7 +675,7 @@ fn render_commands_for_page(
                 let r = ctx.map_rect_css(*rect);
                 let (x, y, w, h) = ctx.rect_to_pdf(r);
                 let (sx, _) = ctx.effective_scale();
-                let rad_pt = *radius * sx * ctx.px_to_pt;
+                let rad_pt = radius.max_radius() * sx * ctx.px_to_pt;
                 ctx.stream.save_state();
                 if rad_pt > 0.01 {
                     ctx.stream

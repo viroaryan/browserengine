@@ -993,7 +993,11 @@ pub fn extract(property: &str, cv: &ComputedValues) -> Option<AnimValue> {
         "padding-left" => Len(cv.padding_left),
         "font-size" => Num(cv.font_size),
         "letter-spacing" => Num(cv.letter_spacing),
-        "border-radius" if cv.border_radius_pct <= 0.0 => Num(cv.border_radius),
+        "border-radius"
+            if cv.corner_radii.iter().all(|&(x, y)| x == cv.corner_radii[0].0 && y == x && x.pct == 0.0) =>
+        {
+            Num(cv.corner_radii[0].0.px)
+        }
         "gap" => Num(cv.gap),
         "row-gap" => Num(cv.row_gap),
         "column-gap" => Num(cv.column_gap),
@@ -1074,7 +1078,7 @@ pub fn write(property: &str, cv: &mut ComputedValues, v: AnimValue) {
             }
         }
         ("letter-spacing", Num(n)) => cv.letter_spacing = n,
-        ("border-radius", Num(n)) => cv.border_radius = n.max(0.0),
+        ("border-radius", Num(n)) => cv.set_uniform_radius(crate::values::RadiusLen::px(n.max(0.0))),
         ("gap", Num(n)) => {
             cv.gap = n.max(0.0);
             cv.row_gap = cv.gap;

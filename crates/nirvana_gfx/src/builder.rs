@@ -47,7 +47,7 @@ pub fn build_display_list_with_images(
 #[derive(Debug, Clone, Copy)]
 struct ClipSpec {
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     /// Scroll offset of the scroll container that set this clip: its contents move by
     /// `-scroll` inside the clip.
     scroll: (f32, f32),
@@ -133,7 +133,7 @@ fn clips_to_nothing(
 }
 
 fn push_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
-    if clip.radius > 0.5 {
+    if clip.radius.max_radius() > 0.5 {
         list.push(DisplayCommand::PushRoundedClip {
             rect: clip.rect,
             radius: clip.radius,
@@ -184,8 +184,8 @@ fn overflow_clip(
     }
     let rect = layout_box.dimensions.padding_box();
     let b = layout_box.dimensions.border;
-    let outer = s.resolved_border_radius(bbox.width(), bbox.height());
-    let radius = (outer - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+    let outer = s.resolved_radii(bbox.width(), bbox.height());
+    let radius = outer.inset(b.top, b.right, b.bottom, b.left);
     let scroll = if s.is_scroll_container() {
         layout_box
             .node_id()
@@ -348,7 +348,7 @@ fn paint_canvas_background(
     let canvas = Rect::new(0.0, 0.0, ext.0.max(vw).max(1.0), ext.1.max(vh).max(1.0));
     // Positioned against the root element's own boxes, painted over the whole canvas.
     let d = &root_box.dimensions;
-    let mut geo = box_geometry_from_border(d.border_box(), 0.0, d.border, d.padding);
+    let mut geo = box_geometry_from_border(d.border_box(), nirvana_core::Radii::ZERO, d.border, d.padding);
     geo.canvas = Some(canvas);
     let (layers, _) = s.background_layers();
     let color = (s.background_color.a > 0).then(|| s.fade(s.background_color));
@@ -397,7 +397,7 @@ fn debug_dump_text(list: &DisplayList, needle: &str) {
         match cmd {
             DisplayCommand::PushClip { rect } => stack.push(format!("clip{:?}", (rect.x(), rect.y(), rect.width(), rect.height()))),
             DisplayCommand::PushRoundedClip { rect, radius } => {
-                stack.push(format!("rclip{:?}r{radius}", (rect.x(), rect.y(), rect.width(), rect.height())))
+                stack.push(format!("rclip{:?}r{:?}", (rect.x(), rect.y(), rect.width(), rect.height()), radius.0))
             }
             DisplayCommand::PushTransform { tx, ty, scale_x, scale_y, .. } => {
                 stack.push(format!("xf({tx},{ty},{scale_x},{scale_y})"))
@@ -713,7 +713,7 @@ fn backdrop_command(b: &LayoutBox, s: &nirvana_style::values::ComputedValues, do
     if filters.is_empty() {
         return None;
     }
-    let radius = s.resolved_border_radius(bbox.width(), bbox.height());
+    let radius = s.resolved_radii(bbox.width(), bbox.height());
     Some(DisplayCommand::BackdropFilter { rect: bbox, radius, filters, opacity: s.opacity.min(1.0) })
 }
 
@@ -733,12 +733,12 @@ fn mask_paint(
         Some(frags) if frags.len() > 1 => frags
             .into_iter()
             .map(|(r, edges)| {
-                box_geometry_from_border(r, s.resolved_border_radius(r.width(), r.height()), edges, b.dimensions.padding)
+                box_geometry_from_border(r, s.resolved_radii(r.width(), r.height()), edges, b.dimensions.padding)
             })
             .collect(),
         _ => vec![box_geometry_from_border(
             bbox,
-            s.resolved_border_radius(bbox.width(), bbox.height()),
+            s.resolved_radii(bbox.width(), bbox.height()),
             b.dimensions.border,
             b.dimensions.padding,
         )],
@@ -1168,7 +1168,7 @@ fn inline_line_fragments(
 fn border_command(
     s: &nirvana_style::values::ComputedValues,
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     widths: EdgeSizes,
 ) -> Option<DisplayCommand> {
     let colors: [Rgba; 4] = std::array::from_fn(|i| s.fade(s.border_side_color(i)));
@@ -1194,7 +1194,7 @@ fn descendant_bounds(layout_box: &LayoutBox, rect: Rect, depth: u32) -> Rect {
 /// A border-like ring (a border or an outline) with a style and colour per side.
 fn styled_edges_command(
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     widths: EdgeSizes,
     styles: [nirvana_style::values::BorderStyle; 4],
     colors: [Rgba; 4],
@@ -1228,7 +1228,7 @@ fn styled_edges_command(
         if color.a == 0 {
             return None;
         }
-        return Some(if radius > 0.5 {
+        return Some(if radius.max_radius() > 0.5 {
             DisplayCommand::RoundedBorder { rect, radius, widths, color }
         } else {
             DisplayCommand::Border { rect, widths, color }
@@ -1293,7 +1293,7 @@ fn paint_box_self(
     // 1. Paint box-shadow BEHIND background, then background, gradient, and borders (CSS Backgrounds 3)
     if let Some(s) = style {
         let bbox = layout_box.dimensions.border_box();
-        let eff_radius = s.resolved_border_radius(bbox.width(), bbox.height());
+        let eff_radius = s.resolved_radii(bbox.width(), bbox.height());
 
         // Outer shadows paint behind the background, the last layer first (the first
         // layer is on top). CSS Backgrounds 3 §7.1.
@@ -1339,7 +1339,7 @@ fn paint_box_self(
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
             let pad = layout_box.dimensions.padding;
             for (frag_rect, frag_b) in fragments {
-                let frag_radius = s.resolved_border_radius(frag_rect.width(), frag_rect.height());
+                let frag_radius = s.resolved_radii(frag_rect.width(), frag_rect.height());
                 let geo = box_geometry_from_border(frag_rect, frag_radius, frag_b, pad);
                 if paint_bg {
                     paint_background(list, s, &geo, &layers, color_clip, bg, images);
@@ -1372,7 +1372,7 @@ fn paint_box_self(
         {
             let pbox = layout_box.dimensions.padding_box();
             let b = layout_box.dimensions.border;
-            let inner_radius = (eff_radius - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+            let inner_radius = eff_radius.inset(b.top, b.right, b.bottom, b.left);
             for l in layers.iter().rev().filter(|l| l.inset) {
                 let color = s.fade(l.color.unwrap_or(s.color));
                 if color.a == 0 {
@@ -1420,7 +1420,9 @@ fn paint_box_self(
                 None => s.color,
             });
             let ow_edges = EdgeSizes::new(ow, ow, ow, ow);
-            let radius = if eff_radius > 0.5 { eff_radius + expand.max(0.0) } else { 0.0 };
+            // The outline follows the border's curves, grown by its distance from them.
+            let e = expand.max(0.0);
+            let radius = nirvana_core::Radii(eff_radius.0.map(|(x, y)| if x > 0.0 && y > 0.0 { (x + e, y + e) } else { (0.0, 0.0) }));
             if let Some(cmd) =
                 styled_edges_command(orect, radius, ow_edges, [s.outline_style; 4], [o_color; 4])
             {
@@ -1572,10 +1574,9 @@ fn paint_box_self(
             // box (`img { border-radius: 50% }` avatars), with or without `overflow`.
             let bbox = layout_box.dimensions.border_box();
             let radius = style
-                .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
-                .unwrap_or(0.0)
-                .min(bbox.width().min(bbox.height()) * 0.5);
-            let rounded = radius > 0.5;
+                .map(|s| s.resolved_radii(bbox.width(), bbox.height()))
+                .unwrap_or_default();
+            let rounded = radius.max_radius() > 0.5;
             if rounded {
                 list.push(DisplayCommand::PushRoundedClip { rect: bbox, radius });
             }
@@ -1637,7 +1638,7 @@ fn paint_box_self(
                 };
                 list.push(DisplayCommand::DrawImage { rect: fitted, image: img.clone() });
             } else {
-                list.push(DisplayCommand::RoundedRect { rect, radius: 8.0, color: Rgba::new(15, 23, 42, 255) });
+                list.push(DisplayCommand::RoundedRect { rect, radius: nirvana_core::Radii::uniform(8.0), color: Rgba::new(15, 23, 42, 255) });
             }
             let badge_d = rect.width().min(rect.height()).clamp(28.0, 56.0);
             let bx = rect.x() + (rect.width() - badge_d) * 0.5;
@@ -1705,7 +1706,7 @@ fn paint_box_self(
             if max_w > 30.0 && rect.height() > 60.0 && !text.is_empty() {
                 let tw = nirvana_font::measure_run(&font, &text, font_size, 0.0);
                 let pill = Rect::new(rect.x() + 8.0, rect.y() + rect.height() - 30.0, tw + 16.0, 22.0);
-                list.push(DisplayCommand::RoundedRect { rect: pill, radius: 11.0, color: Rgba::new(0, 0, 0, 170) });
+                list.push(DisplayCommand::RoundedRect { rect: pill, radius: nirvana_core::Radii::uniform(11.0), color: Rgba::new(0, 0, 0, 170) });
                 list.push(DisplayCommand::Text {
                     text,
                     origin: nirvana_core::geometry::Point::new(pill.x() + 8.0, pill.y() + 3.0),
@@ -1731,7 +1732,7 @@ fn paint_box_self(
         if rect.width() > 8.0 && rect.height() > 8.0 {
             list.push(DisplayCommand::RoundedRect {
                 rect,
-                radius: 12.0,
+                radius: nirvana_core::Radii::uniform(12.0),
                 color: Rgba::new(24, 24, 27, 255),
             });
             let badge_d = rect.height().min(24.0);
@@ -2221,7 +2222,7 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
 /// The border, padding and content boxes of a box from its border box and edges.
 fn box_geometry_from_border(
     border_box: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
     b: EdgeSizes,
     p: EdgeSizes,
 ) -> crate::background::BoxGeometry {
@@ -2254,7 +2255,7 @@ fn paint_background(
         let rect = geo.clip_rect(color_clip);
         let radius = geo.clip_radius(color_clip);
         if rect.width() > 0.0 && rect.height() > 0.0 {
-            if radius > 0.5 {
+            if radius.max_radius() > 0.5 {
                 list.push(DisplayCommand::RoundedRect { rect, radius, color });
             } else {
                 list.push(DisplayCommand::SolidColor { rect, color });

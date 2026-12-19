@@ -111,12 +111,12 @@ fn test_display_list_export_multipage_pagination_and_y_flip() {
     });
     dl.push(DisplayCommand::RoundedRect {
         rect: Rect::new(20.0, 160.0, 200.0, 50.0),
-        radius: 8.0,
+        radius: 8.0.into(),
         color: Rgba::new(200, 80, 80, 220),
     });
     dl.push(DisplayCommand::StyledBorder {
         rect: Rect::new(20.0, 230.0, 200.0, 40.0),
-        radius: 0.0,
+        radius: 0.0.into(),
         widths: EdgeSizes::new(2.0, 2.0, 2.0, 2.0),
         sides: [
             BorderSide {

@@ -139,7 +139,7 @@ impl Canvas {
         self.rounded_clip_stack.push(None);
     }
 
-    fn push_rounded_clip(&mut self, rect: Rect, radius: f32) {
+    fn push_rounded_clip(&mut self, rect: Rect, radius: nirvana_core::Radii) {
         self.push_clip(rect);
         if let Some(slot) = self.rounded_clip_stack.last_mut() {
             *slot = Some(crate::effects::RoundedClip::new(rect, radius));
@@ -291,19 +291,16 @@ impl Canvas {
     }
 
     /// Fills a rounded axis-aligned rectangle using crisp edge antialiasing.
-    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: f32, color: Rgba) {
+    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: impl Into<nirvana_core::Radii>, color: Rgba) {
         if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        let r = radius
-            .min(rect.width() * 0.5)
-            .min(rect.height() * 0.5)
-            .max(0.0);
-        if r <= 0.5 {
+        let radii = radius.into().fit_uniform(rect.width(), rect.height());
+        if radii.max_radius() <= 0.5 {
             self.fill_rect(rect, color);
             return;
         }
-
+        let [tl, tr, br, bl] = radii.0;
         let (cx0, cy0, cx1, cy1) = self.active_clip();
         let x0 = (rect.x().floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
         let y0 = (rect.y().floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
@@ -312,46 +309,46 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-
-        let inner_left = rect.x() + r;
-        let inner_right = rect.x() + rect.width() - r;
-        let inner_top = rect.y() + r;
-        let inner_bottom = rect.y() + rect.height() - r;
-        let r_sq = r * r;
-
-        // Fast horizontal scanline fill: O(1) flat band fill_rect + exact circle span per corner row
-        let mid_y0 = (inner_top.ceil() as i64).clamp(y0 as i64, y1 as i64) as u32;
-        let mid_y1 = (inner_bottom.floor() as i64).clamp(mid_y0 as i64, y1 as i64) as u32;
-
+        // Rows between the corner bands are plain spans; within a band only the pixels
+        // beside a corner need their coverage worked out.
+        let band_top = rect.y() + tl.1.max(tr.1);
+        let band_bottom = rect.y() + rect.height() - bl.1.max(br.1);
+        let mid_y0 = (band_top.ceil() as i64).clamp(y0 as i64, y1 as i64) as u32;
+        let mid_y1 = (band_bottom.floor() as i64).clamp(mid_y0 as i64, y1 as i64) as u32;
         if mid_y0 < mid_y1 {
-            self.fill_rect(
-                Rect::new(x0 as f32, mid_y0 as f32, (x1 - x0) as f32, (mid_y1 - mid_y0) as f32),
-                color,
-            );
+            self.fill_rect(Rect::new(rect.x(), mid_y0 as f32, rect.width(), (mid_y1 - mid_y0) as f32), color);
         }
-
-        let il_u = (inner_left.ceil() as i64).clamp(x0 as i64, x1 as i64) as u32;
-        let ir_u = (inner_right.floor() as i64).clamp(il_u as i64, x1 as i64) as u32;
-        let _ = r_sq;
+        let solid_l = rect.x() + tl.0.max(bl.0);
+        let solid_r = rect.x() + rect.width() - tr.0.max(br.0);
+        let il_u = (solid_l.ceil() as i64).clamp(x0 as i64, x1 as i64) as u32;
+        let ir_u = (solid_r.floor() as i64).clamp(il_u as i64, x1 as i64) as u32;
         for y in (y0..mid_y0).chain(mid_y1..y1) {
             let py = y as f32 + 0.5;
-            let dy = if py < inner_top { inner_top - py } else if py > inner_bottom { py - inner_bottom } else { 0.0 };
-            if dy <= 0.0 {
-                self.fill_rect(Rect::new(x0 as f32, y as f32, (x1 - x0) as f32, 1.0), color);
-                continue;
-            }
+            let row_cov = ((rect.y() + rect.height()).min(py + 0.5) - rect.y().max(py - 0.5)).clamp(0.0, 1.0);
             if il_u < ir_u {
-                self.fill_rect(Rect::new(il_u as f32, y as f32, (ir_u - il_u) as f32, 1.0), color);
+                let a = round_u8(color.a as f32 * row_cov);
+                if a > 0 {
+                    self.fill_rect(Rect::new(il_u as f32, y as f32, (ir_u - il_u) as f32, 1.0), Rgba::new(color.r, color.g, color.b, a));
+                }
             }
-            let dy_sq = dy * dy;
             for x in (x0..il_u).chain(ir_u..x1) {
                 let px = x as f32 + 0.5;
-                let dx = if px < inner_left { inner_left - px } else if px > inner_right { px - inner_right } else { 0.0 };
-                let dist = (dx * dx + dy_sq).sqrt();
-                let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
-                if cov <= 0.0 { continue; }
+                let cov = crate::shadow::rounded_rect_coverage_radii(
+                    rect.x(),
+                    rect.y(),
+                    rect.x() + rect.width(),
+                    rect.y() + rect.height(),
+                    &radii,
+                    px,
+                    py,
+                );
+                if cov <= 0.0 {
+                    continue;
+                }
                 let eff_a = round_u8((color.a as f32) * cov);
-                if eff_a > 0 { self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a)); }
+                if eff_a > 0 {
+                    self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
+                }
             }
         }
     }
@@ -359,7 +356,7 @@ impl Canvas {
     /// Paints one CSS `box-shadow` layer (all values in device pixels): a Gaussian blur
     /// of the box, cut away outside `rect` for outer shadows, kept inside it for inset ones.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+    pub fn draw_box_shadow(&mut self, rect: Rect, radius: nirvana_core::Radii, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
         if color.a == 0 {
             return;
         }
@@ -377,101 +374,71 @@ impl Canvas {
         });
     }
 
-    /// Draws rounded borders around a rectangle (falls back to square borders for small radii).
+    /// Draws a one-colour border whose corners are rounded, each by its own radii: the
+    /// area between the outer rounded edge and the inner (padding) edge, whose radii
+    /// are the outer ones less the adjacent widths (CSS Backgrounds 3 §5.2).
     pub fn draw_rounded_borders(
         &mut self,
         rect: Rect,
-        radius: f32,
+        radius: impl Into<nirvana_core::Radii>,
         widths: EdgeSizes,
         color: Rgba,
     ) {
         if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
+        let outer = radius.into().fit_uniform(rect.width(), rect.height());
         let stroke = widths.top.max(widths.right).max(widths.bottom).max(widths.left);
-        if radius <= 1.0 || stroke <= 0.0 {
+        if outer.max_radius() <= 1.0 || stroke <= 0.0 {
             self.draw_borders(rect, widths, color);
             return;
         }
-        let r = radius
-            .min(rect.width() * 0.5)
-            .min(rect.height() * 0.5);
+        let inner_rect = Rect::new(
+            rect.x() + widths.left,
+            rect.y() + widths.top,
+            (rect.width() - widths.left - widths.right).max(0.0),
+            (rect.height() - widths.top - widths.bottom).max(0.0),
+        );
+        let inner = outer.inset(widths.top, widths.right, widths.bottom, widths.left);
+        let has_inner = inner_rect.width() > 0.0 && inner_rect.height() > 0.0;
         let (cx0, cy0, cx1, cy1) = self.active_clip();
-        let x0 = ((rect.x() - 1.0).floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
-        let y0 = ((rect.y() - 1.0).floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
-        let x1 = ((rect.x() + rect.width() + 1.0).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
-        let y1 = ((rect.y() + rect.height() + 1.0).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x0 = (rect.x().floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-
-        // Unified sub-pixel signed-distance-field (SDF) rounded-rect border so straight edges
-        // and curved corner arcs share identical anti-aliased thickness with zero corner seams.
-        let half_w = rect.width() * 0.5;
-        let half_h = rect.height() * 0.5;
-        let cx = rect.x() + half_w;
-        let cy = rect.y() + half_h;
-        let bx = (half_w - r).max(0.0);
-        let by = (half_h - r).max(0.0);
-
-        // Skip strictly-interior pixels where SDF < -(stroke + 1.5)
-        let pad = stroke.max(r) + 1.5;
-        let hole_x0 = ((rect.x() + pad).ceil() as i64).clamp(x0 as i64, x1 as i64) as u32;
-        let hole_x1 = ((rect.x() + rect.width() - pad).floor() as i64).clamp(x0 as i64, x1 as i64) as u32;
-        let hole_y0 = ((rect.y() + pad).ceil() as i64).clamp(y0 as i64, y1 as i64) as u32;
-        let hole_y1 = ((rect.y() + rect.height() - pad).floor() as i64).clamp(y0 as i64, y1 as i64) as u32;
-        let has_hole = hole_x0 < hole_x1 && hole_y0 < hole_y1;
-
-        let draw_top = widths.top > 0.0;
-        let draw_bottom = widths.bottom > 0.0;
-        let draw_left = widths.left > 0.0;
-        let draw_right = widths.right > 0.0;
-        let all_sides = draw_top && draw_bottom && draw_left && draw_right;
-
+        // Pixels well inside the inner edge's straight part are border-free.
+        let [itl, itr, ibr, ibl] = inner.0;
+        let hole = (
+            inner_rect.x() + itl.0.max(ibl.0) + 1.0,
+            inner_rect.y() + itl.1.max(itr.1) + 1.0,
+            inner_rect.x() + inner_rect.width() - itr.0.max(ibr.0) - 1.0,
+            inner_rect.y() + inner_rect.height() - ibl.1.max(ibr.1) - 1.0,
+        );
+        let cov_of = |r: Rect, radii: &nirvana_core::Radii, px: f32, py: f32| {
+            crate::shadow::rounded_rect_coverage_radii(r.x(), r.y(), r.x() + r.width(), r.y() + r.height(), radii, px, py)
+        };
         let alpha_f = color.a as f32;
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            let qy = (py - cy).abs() - by;
-            let qy_pos = qy.max(0.0);
-            let qy_sq = qy_pos * qy_pos;
-            let in_hole_y = has_hole && y >= hole_y0 && y < hole_y1;
-
+            let row_in_hole = has_inner && py - 0.5 >= hole.1 && py + 0.5 <= hole.3;
             let mut x = x0;
             while x < x1 {
-                if in_hole_y && x == hole_x0 {
-                    x = hole_x1;
+                let px = x as f32 + 0.5;
+                if row_in_hole && px - 0.5 >= hole.0 && px + 0.5 <= hole.2 {
+                    // Jump to the right edge of the hole.
+                    x = (hole.2.floor() as u32).max(x + 1);
                     continue;
                 }
-                let px = x as f32 + 0.5;
-                if !all_sides {
-                    let on_top = py < cy && qy >= -stroke - 1.0 && (px - cx).abs() <= bx;
-                    let on_bottom = py >= cy && qy >= -stroke - 1.0 && (px - cx).abs() <= bx;
-                    let on_left = px < cx && (px - cx).abs() - bx >= -stroke - 1.0 && (py - cy).abs() <= by;
-                    let on_right = px >= cx && (px - cx).abs() - bx >= -stroke - 1.0 && (py - cy).abs() <= by;
-                    if (on_top && !draw_top)
-                        || (on_bottom && !draw_bottom)
-                        || (on_left && !draw_left)
-                        || (on_right && !draw_right)
-                    {
-                        x += 1;
-                        continue;
-                    }
-                }
-                let qx = (px - cx).abs() - bx;
-                let sdf = if qx > 0.0 && qy > 0.0 {
-                    (qx * qx + qy_sq).sqrt() - r
-                } else {
-                    qx.max(qy) - r
-                };
-                if sdf <= 0.5 && sdf >= -stroke - 0.5 {
-                    let outer_cov = (0.5 - sdf).clamp(0.0, 1.0);
-                    let inner_cov = (sdf + stroke + 0.5).clamp(0.0, 1.0);
-                    let cov = outer_cov.min(inner_cov);
-                    if cov > 0.0 {
-                        let eff_a = round_u8(alpha_f * cov);
-                        if eff_a > 0 {
-                            self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
-                        }
+                let outer_cov = cov_of(rect, &outer, px, py);
+                if outer_cov > 0.0 {
+                    let inner_cov = if has_inner { cov_of(inner_rect, &inner, px, py) } else { 0.0 };
+                    let cov = (outer_cov - inner_cov).clamp(0.0, 1.0);
+                    let eff_a = round_u8(alpha_f * cov);
+                    if eff_a > 0 {
+                        self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
                     }
                 }
                 x += 1;
@@ -566,7 +533,7 @@ impl Canvas {
     pub fn draw_styled_border(
         &mut self,
         rect: Rect,
-        radius: f32,
+        radius: nirvana_core::Radii,
         widths: EdgeSizes,
         sides: &[crate::border::BorderSide; 4],
     ) {

@@ -279,9 +279,20 @@ pub fn apply_css_wide_keyword(
         "border-right-style" => computed.border_styles[1] = src.border_styles[1],
         "border-bottom-style" => computed.border_styles[2] = src.border_styles[2],
         "border-left-style" => computed.border_styles[3] = src.border_styles[3],
-        "border-radius" => {
-            computed.border_radius = src.border_radius;
-            computed.border_radius_pct = src.border_radius_pct;
+        name if nirvana_css::parser::is_radius_property(name) => {
+            let base = name.strip_prefix("-webkit-").unwrap_or(name);
+            let corner = match base {
+                "border-top-left-radius" | "border-start-start-radius" => Some(0),
+                "border-top-right-radius" | "border-start-end-radius" => Some(1),
+                "border-bottom-right-radius" | "border-end-end-radius" => Some(2),
+                "border-bottom-left-radius" | "border-end-start-radius" => Some(3),
+                _ => None,
+            };
+            match corner {
+                Some(i) => computed.corner_radii[i] = src.corner_radii[i],
+                None => computed.corner_radii = src.corner_radii,
+            }
+            computed.sync_radius_mirror();
         }
         "outline-width" => computed.outline_width = src.outline_width,
         "outline-style" => {

@@ -104,10 +104,10 @@ fn rects_borders_and_rounded_shapes() {
     l.push(C::SolidColor { rect: Rect::new(10.3, 12.7, 200.2, 80.5), color: rgba(30, 60, 200, 255) });
     l.push(C::SolidColor { rect: Rect::new(50.0, 40.0, 120.0, 90.0), color: rgba(250, 30, 30, 128) });
     l.push(C::Border { rect: Rect::new(240.5, 10.5, 150.0, 100.0), widths: EdgeSizes::new(1.0, 3.0, 5.5, 2.0), color: rgba(0, 0, 0, 255) });
-    l.push(C::RoundedRect { rect: Rect::new(20.25, 140.5, 180.0, 90.0), radius: 18.0, color: rgba(0, 150, 80, 255) });
-    l.push(C::RoundedRect { rect: Rect::new(60.0, 160.0, 80.0, 60.0), radius: 30.0, color: rgba(255, 255, 255, 170) });
-    l.push(C::RoundedBorder { rect: Rect::new(230.4, 140.2, 170.0, 100.0), radius: 22.0, widths: EdgeSizes::new(4.0, 4.0, 4.0, 4.0), color: rgba(120, 0, 160, 255) });
-    l.push(C::RoundedBorder { rect: Rect::new(250.0, 160.0, 120.0, 60.0), radius: 12.0, widths: EdgeSizes::new(0.0, 3.0, 3.0, 0.0), color: rgba(200, 100, 0, 220) });
+    l.push(C::RoundedRect { rect: Rect::new(20.25, 140.5, 180.0, 90.0), radius: nirvana_core::Radii::uniform(18.0), color: rgba(0, 150, 80, 255) });
+    l.push(C::RoundedRect { rect: Rect::new(60.0, 160.0, 80.0, 60.0), radius: nirvana_core::Radii::uniform(30.0), color: rgba(255, 255, 255, 170) });
+    l.push(C::RoundedBorder { rect: Rect::new(230.4, 140.2, 170.0, 100.0), radius: nirvana_core::Radii::uniform(22.0), widths: EdgeSizes::new(4.0, 4.0, 4.0, 4.0), color: rgba(120, 0, 160, 255) });
+    l.push(C::RoundedBorder { rect: Rect::new(250.0, 160.0, 120.0, 60.0), radius: nirvana_core::Radii::uniform(12.0), widths: EdgeSizes::new(0.0, 3.0, 3.0, 0.0), color: rgba(200, 100, 0, 220) });
     l.push(C::Caret { rect: Rect::new(420.0, 20.0, 1.5, 30.0), color: rgba(0, 0, 0, 255) });
     l.push(C::TextSelection { rect: Rect::new(410.0, 60.0, 60.0, 20.0), color: rgba(60, 120, 255, 90) });
     compare("shapes", &l, 480, 260, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
@@ -124,7 +124,7 @@ fn styled_borders_match_cpu() {
     // A CSS triangle and an arrow.
     l.push(C::StyledBorder {
         rect: Rect::new(10.0, 10.0, 80.0, 80.0),
-        radius: 0.0,
+        radius: nirvana_core::Radii::uniform(0.0),
         widths: EdgeSizes::new(40.0, 40.0, 40.0, 40.0),
         sides: [
             side(rgba(255, 0, 0, 255), BorderLine::Solid),
@@ -135,7 +135,7 @@ fn styled_borders_match_cpu() {
     });
     l.push(C::StyledBorder {
         rect: Rect::new(110.5, 10.25, 150.0, 70.0),
-        radius: 14.0,
+        radius: nirvana_core::Radii::uniform(14.0),
         widths: EdgeSizes::new(3.0, 6.0, 9.0, 4.0),
         sides: [
             side(rgba(0, 0, 0, 255), BorderLine::Dashed),
@@ -152,10 +152,10 @@ fn styled_borders_match_cpu() {
 fn clips_rect_and_rounded() {
     let mut l = DisplayList::new();
     l.push(C::PushClip { rect: Rect::new(20.5, 20.5, 300.0, 200.0) });
-    l.push(C::PushRoundedClip { rect: Rect::new(40.0, 30.0, 260.0, 160.0), radius: 40.0 });
+    l.push(C::PushRoundedClip { rect: Rect::new(40.0, 30.0, 260.0, 160.0), radius: nirvana_core::Radii::uniform(40.0) });
     l.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 400.0, 300.0), color: rgba(40, 160, 220, 255) });
-    l.push(C::RoundedRect { rect: Rect::new(30.0, 30.0, 120.0, 120.0), radius: 50.0, color: rgba(240, 60, 60, 180) });
-    l.push(C::PushRoundedClip { rect: Rect::new(150.0, 60.0, 140.0, 100.0), radius: 25.0 });
+    l.push(C::RoundedRect { rect: Rect::new(30.0, 30.0, 120.0, 120.0), radius: nirvana_core::Radii::uniform(50.0), color: rgba(240, 60, 60, 180) });
+    l.push(C::PushRoundedClip { rect: Rect::new(150.0, 60.0, 140.0, 100.0), radius: nirvana_core::Radii::uniform(25.0) });
     l.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 400.0, 300.0), color: rgba(255, 220, 0, 200) });
     l.push(C::PopClip);
     l.push(C::PopClip);
@@ -197,10 +197,10 @@ fn image_inside_rounded_clip() {
     let img = Arc::new(DecodedImage::new(8, 8, px));
     let mut l = DisplayList::new();
     // A round avatar: `img { border-radius: 50% }`.
-    l.push(C::PushRoundedClip { rect: Rect::new(20.0, 20.0, 98.0, 98.0), radius: 49.0 });
+    l.push(C::PushRoundedClip { rect: Rect::new(20.0, 20.0, 98.0, 98.0), radius: nirvana_core::Radii::uniform(49.0) });
     l.push(C::DrawImage { rect: Rect::new(20.0, 20.0, 98.0, 98.0), image: img.clone() });
     l.push(C::PopClip);
-    l.push(C::PushRoundedClip { rect: Rect::new(140.0, 20.0, 160.0, 100.0), radius: 16.0 });
+    l.push(C::PushRoundedClip { rect: Rect::new(140.0, 20.0, 160.0, 100.0), radius: nirvana_core::Radii::uniform(16.0) });
     l.push(C::DrawImage { rect: Rect::new(130.0, 10.0, 180.0, 120.0), image: img });
     l.push(C::PopClip);
     compare("image_rounded_clip", &l, 320, 140, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
@@ -251,7 +251,7 @@ fn fixed_sticky_and_transforms() {
     l.push(C::SolidColor { rect: Rect::new(0.0, 300.0, 400.0, 30.0), color: rgba(200, 50, 50, 255) });
     l.push(C::StickyEnd);
     l.push(C::PushTransform { tx: 15.0, ty: 25.0, scale_x: 1.0, scale_y: 1.0, origin: Point::new(0.0, 0.0) });
-    l.push(C::RoundedRect { rect: Rect::new(50.0, 500.0, 100.0, 100.0), radius: 20.0, color: rgba(0, 100, 255, 255) });
+    l.push(C::RoundedRect { rect: Rect::new(50.0, 500.0, 100.0, 100.0), radius: nirvana_core::Radii::uniform(20.0), color: rgba(0, 100, 255, 255) });
     l.push(C::PopTransform);
     compare("fixed_sticky", &l, 400, 300, (0.0, -420.0), 1.0, rgba(255, 255, 255, 255), 0);
 }
@@ -275,8 +275,8 @@ fn backdrop_blur_matches_cpu() {
         rtl: false,
     });
     assert!(Renderer::supports(&exact));
-    exact.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, blur_px: 8.0 });
-    exact.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, color: rgba(255, 255, 255, 80) });
+    exact.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: nirvana_core::Radii::uniform(16.0), blur_px: 8.0 });
+    exact.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: nirvana_core::Radii::uniform(16.0), color: rgba(255, 255, 255, 80) });
     exact.push(C::SolidColor { rect: Rect::new(260.0, 180.0, 40.0, 40.0), color: rgba(10, 20, 30, 255) });
     compare("backdrop_blur_exact", &exact, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
 
@@ -294,8 +294,8 @@ fn backdrop_blur_matches_cpu() {
         underline: false,
         rtl: false,
     });
-    l.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, blur_px: 8.0 });
-    l.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, color: rgba(255, 255, 255, 80) });
+    l.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: nirvana_core::Radii::uniform(16.0), blur_px: 8.0 });
+    l.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: nirvana_core::Radii::uniform(16.0), color: rgba(255, 255, 255, 80) });
     compare("backdrop_blur_grad", &l, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 250);
 }
 
@@ -316,12 +316,12 @@ fn compositing_layers_match_cpu() {
     // 1. Nested group opacity + zero-opacity layer recovery + rounded clip.
     let mut nested = DisplayList::new();
     nested.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 240.0), color: rgba(240, 240, 245, 255) });
-    nested.push(C::PushRoundedClip { rect: Rect::new(10.0, 10.0, 300.0, 220.0), radius: 20.0 });
+    nested.push(C::PushRoundedClip { rect: Rect::new(10.0, 10.0, 300.0, 220.0), radius: nirvana_core::Radii::uniform(20.0) });
     nested.push(C::PushLayer(layer(0.5, vec![], None)));
     nested.push(C::SolidColor { rect: Rect::new(20.0, 20.0, 120.0, 100.0), color: rgba(220, 40, 40, 255) });
     nested.push(C::PushLayer(layer(0.6, vec![], None)));
     nested.push(C::SolidColor { rect: Rect::new(60.0, 50.0, 120.0, 100.0), color: rgba(30, 100, 230, 255) });
-    nested.push(C::RoundedRect { rect: Rect::new(90.0, 70.0, 70.0, 60.0), radius: 12.0, color: rgba(20, 200, 90, 255) });
+    nested.push(C::RoundedRect { rect: Rect::new(90.0, 70.0, 70.0, 60.0), radius: nirvana_core::Radii::uniform(12.0), color: rgba(20, 200, 90, 255) });
     nested.push(C::PopLayer);
     nested.push(C::PopLayer);
     nested.push(C::PopClip);
@@ -369,7 +369,7 @@ fn compositing_layers_match_cpu() {
     let mut transformed = DisplayList::new();
     transformed.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 200.0), color: rgba(245, 245, 245, 255) });
     transformed.push(C::PushLayer(layer(0.85, vec![FilterOp::Saturate(0.4)], Some(rot_matrix))));
-    transformed.push(C::RoundedRect { rect: Rect::new(60.0, 55.0, 100.0, 80.0), radius: 14.0, color: rgba(220, 60, 50, 255) });
+    transformed.push(C::RoundedRect { rect: Rect::new(60.0, 55.0, 100.0, 80.0), radius: nirvana_core::Radii::uniform(14.0), color: rgba(220, 60, 50, 255) });
     transformed.push(C::PopLayer);
     transformed.push(C::PushLayer(layer(1.0, vec![], Some(translate_onscreen))));
     transformed.push(C::SolidColor { rect: Rect::new(-210.0, 20.0, 60.0, 60.0), color: rgba(20, 130, 220, 255) });

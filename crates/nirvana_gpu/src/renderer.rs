@@ -2332,17 +2332,17 @@ impl Builder<'_> {
                 }
                 DisplayCommand::RoundedRect { rect, radius, color } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.fill_rounded_rect(sr(rect, ox, oy), *radius * s, *color);
+                        self.fill_rounded_rect(sr(rect, ox, oy), radius.max_radius() * s, *color);
                     }
                 }
                 DisplayCommand::StyledBorder { rect, radius, widths, sides } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.draw_styled_border(sr(rect, ox, oy), *radius * s, sw(widths), sides);
+                        self.draw_styled_border(sr(rect, ox, oy), radius.max_radius() * s, sw(widths), sides);
                     }
                 }
                 DisplayCommand::RoundedBorder { rect, radius, widths, color } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.draw_rounded_borders(sr(rect, ox, oy), *radius * s, sw(widths), *color);
+                        self.draw_rounded_borders(sr(rect, ox, oy), radius.max_radius() * s, sw(widths), *color);
                     }
                 }
                 DisplayCommand::Text { text, origin, color, font_size, font, letter_spacing, underline, rtl } => {
@@ -2368,11 +2368,11 @@ impl Builder<'_> {
                     }
                 }
                 DisplayCommand::PushClip { rect } => self.clips.push(sr(rect, ox, oy)),
-                DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), *radius * s),
+                DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), radius.max_radius() * s),
                 DisplayCommand::PopClip => self.clips.pop(),
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
+                        self.backdrop_blur(sr(rect, ox, oy), radius.max_radius() * s, *blur_px * s);
                     }
                 }
                 // The GPU path draws the blur part of a backdrop filter; the other
@@ -2386,7 +2386,7 @@ impl Builder<'_> {
                         })
                         .sum();
                     if blur > 0.5 && *opacity > 0.5 && visible(rect, ox, oy, moved_layers > 0) {
-                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, blur * s);
+                        self.backdrop_blur(sr(rect, ox, oy), radius.max_radius() * s, blur * s);
                     }
                 }
                 DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
@@ -2398,7 +2398,7 @@ impl Builder<'_> {
                         rect.height() + offset_y.abs() + 2.0 * reach,
                     );
                     if visible(&area, ox, oy, moved_layers > 0) {
-                        self.box_shadow(sr(rect, ox, oy), *radius * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
+                        self.box_shadow(sr(rect, ox, oy), radius.max_radius() * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
                     }
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {

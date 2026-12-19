@@ -125,7 +125,7 @@ fn white(w: u32, h: u32) -> Canvas {
 fn outer_shadow_stays_outside_the_box_and_falls_off_evenly() {
     let mut c = white(200, 200);
     let rect = Rect::new(60.0, 60.0, 80.0, 80.0);
-    c.draw_box_shadow(rect, 0.0, 0.0, 0.0, 20.0, 0.0, Rgba::new(0, 0, 0, 255), false);
+    c.draw_box_shadow(rect, nirvana_core::Radii::uniform(0.0), 0.0, 0.0, 20.0, 0.0, Rgba::new(0, 0, 0, 255), false);
     // Inside the border box nothing is painted (the box itself would cover it).
     for (x, y) in [(60, 60), (100, 100), (139, 139), (61, 138)] {
         assert_eq!(c.pixel_at(x, y), Rgba::new(255, 255, 255, 255), "inside at ({x},{y})");
@@ -149,7 +149,7 @@ fn outer_shadow_stays_outside_the_box_and_falls_off_evenly() {
 fn zero_blur_spread_shadow_is_a_crisp_ring() {
     // `box-shadow: 0 0 0 3px` is a common focus ring.
     let mut c = white(100, 100);
-    c.draw_box_shadow(Rect::new(30.0, 30.0, 40.0, 40.0), 0.0, 0.0, 0.0, 0.0, 3.0, Rgba::new(0, 0, 255, 255), false);
+    c.draw_box_shadow(Rect::new(30.0, 30.0, 40.0, 40.0), nirvana_core::Radii::uniform(0.0), 0.0, 0.0, 0.0, 3.0, Rgba::new(0, 0, 255, 255), false);
     assert_eq!(c.pixel_at(29, 50), Rgba::new(0, 0, 255, 255));
     assert_eq!(c.pixel_at(27, 50), Rgba::new(0, 0, 255, 255));
     assert_eq!(c.pixel_at(25, 50), Rgba::new(255, 255, 255, 255));
@@ -160,7 +160,7 @@ fn zero_blur_spread_shadow_is_a_crisp_ring() {
 #[test]
 fn offset_moves_the_shadow() {
     let mut c = white(200, 200);
-    c.draw_box_shadow(Rect::new(50.0, 50.0, 60.0, 60.0), 8.0, 10.0, 10.0, 6.0, 0.0, Rgba::new(0, 0, 0, 200), false);
+    c.draw_box_shadow(Rect::new(50.0, 50.0, 60.0, 60.0), nirvana_core::Radii::uniform(8.0), 10.0, 10.0, 6.0, 0.0, Rgba::new(0, 0, 0, 200), false);
     let d = |x, y| 255 - c.pixel_at(x, y).r as i32;
     assert!(d(105, 115) > d(55, 45), "shadow falls to the lower right");
     assert!(d(115, 80) > 60);
@@ -171,7 +171,7 @@ fn offset_moves_the_shadow() {
 fn inset_shadow_stays_inside_and_darkens_the_edges() {
     let mut c = white(200, 200);
     let rect = Rect::new(50.0, 50.0, 100.0, 100.0);
-    c.draw_box_shadow(rect, 12.0, 0.0, 0.0, 10.0, 0.0, Rgba::new(0, 0, 0, 255), true);
+    c.draw_box_shadow(rect, nirvana_core::Radii::uniform(12.0), 0.0, 0.0, 10.0, 0.0, Rgba::new(0, 0, 0, 255), true);
     let d = |x, y| 255 - c.pixel_at(x, y).r as i32;
     for (x, y) in [(49, 100), (151, 100), (100, 49), (100, 151), (20, 20)] {
         assert_eq!(d(x, y), 0, "outside at ({x},{y})");
@@ -180,7 +180,7 @@ fn inset_shadow_stays_inside_and_darkens_the_edges() {
     assert_eq!(d(100, 100), 0, "centre stays clear");
     // An inset shadow whose spread swallows the box fills it.
     let mut c = white(60, 60);
-    c.draw_box_shadow(Rect::new(10.0, 10.0, 40.0, 40.0), 0.0, 0.0, 0.0, 0.0, 30.0, Rgba::new(255, 0, 0, 255), true);
+    c.draw_box_shadow(Rect::new(10.0, 10.0, 40.0, 40.0), nirvana_core::Radii::uniform(0.0), 0.0, 0.0, 0.0, 30.0, Rgba::new(255, 0, 0, 255), true);
     assert_eq!(c.pixel_at(30, 30), Rgba::new(255, 0, 0, 255));
     assert_eq!(c.pixel_at(5, 30), Rgba::new(255, 255, 255, 255));
 }
@@ -193,7 +193,7 @@ fn shadow_respects_the_clip() {
     list.push(DisplayCommand::PushClip { rect: Rect::new(0.0, 0.0, 100.0, 200.0) });
     list.push(DisplayCommand::BoxShadow {
         rect: Rect::new(80.0, 80.0, 40.0, 40.0),
-        radius: 0.0,
+        radius: nirvana_core::Radii::uniform(0.0),
         offset_x: 0.0,
         offset_y: 0.0,
         blur: 10.0,
@@ -215,7 +215,7 @@ fn big_blurred_shadow_is_fast() {
     let t = std::time::Instant::now();
     for i in 0..20 {
         let y = 40.0 + i as f32 * 115.0;
-        c.draw_box_shadow(Rect::new(40.0, y, 1000.0, 90.0), 22.0, 0.0, 11.0, 66.0, 0.0, Rgba::new(0, 0, 0, 60), false);
+        c.draw_box_shadow(Rect::new(40.0, y, 1000.0, 90.0), nirvana_core::Radii::uniform(22.0), 0.0, 11.0, 66.0, 0.0, Rgba::new(0, 0, 0, 60), false);
     }
     let ms = t.elapsed().as_secs_f32() * 1000.0;
     assert!(ms < 1500.0, "20 large shadows took {ms} ms");

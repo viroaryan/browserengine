@@ -44,9 +44,12 @@ pub struct BlurredRoundedRect {
     pub y0: f32,
     pub x1: f32,
     pub y1: f32,
-    /// Corner radius, at most half of each side.
+    /// Corner radius, at most half of each side: the largest corner's, which shapes
+    /// the blurred edge.
     pub radius: f32,
     pub sigma: f32,
+    /// Every corner's own radii, which shape the edge when it is not blurred.
+    pub radii: nirvana_core::Radii,
 }
 
 impl BlurredRoundedRect {
@@ -55,7 +58,13 @@ impl BlurredRoundedRect {
         let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
         let radius = if radius.is_finite() { radius.min(w * 0.5).min(h * 0.5).max(0.0) } else { 0.0 };
         let sigma = if sigma.is_finite() { sigma.max(0.0) } else { 0.0 };
-        Self { x0: rect.x(), y0: rect.y(), x1: rect.x() + w, y1: rect.y() + h, radius, sigma }
+        Self { x0: rect.x(), y0: rect.y(), x1: rect.x() + w, y1: rect.y() + h, radius, sigma, radii: nirvana_core::Radii::uniform(radius) }
+    }
+
+    /// The same shape with its own radii per corner (used where it is drawn sharp).
+    pub fn with_radii(mut self, radii: nirvana_core::Radii) -> Self {
+        self.radii = radii.fit_uniform(self.x1 - self.x0, self.y1 - self.y0);
+        self
     }
 
     /// Drawn without blur.
@@ -106,7 +115,7 @@ impl BlurredRoundedRect {
             return 0.0;
         }
         if self.is_sharp() {
-            return rounded_rect_coverage(self.x0, y0, self.x1, y1, r, cx, cy);
+            return rounded_rect_coverage_radii(self.x0, y0, self.x1, y1, &self.radii, cx, cy);
         }
         let mut v = self.span(0.0, cx) * (phi((y1 - r - cy) * inv) - phi((y0 + r - cy) * inv));
         let n = self.slices();
@@ -146,6 +155,19 @@ pub fn rounded_rect_coverage(x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, cx
     cov.min((r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0))
 }
 
+/// Like [`rounded_rect_coverage`], with each corner's own (possibly elliptic) radii.
+#[inline]
+pub fn rounded_rect_coverage_radii(x0: f32, y0: f32, x1: f32, y1: f32, radii: &nirvana_core::Radii, cx: f32, cy: f32) -> f32 {
+    let cov_x = ((x1.min(cx + 0.5)) - (x0.max(cx - 0.5))).clamp(0.0, 1.0);
+    let cov_y = ((y1.min(cy + 0.5)) - (y0.max(cy - 0.5))).clamp(0.0, 1.0);
+    let cov = cov_x * cov_y;
+    if cov <= 0.0 || radii.max_radius() <= 0.5 {
+        return cov;
+    }
+    let rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    cov.min(radii.coverage(rect, cx, cy))
+}
+
 /// One `box-shadow` layer laid out in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowGeometry {
@@ -155,6 +177,8 @@ pub struct ShadowGeometry {
     /// Outer: the border box the shadow is cut away from. Inset: the padding box it is
     /// painted inside.
     pub clip: (f32, f32, f32, f32, f32),
+    /// The clip box's radii per corner (`clip.4` is the largest of them).
+    pub clip_radii: nirvana_core::Radii,
     pub inset: bool,
     /// The hole of an inset shadow is empty: the whole clip area is shadow.
     pub solid: bool,
@@ -165,23 +189,35 @@ pub struct ShadowGeometry {
 /// Lays out a shadow of the box `rect` (border box for outer, padding box for inset) with
 /// corner `radius`, all in device pixels.
 #[allow(clippy::too_many_arguments)]
-pub fn shadow_geometry(rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, inset: bool) -> Option<ShadowGeometry> {
-    let vals = [rect.x(), rect.y(), rect.width(), rect.height(), radius, ox, oy, blur, spread];
+pub fn shadow_geometry(
+    rect: Rect,
+    radius: impl Into<nirvana_core::Radii>,
+    ox: f32,
+    oy: f32,
+    blur: f32,
+    spread: f32,
+    inset: bool,
+) -> Option<ShadowGeometry> {
+    let radii = radius.into();
+    let vals = [rect.x(), rect.y(), rect.width(), rect.height(), radii.max_radius(), ox, oy, blur, spread];
     if vals.iter().any(|v| !v.is_finite()) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
     }
     let sigma = blur.max(0.0) * 0.5;
-    let radius = radius.max(0.0);
+    let clip_radii = radii.fit_uniform(rect.width(), rect.height());
+    let radius = clip_radii.max_radius();
     let clip = (rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height(), radius);
     if !inset {
         let (w, h) = (rect.width() + 2.0 * spread, rect.height() + 2.0 * spread);
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
-        let r = if radius > 0.0 { (radius + spread).max(0.0) } else { 0.0 };
-        let shape = BlurredRoundedRect::new(Rect::new(rect.x() - spread + ox, rect.y() - spread + oy, w, h), r, sigma);
+        let grown = clip_radii.outset_in(spread, rect.width(), rect.height());
+        let r = grown.max_radius();
+        let shape = BlurredRoundedRect::new(Rect::new(rect.x() - spread + ox, rect.y() - spread + oy, w, h), r, sigma)
+            .with_radii(grown);
         let bounds = shape.reach_bounds();
-        return Some(ShadowGeometry { shape, clip, inset, solid: false, bounds });
+        return Some(ShadowGeometry { shape, clip, clip_radii, inset, solid: false, bounds });
     }
     let (w, h) = (rect.width() - 2.0 * spread, rect.height() - 2.0 * spread);
     let solid = w <= 0.0 || h <= 0.0;
@@ -189,15 +225,16 @@ pub fn shadow_geometry(rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spr
         Rect::new(rect.x() + spread + ox, rect.y() + spread + oy, w.max(0.0), h.max(0.0)),
         (radius - spread).max(0.0),
         sigma,
-    );
-    Some(ShadowGeometry { shape, clip, inset, solid, bounds: (clip.0, clip.1, clip.2, clip.3) })
+    )
+    .with_radii(clip_radii.outset(-spread));
+    Some(ShadowGeometry { shape, clip, clip_radii, inset, solid, bounds: (clip.0, clip.1, clip.2, clip.3) })
 }
 
 impl ShadowGeometry {
     /// Shadow strength (0..=1, before the colour's alpha) at the pixel centred on `(cx, cy)`.
     pub fn alpha_at(&self, cx: f32, cy: f32) -> f32 {
-        let (x0, y0, x1, y1, r) = self.clip;
-        let cov = rounded_rect_coverage(x0, y0, x1, y1, r, cx, cy);
+        let (x0, y0, x1, y1, _) = self.clip;
+        let cov = rounded_rect_coverage_radii(x0, y0, x1, y1, &self.clip_radii, cx, cy);
         if self.inset {
             if self.solid { cov } else { cov * (1.0 - self.shape.value(cx, cy)) }
         } else {
@@ -292,7 +329,7 @@ pub fn paint_rows(g: &ShadowGeometry, px0: i32, py0: i32, px1: i32, py1: i32, mu
                 continue;
             }
             let v = v.clamp(0.0, 1.0);
-            let cov = rounded_rect_coverage(cx0, cy0, cx1, cy1, cr, px as f32 + 0.5, cy);
+            let cov = rounded_rect_coverage_radii(cx0, cy0, cx1, cy1, &g.clip_radii, px as f32 + 0.5, cy);
             let a = if g.inset { cov * (1.0 - v) } else { (1.0 - cov) * v };
             if a > 0.0 {
                 paint(px, py, a);

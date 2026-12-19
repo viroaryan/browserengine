@@ -2668,6 +2668,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
     if old.border_colors != new.border_colors
         || f32_ne(old.border_radius, new.border_radius)
         || f32_ne(old.border_radius_pct, new.border_radius_pct)
+        || old.corner_radii != new.corner_radii
     {
         flags.insert(StyleDiffFlags::BORDER_VISUAL);
         diff = diff.combine(StyleDiff::RepaintOnly);
@@ -4212,15 +4213,10 @@ fn apply_incremental_declaration(
                 computed.border_colors = [Some(c); 4];
             }
         }
-        "border-radius" => match decl.value {
-            PropertyValue::Percent(p) => computed.border_radius_pct = p.max(0.0),
-            ref v => {
-                if let Some(px) = resolve_px(v) {
-                    computed.border_radius = px.max(0.0);
-                    computed.border_radius_pct = 0.0;
-                }
-            }
-        },
+        name if nirvana_css::parser::is_radius_property(name) => {
+            let fs = computed.font_size;
+            crate::compute::apply_radius_decl(computed, name, &decl.value, fs);
+        }
         "font-size" => {
             let parent_fs = parent.map_or(root_font_size, |p| p.font_size);
             match &decl.value {

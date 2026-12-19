@@ -19,7 +19,8 @@ pub struct BoxGeometry {
     pub border: Rect,
     pub padding: Rect,
     pub content: Rect,
-    pub radius: f32,
+    /// The border box's used corner radii.
+    pub radius: nirvana_core::Radii,
     pub borders: [f32; 4],
     pub paddings: [f32; 4],
     /// The root element's background is painted over this whole canvas, whatever its
@@ -33,9 +34,9 @@ impl BoxGeometry {
         self.canvas.unwrap_or_else(|| self.rect(area))
     }
 
-    /// Corner radius of [`Self::clip_rect`].
-    pub fn clip_radius(&self, area: BoxArea) -> f32 {
-        if self.canvas.is_some() { 0.0 } else { self.radius(area) }
+    /// Corner radii of [`Self::clip_rect`].
+    pub fn clip_radius(&self, area: BoxArea) -> nirvana_core::Radii {
+        if self.canvas.is_some() { nirvana_core::Radii::ZERO } else { self.radius(area) }
     }
 
     pub fn rect(&self, area: BoxArea) -> Rect {
@@ -46,15 +47,16 @@ impl BoxGeometry {
         }
     }
 
-    /// Corner radius of `area`'s edge: the outer radius shrunk by the widths inside it.
-    pub fn radius(&self, area: BoxArea) -> f32 {
-        let max4 = |v: [f32; 4]| v[0].max(v[1]).max(v[2]).max(v[3]);
-        let inset = match area {
-            BoxArea::BorderBox => 0.0,
-            BoxArea::PaddingBox => max4(self.borders),
-            BoxArea::ContentBox => max4(self.borders) + max4(self.paddings),
-        };
-        (self.radius - inset).max(0.0)
+    /// Corner radii of `area`'s edge: the outer radii shrunk by the widths inside it,
+    /// each corner by its own two sides (CSS Backgrounds 3 §5.2).
+    pub fn radius(&self, area: BoxArea) -> nirvana_core::Radii {
+        let [bt, br, bb, bl] = self.borders;
+        let [pt, pr, pb, pl] = self.paddings;
+        match area {
+            BoxArea::BorderBox => self.radius,
+            BoxArea::PaddingBox => self.radius.inset(bt, br, bb, bl),
+            BoxArea::ContentBox => self.radius.inset(bt + pt, br + pr, bb + pb, bl + pl),
+        }
     }
 }
 
@@ -268,7 +270,7 @@ pub fn plan_layer_natural(layer: &BgLayer, geo: &BoxGeometry, nat: Natural) -> O
 fn push_clip(list: &mut DisplayList, geo: &BoxGeometry, area: BoxArea) {
     let rect = geo.clip_rect(area);
     let radius = geo.clip_radius(area);
-    if radius > 0.5 {
+    if radius.max_radius() > 0.5 {
         list.push(DisplayCommand::PushRoundedClip { rect, radius });
     } else {
         list.push(DisplayCommand::PushClip { rect });
@@ -484,7 +486,7 @@ pub fn paint_layers(
                 border: vp,
                 padding: vp,
                 content: vp,
-                radius: 0.0,
+                radius: nirvana_core::Radii::ZERO,
                 borders: [0.0; 4],
                 paddings: [0.0; 4],
                 canvas: None,
@@ -537,7 +539,7 @@ mod tests {
         let b = Rect::new(0.0, 0.0, w, h);
         let p = Rect::new(border, border, w - 2.0 * border, h - 2.0 * border);
         let c = Rect::new(border + pad, border + pad, w - 2.0 * (border + pad), h - 2.0 * (border + pad));
-        BoxGeometry { border: b, padding: p, content: c, radius: 0.0, borders: [border; 4], paddings: [pad; 4], canvas: None }
+        BoxGeometry { border: b, padding: p, content: c, radius: nirvana_core::Radii::ZERO, borders: [border; 4], paddings: [pad; 4], canvas: None }
     }
 
     fn layer(size: BgSize, repeat: RepeatAxis) -> BgLayer {
@@ -621,10 +623,10 @@ mod tests {
     #[test]
     fn padding_and_content_radii_shrink() {
         let mut g = geo(100.0, 100.0, 4.0, 6.0);
-        g.radius = 20.0;
-        assert_eq!(g.radius(BoxArea::BorderBox), 20.0);
-        assert_eq!(g.radius(BoxArea::PaddingBox), 16.0);
-        assert_eq!(g.radius(BoxArea::ContentBox), 10.0);
+        g.radius = nirvana_core::Radii::uniform(20.0);
+        assert_eq!(g.radius(BoxArea::BorderBox).uniform_value(), Some(20.0));
+        assert_eq!(g.radius(BoxArea::PaddingBox).uniform_value(), Some(16.0));
+        assert_eq!(g.radius(BoxArea::ContentBox).uniform_value(), Some(10.0));
     }
 
     fn draws(list: &DisplayList) -> (usize, usize, Option<(u32, u32)>) {

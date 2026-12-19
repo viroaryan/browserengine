@@ -8,6 +8,7 @@ mod brotli_tables;
 pub mod color;
 pub mod colorspace;
 pub mod geometry;
+pub mod radii;
 pub mod sticky;
 pub mod inflate;
 pub mod media_embed;
@@ -17,6 +18,7 @@ pub mod wpt_stress_harness;
 pub use arena::{Arena, Id};
 pub use color::{ColorError, Rgba};
 pub use geometry::{Point, Rect, Size};
+pub use radii::Radii;
 pub use wpt_stress_harness::{
     ChromeParityScorecard, CompatibilityTier, CoordSafetyVerifier, CoreWebVitals,
     DeepTreeGenerator, HostileCssGenerator, LatencyHistogram, MemoryBudgetAuditor,

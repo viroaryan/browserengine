@@ -5,29 +5,32 @@ use nirvana_core::color::Rgba;
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_css::ast::Gradient;
 
-/// Rounded-rectangle clip region in physical framebuffer pixels.
+/// Rounded-rectangle clip region in physical framebuffer pixels, each corner with its
+/// own (possibly elliptic) radii.
 #[derive(Debug, Clone, Copy)]
 pub struct RoundedClip {
     pub x0: f32,
     pub y0: f32,
     pub x1: f32,
     pub y1: f32,
-    pub radius: f32,
+    /// Corner radii, already scaled down to fit the box (CSS Backgrounds 3 §5.5).
+    pub radii: nirvana_core::Radii,
 }
 
 impl RoundedClip {
-    pub fn new(rect: Rect, radius: f32) -> Self {
-        let r = radius
-            .min(rect.width() * 0.5)
-            .min(rect.height() * 0.5)
-            .max(0.0);
+    pub fn new(rect: Rect, radius: impl Into<nirvana_core::Radii>) -> Self {
         Self {
             x0: rect.x(),
             y0: rect.y(),
             x1: rect.x() + rect.width(),
             y1: rect.y() + rect.height(),
-            radius: r,
+            radii: radius.into().fit_uniform(rect.width(), rect.height()),
         }
+    }
+
+    /// The largest corner radius.
+    pub fn max_radius(&self) -> f32 {
+        self.radii.max_radius()
     }
 
     /// Returns `true` if pixel center `(px + 0.5, py + 0.5)` lies inside the rounded rectangle.
@@ -38,29 +41,11 @@ impl RoundedClip {
         if fx < self.x0 || fx > self.x1 || fy < self.y0 || fy > self.y1 {
             return false;
         }
-        if self.radius <= 0.5 {
+        if self.radii.max_radius() <= 0.5 {
             return true;
         }
-        let inner_l = self.x0 + self.radius;
-        let inner_r = self.x1 - self.radius;
-        let inner_t = self.y0 + self.radius;
-        let inner_b = self.y1 - self.radius;
-
-        let dx = if fx < inner_l {
-            inner_l - fx
-        } else if fx > inner_r {
-            fx - inner_r
-        } else {
-            return true;
-        };
-        let dy = if fy < inner_t {
-            inner_t - fy
-        } else if fy > inner_b {
-            fy - inner_b
-        } else {
-            return true;
-        };
-        dx * dx + dy * dy <= self.radius * self.radius
+        let rect = Rect::new(self.x0, self.y0, self.x1 - self.x0, self.y1 - self.y0);
+        self.radii.contains(rect, fx, fy)
     }
 }
 
@@ -110,7 +95,7 @@ pub fn apply_backdrop_filters(
     fb_w: u32,
     fb_h: u32,
     rect: Rect,
-    corner_radius: f32,
+    corner_radius: nirvana_core::Radii,
     filters: &[nirvana_style::effects::FilterOp],
     scale: f32,
     opacity: f32,
@@ -172,7 +157,7 @@ pub fn apply_backdrop_blur(
     fb_w: u32,
     fb_h: u32,
     rect: Rect,
-    corner_radius: f32,
+    corner_radius: nirvana_core::Radii,
     blur_px: f32,
 ) {
     let rad = (blur_px.round() as i32).clamp(1, 24) as usize;
@@ -286,7 +271,7 @@ pub fn apply_backdrop_blur(
         let src_row = y * rw;
         for x in 0..rw {
             let px = (x0 + x) as u32;
-            if corner_radius > 0.5 && !rclip.contains_pixel(px, py) {
+            if corner_radius.max_radius() > 0.5 && !rclip.contains_pixel(px, py) {
                 continue;
             }
             let si = (src_row + x) * 3;

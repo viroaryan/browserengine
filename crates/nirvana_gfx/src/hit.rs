@@ -16,7 +16,7 @@ type LayerHitInfo = (f32, f32, Option<Vec<(f32, f32)>>);
 #[derive(Clone, Copy)]
 struct Clip {
     rect: Rect,
-    radius: f32,
+    radius: nirvana_core::Radii,
 }
 
 /// One compositing layer level. `point` is the tap point mapped into this level's
@@ -31,27 +31,9 @@ fn in_clip(c: &Clip, (x, y): (f32, f32)) -> bool {
     if !(x >= r.x() && y >= r.y() && x < r.right() && y < r.bottom()) {
         return false;
     }
-    let rad = c.radius.min(r.width() / 2.0).min(r.height() / 2.0);
-    if rad <= 0.5 {
-        return true;
-    }
+    let radii = c.radius.fit_uniform(r.width(), r.height());
     // Outside a rounded corner?
-    let cx = if x < r.x() + rad {
-        r.x() + rad
-    } else if x > r.right() - rad {
-        r.right() - rad
-    } else {
-        return true;
-    };
-    let cy = if y < r.y() + rad {
-        r.y() + rad
-    } else if y > r.bottom() - rad {
-        r.bottom() - rad
-    } else {
-        return true;
-    };
-    let (dx, dy) = (x - cx, y - cy);
-    dx * dx + dy * dy <= rad * rad
+    radii.max_radius() <= 0.5 || radii.contains(r, x, y)
 }
 
 fn in_polygon(poly: &[(f32, f32)], (x, y): (f32, f32)) -> bool {
@@ -135,7 +117,7 @@ fn walk_hits(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32, h
             DisplayCommand::PushClip { rect } => {
                 let rect = Rect::new(rect.x() + off_x, rect.y() + off_y, rect.width(), rect.height());
                 if let Some(l) = levels.last_mut() {
-                    l.clips.push(Clip { rect, radius: 0.0 });
+                    l.clips.push(Clip { rect, radius: nirvana_core::Radii::ZERO });
                 }
             }
             DisplayCommand::PushRoundedClip { rect, radius } => {
@@ -260,7 +242,7 @@ mod tests {
         let n = ids(2);
         let list = DisplayList {
             commands: vec![
-                DisplayCommand::PushRoundedClip { rect: Rect::new(0.0, 0.0, 100.0, 100.0), radius: 50.0 },
+                DisplayCommand::PushRoundedClip { rect: Rect::new(0.0, 0.0, 100.0, 100.0), radius: nirvana_core::Radii::uniform(50.0) },
                 hb(0.0, 0.0, 100.0, 100.0, n[0]),
                 DisplayCommand::PopClip,
             ],

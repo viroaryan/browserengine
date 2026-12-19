@@ -481,6 +481,27 @@ impl Transform2d {
     }
 }
 
+/// One axis of a corner radius: pixels plus a percentage of the box's side on that axis.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RadiusLen {
+    pub px: f32,
+    pub pct: f32,
+}
+
+impl RadiusLen {
+    pub const ZERO: RadiusLen = RadiusLen { px: 0.0, pct: 0.0 };
+
+    pub fn px(px: f32) -> Self {
+        RadiusLen { px, pct: 0.0 }
+    }
+
+    /// The length in px for a box side of `side` px; never negative.
+    pub fn resolve(self, side: f32) -> f32 {
+        let v = self.px + self.pct * side.max(0.0) / 100.0;
+        if v.is_finite() { v.max(0.0) } else { 0.0 }
+    }
+}
+
 /// CSS `background-size` / `mask-size` sizing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum BackgroundSize {
@@ -663,6 +684,10 @@ pub struct ComputedValues {
     pub border_spec_widths: [f32; 4],
     pub border_radius: f32,
     pub border_radius_pct: f32,
+    /// Every corner's `(horizontal, vertical)` radius, top-left first and clockwise
+    /// (CSS Backgrounds 3 §5.1). `border_radius` / `border_radius_pct` mirror the
+    /// top-left horizontal one for code that only knows a single radius.
+    pub corner_radii: [(RadiusLen, RadiusLen); 4],
     pub aspect_ratio: f32,
     pub width: Length,
     pub height: Length,
@@ -1223,15 +1248,31 @@ impl ComputedValues {
             || self.will_change_backdrop_root
     }
 
-    /// Resolves effective border radius in pixels for a box of dimensions `(w, h)`,
-    /// supporting both `px` radii and percentage radii (e.g. `border-radius: 50%` circles).
+    /// The used corner radii of a `w`×`h` border box: percentages resolve against the
+    /// box's width (horizontal) and height (vertical), and radii that overlap are
+    /// scaled down together (CSS Backgrounds 3 §5.5).
+    pub fn resolved_radii(&self, w: f32, h: f32) -> nirvana_core::Radii {
+        let r = self.corner_radii.map(|(x, y)| (x.resolve(w), y.resolve(h)));
+        nirvana_core::Radii(r).fit(w, h)
+    }
+
+    /// The largest used corner radius of a `w`×`h` box, for painting that only takes
+    /// a single radius.
     pub fn resolved_border_radius(&self, w: f32, h: f32) -> f32 {
-        if self.border_radius_pct > 0.0 {
-            let min_dim = w.min(h).max(0.0);
-            (min_dim * (self.border_radius_pct / 100.0)).max(self.border_radius)
-        } else {
-            self.border_radius
-        }
+        self.resolved_radii(w, h).max_radius()
+    }
+
+    /// Sets every corner to the same radius and keeps the single-radius mirror fields.
+    pub fn set_uniform_radius(&mut self, r: RadiusLen) {
+        self.corner_radii = [(r, r); 4];
+        self.sync_radius_mirror();
+    }
+
+    /// Refreshes `border_radius` / `border_radius_pct` from the top-left corner.
+    pub fn sync_radius_mirror(&mut self) {
+        let tl = self.corner_radii[0].0;
+        self.border_radius = tl.px;
+        self.border_radius_pct = tl.pct;
     }
 }
 
@@ -1260,6 +1301,7 @@ impl Default for ComputedValues {
             border_spec_widths: [BORDER_MEDIUM_PX; 4],
             border_radius: 0.0,
             border_radius_pct: 0.0,
+            corner_radii: [(RadiusLen::ZERO, RadiusLen::ZERO); 4],
             aspect_ratio: 0.0,
             width: Length::Auto,
             height: Length::Auto,
