@@ -129,6 +129,92 @@ pub enum FilterOp {
     Invert(f32),
     Opacity(f32),
     DropShadow { x: f32, y: f32, blur: f32, color: Rgba },
+    /// `url(#id)`: an SVG `<filter>` element, by id, until paint resolves it.
+    Url(std::sync::Arc<str>),
+    /// A resolved SVG `<filter>` (Filter Effects 1 §6), run by the painter.
+    Svg(std::sync::Arc<SvgFilter>),
+}
+
+/// A length in an SVG filter: user units (or a fraction of the bounding box in
+/// `objectBoundingBox` units), or a percentage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SvgLen {
+    Num(f32),
+    Pct(f32),
+}
+
+/// An SVG `<filter>` element's region and primitives (Filter Effects 1 §6–§9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgFilter {
+    /// `filterUnits="objectBoundingBox"` (the default): the region is a fraction of the
+    /// element's border box.
+    pub bbox_units: bool,
+    /// `primitiveUnits="objectBoundingBox"`: primitive lengths are fractions of it too.
+    pub primitive_bbox_units: bool,
+    /// `x`, `y`, `width`, `height` of the filter region.
+    pub region: [SvgLen; 4],
+    pub primitives: Vec<SvgPrimitive>,
+    /// How far, in CSS px, the filter can paint outside the element's border box.
+    pub outset: f32,
+}
+
+/// One filter primitive (`fe*` element).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgPrimitive {
+    pub kind: SvgPrimitiveKind,
+    /// `in` and `in2` (or the `feMergeNode` inputs of `feMerge`).
+    pub inputs: Vec<SvgInput>,
+    pub result: Option<String>,
+    /// The primitive subregion (`x`, `y`, `width`, `height`); `None` = the default.
+    pub subregion: [Option<SvgLen>; 4],
+    /// `color-interpolation-filters: linearRGB` (the initial value).
+    pub linear_rgb: bool,
+}
+
+/// Where a primitive takes an input from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvgInput {
+    /// The previous primitive's result (or the source graphic for the first).
+    Previous,
+    SourceGraphic,
+    SourceAlpha,
+    /// The `result` of an earlier primitive.
+    Named(String),
+    /// An input not available here (`BackgroundImage`, `FillPaint`): transparent black.
+    Empty,
+}
+
+/// A transfer function of `feComponentTransfer`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvgTransfer {
+    Identity,
+    Table(Vec<f32>),
+    Discrete(Vec<f32>),
+    Linear { slope: f32, intercept: f32 },
+    Gamma { amplitude: f32, exponent: f32, offset: f32 },
+}
+
+/// What a filter primitive does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvgPrimitiveKind {
+    /// `feFlood`: `flood-color` with `flood-opacity` folded into its alpha.
+    Flood(Rgba),
+    Offset { dx: f32, dy: f32 },
+    GaussianBlur { sx: f32, sy: f32 },
+    /// `feColorMatrix` as a 5x4 row-major matrix.
+    ColorMatrix([f32; 20]),
+    ComponentTransfer(Box<[SvgTransfer; 4]>),
+    /// `feComposite`: `over`, `in`, `out`, `atop`, `xor`, `lighter` or `arithmetic`
+    /// with `k1..k4`.
+    Composite { op: String, k: [f32; 4] },
+    /// `feBlend` mode name (`normal`, `multiply`, ...).
+    Blend(String),
+    Merge,
+    Morphology { dilate: bool, rx: f32, ry: f32 },
+    DropShadow { dx: f32, dy: f32, sx: f32, sy: f32, color: Rgba },
+    /// A primitive this painter does not draw (`feTurbulence`, lighting, ...): its
+    /// first input passes through unchanged.
+    Passthrough,
 }
 
 /// A `clip-path` basic shape; coordinates resolve against the border box.
@@ -537,6 +623,14 @@ pub fn parse_origin(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> (Length, 
 pub fn parse_filter(value: &str, len: &dyn Fn(&str) -> Option<f32>, color: &dyn Fn(&str) -> Option<Rgba>) -> Vec<FilterOp> {
     let mut ops = Vec::new();
     for (name, a) in functions(value) {
+        if name == "url" {
+            let id = a.trim().trim_matches(|c| c == '"' || c == '\'');
+            if let Some(frag) = id.rsplit_once('#').map(|(_, f)| f).or_else(|| id.strip_prefix('#')) {
+                ops.push(FilterOp::Url(std::sync::Arc::from(frag)));
+            }
+            continue;
+        }
+        let a = a.to_ascii_lowercase();
         let amount = |d: f32| -> f32 { number_or_pct(&a).unwrap_or(d) };
         let op = match name.as_str() {
             "blur" => Some(FilterOp::Blur(if a.trim().is_empty() { 0.0 } else { len(a.trim()).unwrap_or(0.0) })),
@@ -566,7 +660,6 @@ pub fn parse_filter(value: &str, len: &dyn Fn(&str) -> Option<f32>, color: &dyn 
                     color: col.unwrap_or(Rgba { r: 0, g: 0, b: 0, a: 255 }),
                 })
             }
-            // url(#svg-filter) and unknown functions: not supported, ignored.
             _ => None,
         };
         if let Some(op) = op {

@@ -1629,7 +1629,9 @@ impl Canvas {
         // Page CSS px -> this layer's buffer pixels.
         let to_dev = |x: f32, y: f32| ((x + off.0) * s - gx, (y + off.1) * s - gy);
         if !layer.filters.is_empty() {
-            area = crate::layer::apply_filters_in(&mut src, geom.w, geom.h, &layer.filters, s, area);
+            let (bx, by) = to_dev(layer.bounds.x(), layer.bounds.y());
+            let bbox = (bx, by, layer.bounds.width() * s, layer.bounds.height() * s);
+            area = crate::layer::apply_filters_in(&mut src, geom.w, geom.h, &layer.filters, s, area, bbox);
         }
         if let Some(poly) = &layer.clip {
             let dev: Vec<(f32, f32)> = poly.iter().map(|&(x, y)| to_dev(x, y)).collect();

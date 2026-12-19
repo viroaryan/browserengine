@@ -70,6 +70,7 @@ pub fn filter_outset(filters: &[FilterOp], scale: f32) -> i32 {
             FilterOp::DropShadow { x, y, blur, .. } => {
                 out += (x.abs().max(y.abs()) * scale + blur * scale * 3.0).ceil();
             }
+            FilterOp::Svg(f) => out += (f.outset * scale).ceil(),
             _ => {}
         }
     }
@@ -116,13 +117,24 @@ pub fn content_bounds_in(px: &[u8], w: u32, h: u32, area: PxRect) -> Option<PxRe
 
 /// Applies a `filter` list in order. `scale` converts CSS px to device px.
 pub fn apply_filters(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], scale: f32) {
-    apply_filters_in(px, w, h, filters, scale, PxRect::full(w, h));
+    apply_filters_in(px, w, h, filters, scale, PxRect::full(w, h), (0.0, 0.0, w as f32, h as f32));
 }
 
 /// Applies a `filter` list to the pixels inside `area` (everything outside it must be
 /// transparent) and returns the area that may now hold paint (blur and drop shadows
 /// spread outwards).
-pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], scale: f32, area: PxRect) -> PxRect {
+///
+/// `bbox` is the element's border box in the buffer's device px, which SVG filters
+/// measure their region against.
+pub fn apply_filters_in(
+    px: &mut [u8],
+    w: u32,
+    h: u32,
+    filters: &[FilterOp],
+    scale: f32,
+    area: PxRect,
+    bbox: (f32, f32, f32, f32),
+) -> PxRect {
     let full = PxRect::full(w, h);
     let mut area = area.intersect(&full);
     let stride = w as usize;
@@ -130,6 +142,15 @@ pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], sca
         let Some(bounds) = content_bounds_in(px, w, h, area) else { return PxRect::EMPTY };
         area = bounds;
         match f {
+            FilterOp::Svg(svg) => {
+                // The filter's bounding box covers the element's descendants too (a
+                // transformed child that overflows it), which is what it painted.
+                let (x0, y0) = (bbox.0.min(bounds.x0 as f32), bbox.1.min(bounds.y0 as f32));
+                let (x1, y1) = ((bbox.0 + bbox.2).max(bounds.x1 as f32), (bbox.1 + bbox.3).max(bounds.y1 as f32));
+                area = crate::svg_filter::apply(px, w, h, svg, (x0, y0, x1 - x0, y1 - y0), scale);
+            }
+            // A reference paint could not resolve is dropped before it gets here.
+            FilterOp::Url(_) => {}
             FilterOp::Blur(r) => {
                 let sigma = r * scale;
                 if sigma >= 0.5 {

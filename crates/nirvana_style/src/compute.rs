@@ -2685,9 +2685,9 @@ fn apply_declaration(
         }
         "filter" | "-webkit-filter" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                // Function names are matched case-insensitively; a `url(#id)` keeps its case.
                 let len = |t: &str| parse_css_len_str(t, elem_fs);
-                let ops = crate::effects::parse_filter(&low, &len, &parse_color_text);
+                let ops = crate::effects::parse_filter(k, &len, &parse_color_text);
                 computed.blur_radius = 0.0;
                 computed.filters = ops;
             }

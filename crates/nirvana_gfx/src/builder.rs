@@ -609,7 +609,7 @@ fn render_stacking_context(
         });
     }
 
-    let layer = style.and_then(|s| compositing_layer(sc_root, s));
+    let layer = style.and_then(|s| compositing_layer(sc_root, s, dom));
     if layer.as_ref().is_some_and(|l| l.is_none()) {
         // `backface-visibility: hidden` and turned away from the viewer.
         if has_transform {
@@ -767,6 +767,7 @@ fn render_stacking_context(
 fn compositing_layer(
     b: &LayoutBox,
     s: &nirvana_style::values::ComputedValues,
+    dom: &DomTree,
 ) -> Option<Option<crate::display_list::Layer>> {
     let needs = !s.transform_ops.is_empty()
         || !s.filters.is_empty()
@@ -810,7 +811,13 @@ fn compositing_layer(
         bounds: bb,
         opacity: 1.0,
         blend: s.mix_blend_mode,
-        filters: s.filters.clone(),
+        // `url(#id)` filters become the SVG `<filter>` they name; one that names none
+        // drops the whole list (Filter Effects 1 §5).
+        filters: if s.filters.iter().any(|f| matches!(f, nirvana_style::effects::FilterOp::Url(_))) {
+            crate::svg_filter::resolve_urls(dom, &s.filters, (w, h)).unwrap_or_default()
+        } else {
+            s.filters.clone()
+        },
         clip,
         matrix,
     };

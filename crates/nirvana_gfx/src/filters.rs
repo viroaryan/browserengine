@@ -1598,12 +1598,21 @@ pub fn fe_composite(dst: &mut RgbaBuffer, src: &RgbaBuffer, op: CompositeOp) {
             let sa = src.pixels[sp + 3] as f32 / 255.0;
 
             if let CompositeOp::Arithmetic { k1, k2, k3, k4 } = op {
-                for c in 0..4 {
-                    let i1 = src.pixels[sp + c] as f32 / 255.0;
-                    let i2 = dst.pixels[dp + c] as f32 / 255.0;
-                    let out = (k1 * i1 * i2 + k2 * i1 + k3 * i2 + k4).clamp(0.0, 1.0);
+                // The formula works on premultiplied values (Filter Effects 1 §9.9), and
+                // no colour may exceed the alpha it comes out with.
+                let f = |i1: f32, i2: f32| (k1 * i1 * i2 + k2 * i1 + k3 * i2 + k4).clamp(0.0, 1.0);
+                let out_a = f(sa, da);
+                if out_a <= 1e-6 {
+                    dst.pixels[dp..dp + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                for c in 0..3 {
+                    let i1 = src.pixels[sp + c] as f32 / 255.0 * sa;
+                    let i2 = dst.pixels[dp + c] as f32 / 255.0 * da;
+                    let out = f(i1, i2).min(out_a) / out_a;
                     dst.pixels[dp + c] = (out * 255.0 + 0.5) as u8;
                 }
+                dst.pixels[dp + 3] = (out_a * 255.0 + 0.5) as u8;
                 continue;
             }
 
