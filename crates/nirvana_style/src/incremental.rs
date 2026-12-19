@@ -2708,6 +2708,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
 
     if old.mix_blend_mode != new.mix_blend_mode
         || old.mask_image_url != new.mask_image_url
+        || old.mask != new.mask
         || old.mask_size != new.mask_size
         || old.mask_position != new.mask_position
         || old.mask_repeat != new.mask_repeat

@@ -1655,6 +1655,9 @@ impl Canvas {
             let dev: Vec<(f32, f32)> = poly.iter().map(|&(x, y)| to_dev(x, y)).collect();
             crate::layer::apply_clip_polygon_in(&mut src, geom.w, geom.h, &dev, area);
         }
+        if let Some(mask) = &layer.mask {
+            apply_mask(&mut src, geom.w, geom.h, mask, (off.0 - gx / s, off.1 - gy / s), s, area);
+        }
         let fwd = layer.matrix.map(|m| layer_device_matrix(&m, off, s));
         let allowed = match self.clip_stack.last() {
             Some(&(x0, y0, x1, y1)) => crate::layer::PxRect { x0: x0 as i32, y0: y0 as i32, x1: x1 as i32, y1: y1 as i32 },
@@ -1737,6 +1740,63 @@ fn layer_device_matrix(m: &[f32; 9], off: (f32, f32), s: f32) -> [f32; 9] {
 /// outside the element's own box is kept only where it is on the canvas, and the buffer
 /// is capped so a perspective transform near its vanishing point cannot ask for an
 /// enormous allocation.
+/// Scales a layer buffer's alpha by its mask (CSS Masking 1 §7): each mask layer is
+/// painted into a buffer of its own, turned into coverage (alpha, or luminance times
+/// alpha), and joined to the layers below it by its `mask-composite`, bottom layer first
+/// (whose own operator has nothing to join, so it is unused).
+fn apply_mask(
+    px: &mut [u8],
+    w: u32,
+    h: u32,
+    mask: &crate::display_list::LayerMask,
+    base: (f32, f32),
+    s: f32,
+    area: crate::layer::PxRect,
+) {
+    use nirvana_style::background::MaskComposite;
+    let (x0, y0) = (area.x0.max(0) as usize, area.y0.max(0) as usize);
+    let (x1, y1) = ((area.x1.max(0) as usize).min(w as usize), (area.y1.max(0) as usize).min(h as usize));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let stride = w as usize;
+    let mut cov = vec![0.0f32; stride * h as usize];
+    for (n, paint) in mask.layers.iter().rev().enumerate() {
+        let mut c = Canvas::new(w, h);
+        if !paint.list.commands.is_empty() {
+            c.render_display_list_band_with_scale(&paint.list, base.0, base.1, s, y0 as u32, y1 as u32);
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = y * stride + x;
+                let p = &c.pixels[i * 4..i * 4 + 4];
+                let a = p[3] as f32 / 255.0;
+                let src = if paint.luminance {
+                    // Rec. 709 luma of the (straight) colour, times alpha.
+                    (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0 * a
+                } else {
+                    a
+                };
+                let dst = cov[i];
+                // The bottom layer has nothing below it to join: its operator is unused.
+                cov[i] = match if n == 0 { MaskComposite::Add } else { paint.composite } {
+                    MaskComposite::Add => src + dst * (1.0 - src),
+                    MaskComposite::Subtract => src * (1.0 - dst),
+                    MaskComposite::Intersect => src * dst,
+                    MaskComposite::Exclude => src * (1.0 - dst) + dst * (1.0 - src),
+                };
+            }
+        }
+    }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y * stride + x;
+            let a = &mut px[i * 4 + 3];
+            *a = (*a as f32 * cov[i]).round() as u8;
+        }
+    }
+}
+
 fn layer_buffer_geom(
     region: Option<(f32, f32, f32, f32)>,
     bounds: &Rect,

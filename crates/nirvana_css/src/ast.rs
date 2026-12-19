@@ -333,6 +333,27 @@ impl Gradient {
         self.resolve_lengths_in(em, rem, vw, vh, [w, h, w, h]);
     }
 
+    /// Turns `lh` lengths into px with the element's used line height `lh`, ahead of
+    /// [`Gradient::resolve_lengths_in`] (which only knows the font size).
+    pub fn resolve_lh(&mut self, lh: f32) {
+        let fix = |l: &mut GradLen| {
+            if let GradLen::Unit(v, crate::token::DimensionUnit::Lh) = *l {
+                *l = GradLen::Px(v * lh);
+            }
+        };
+        fix(&mut self.position.0);
+        fix(&mut self.position.1);
+        if let RadialSize::Explicit(a, b) = &mut self.size {
+            fix(a);
+            fix(b);
+        }
+        for s in &mut self.stops {
+            if let Some(p) = &mut s.position {
+                fix(p);
+            }
+        }
+    }
+
     /// Like [`Gradient::resolve_lengths`], with the query container's content box
     /// `[width, height, inline size, block size]` for the `cq*` units.
     pub fn resolve_lengths_in(&mut self, em: f32, rem: f32, vw: f32, vh: f32, container: [f32; 4]) {

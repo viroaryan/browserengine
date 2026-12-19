@@ -251,6 +251,19 @@ fn primitive(dom: &DomTree, n: NodeId, inherited_linear: bool) -> Option<SvgPrim
 
 /// Reads the `<filter>` element with `id` (Filter Effects 1 §6). `None` when there is no
 /// such element or it is not a `<filter>`: the whole `filter` list is then ignored.
+/// The element with `id` in the tree scope of `from` (its document, or the shadow tree
+/// it sits in: CSS Scoping 1 §3.5), and its lowercased tag name.
+pub fn element_by_id(dom: &DomTree, from: NodeId, id: &str) -> Option<(NodeId, String)> {
+    let mut scope = from;
+    while let Some(p) = dom.parent(scope) {
+        scope = p;
+    }
+    let node = dom
+        .nodes()
+        .find(|&n| dom.get_attribute(n, "id") == Some(id) && dom.is_inclusive_ancestor(scope, n))?;
+    Some((node, local_name(dom, node)?))
+}
+
 pub fn from_dom(dom: &DomTree, id: &str, bounds: (f32, f32)) -> Option<SvgFilter> {
     // Only an element still in the document counts: a removed `<filter>` stops applying.
     let root = dom.root_id();

@@ -230,6 +230,123 @@ pub fn parse_list<T>(text: &str, entry: impl Fn(&str) -> Option<T>) -> Option<Ve
     parts.into_iter().map(entry).collect()
 }
 
+/// `mask-mode`: what of a mask image becomes coverage (CSS Masking 1 §7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaskMode {
+    /// Alpha for images and gradients, luminance for an SVG `<mask>`.
+    #[default]
+    MatchSource,
+    Alpha,
+    Luminance,
+}
+
+/// `mask-composite`: how a mask layer joins the layers below it (CSS Masking 1 §7.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaskComposite {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+/// The per-layer `mask-*` lists (CSS Masking 1 §7). The positioning and painting boxes
+/// default to the border box; `no_clips` marks layers whose `mask-clip` is `no-clip`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaskLists {
+    pub lists: BgLists,
+    pub modes: Vec<MaskMode>,
+    pub composites: Vec<MaskComposite>,
+    pub no_clips: Vec<bool>,
+}
+
+impl Default for MaskLists {
+    fn default() -> Self {
+        MaskLists {
+            lists: BgLists { origins: vec![BoxArea::BorderBox], ..BgLists::default() },
+            modes: vec![MaskMode::MatchSource],
+            composites: vec![MaskComposite::Add],
+            no_clips: vec![false],
+        }
+    }
+}
+
+/// One mask layer ready to paint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaskLayer {
+    pub layer: BgLayer,
+    pub mode: MaskMode,
+    pub composite: MaskComposite,
+    pub no_clip: bool,
+}
+
+impl MaskLists {
+    /// Whether any layer has an image: `mask-image: none` everywhere means no mask.
+    pub fn is_active(&self) -> bool {
+        self.lists.images.iter().any(|i| !matches!(i, BgImage::None))
+    }
+
+    /// The layers, top layer first.
+    pub fn layers(&self) -> Vec<MaskLayer> {
+        let mut lists = self.lists.clone();
+        if lists.origins.is_empty() {
+            lists.origins = vec![BoxArea::BorderBox];
+        }
+        let images = lists.images.clone();
+        lists
+            .layers(images)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut layer)| {
+                layer.origin = pick(&lists.origins, i, BoxArea::BorderBox);
+                MaskLayer {
+                    layer,
+                    mode: pick(&self.modes, i, MaskMode::MatchSource),
+                    composite: pick(&self.composites, i, MaskComposite::Add),
+                    no_clip: pick(&self.no_clips, i, false),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Parses one `mask-mode` entry.
+pub fn parse_mask_mode(entry: &str) -> Option<MaskMode> {
+    match entry.trim().to_ascii_lowercase().as_str() {
+        "match-source" => Some(MaskMode::MatchSource),
+        "alpha" => Some(MaskMode::Alpha),
+        "luminance" => Some(MaskMode::Luminance),
+        _ => None,
+    }
+}
+
+/// Parses one `mask-composite` entry, with the `-webkit-mask-composite` Porter-Duff
+/// names mapped onto the four standard operators.
+pub fn parse_mask_composite(entry: &str) -> Option<MaskComposite> {
+    match entry.trim().to_ascii_lowercase().as_str() {
+        "add" | "source-over" => Some(MaskComposite::Add),
+        "subtract" | "source-out" => Some(MaskComposite::Subtract),
+        "intersect" | "source-in" => Some(MaskComposite::Intersect),
+        "exclude" | "xor" => Some(MaskComposite::Exclude),
+        _ => None,
+    }
+}
+
+/// Parses one `mask-clip` / `mask-origin` entry: the box and whether it is `no-clip`.
+/// The SVG boxes map onto the CSS boxes for HTML elements (CSS Masking 1 §7.6).
+pub fn parse_mask_box(entry: &str, allow_no_clip: bool) -> Option<(BoxArea, bool)> {
+    let low = entry.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "no-clip" if allow_no_clip => Some((BoxArea::BorderBox, true)),
+        "fill-box" => Some((BoxArea::ContentBox, false)),
+        "stroke-box" | "view-box" => Some((BoxArea::BorderBox, false)),
+        "padding" => Some((BoxArea::PaddingBox, false)),
+        "border" => Some((BoxArea::BorderBox, false)),
+        "content" => Some((BoxArea::ContentBox, false)),
+        _ => parse_box(&low).map(|b| (b, false)),
+    }
+}
+
 /// Top-left, the initial position.
 pub const POSITION_ORIGIN: BackgroundPosition = BackgroundPosition { x: PosCoord::ZERO, y: PosCoord::ZERO };
 

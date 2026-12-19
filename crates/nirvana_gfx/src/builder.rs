@@ -34,130 +34,6 @@ pub fn build_display_list(
     build_display_list_full(layout_root, style_tree, dom, &ImageMap::new(), &FormState::default())
 }
 
-/// Computes target dimensions, positioning, and tiling for CSS `background-image` / `mask-image`
-/// inside `bbox`, emitting clipped `DrawImage` command(s).
-fn paint_css_image(
-    list: &mut DisplayList,
-    bbox: Rect,
-    image: std::sync::Arc<crate::image::DecodedImage>,
-    size: nirvana_style::values::BackgroundSize,
-    pos: nirvana_style::values::BackgroundPosition,
-    repeat: nirvana_style::values::BackgroundRepeat,
-) {
-    use nirvana_style::values::{BackgroundRepeat, BackgroundSize};
-    let bw = bbox.width();
-    let bh = bbox.height();
-    if bw <= 0.5 || bh <= 0.5 {
-        return;
-    }
-    let (iw, ih) = image.natural_size();
-    // Not clamped to 1px: an SVG with an extreme ratio (8 x 0.0000001) must keep it,
-    // so `contain` shrinks it to nothing instead of a 1px stripe.
-    let (iw, ih) = (iw.max(1e-6), ih.max(1e-6));
-    let (dw, dh) = match size {
-        BackgroundSize::Contain => {
-            let scale = (bw / iw).min(bh / ih);
-            (iw * scale, ih * scale)
-        }
-        BackgroundSize::Cover => {
-            let scale = (bw / iw).max(bh / ih);
-            (iw * scale, ih * scale)
-        }
-        BackgroundSize::Explicit(w, h) => (w.max(1.0), h.max(1.0)),
-        BackgroundSize::WidthAuto(w) => (w.max(1.0), (w * (ih / iw)).max(1.0)),
-        BackgroundSize::Percent(pw, ph) => ((bw * pw / 100.0).max(1.0), (bh * ph / 100.0).max(1.0)),
-        BackgroundSize::PercentAuto(pw) => {
-            let w = (bw * pw / 100.0).max(1.0);
-            (w, (w * (ih / iw)).max(1.0))
-        }
-        BackgroundSize::Auto => {
-            if repeat == BackgroundRepeat::NoRepeat {
-                if iw <= bw + 0.5 && ih <= bh + 0.5 {
-                    (iw, ih)
-                } else {
-                    let scale = (bw / iw).min(bh / ih);
-                    ((iw * scale).max(1.0), (ih * scale).max(1.0))
-                }
-            } else if iw <= bw + 0.5 && ih <= bh + 0.5 {
-                (iw, ih)
-            } else {
-                (bw, bh)
-            }
-        }
-    };
-
-    if !(dw >= 0.5 && dh >= 0.5) || !dw.is_finite() || !dh.is_finite() {
-        // Less than half a pixel on a side: nothing would be drawn.
-        return;
-    }
-    let ox = bbox.x() + pos.x.resolve(bw, dw);
-    let oy = bbox.y() + pos.y.resolve(bh, dh);
-    let needs_clip = ox < bbox.x() - 0.5
-        || oy < bbox.y() - 0.5
-        || ox + dw > bbox.right() + 0.5
-        || oy + dh > bbox.bottom() + 0.5
-        || repeat != BackgroundRepeat::NoRepeat;
-
-    if needs_clip {
-        list.push(DisplayCommand::PushClip { rect: bbox });
-    }
-    if repeat == BackgroundRepeat::NoRepeat {
-        list.push(DisplayCommand::DrawImage {
-            rect: Rect::new(ox, oy, dw, dh),
-            image,
-        });
-    } else {
-        let rep_x = matches!(repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX);
-        let rep_y = matches!(repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY);
-        let start_x = if rep_x {
-            let k = ((ox - bbox.x()) / dw).ceil();
-            ox - k * dw
-        } else {
-            ox
-        };
-        let start_y = if rep_y {
-            let k = ((oy - bbox.y()) / dh).ceil();
-            oy - k * dh
-        } else {
-            oy
-        };
-        let mut emitted = 0usize;
-        let mut y = start_y;
-        loop {
-            let mut x = start_x;
-            loop {
-                if x + dw > bbox.x() && x < bbox.right() && y + dh > bbox.y() && y < bbox.bottom() {
-                    list.push(DisplayCommand::DrawImage {
-                        rect: Rect::new(x, y, dw, dh),
-                        image: image.clone(),
-                    });
-                    emitted += 1;
-                    if emitted >= 256 {
-                        break;
-                    }
-                }
-                if !rep_x {
-                    break;
-                }
-                x += dw;
-                if x >= bbox.right() {
-                    break;
-                }
-            }
-            if !rep_y || emitted >= 256 {
-                break;
-            }
-            y += dh;
-            if y >= bbox.bottom() {
-                break;
-            }
-        }
-    }
-    if needs_clip {
-        list.push(DisplayCommand::PopClip);
-    }
-}
-
 /// Builds a `DisplayList` including decoded image assets from the provided `ImageMap`.
 pub fn build_display_list_with_images(
     layout_root: &LayoutBox,
@@ -609,7 +485,7 @@ fn render_stacking_context(
         });
     }
 
-    let layer = style.and_then(|s| compositing_layer(sc_root, s, dom));
+    let layer = style.and_then(|s| compositing_layer(sc_root, s, dom, images));
     if layer.as_ref().is_some_and(|l| l.is_none()) {
         // `backface-visibility: hidden` and turned away from the viewer.
         if has_transform {
@@ -665,6 +541,7 @@ fn render_stacking_context(
             filters: Vec::new(),
             clip: None,
             matrix: None,
+            mask: None,
         });
     }
     let has_layer = layer.is_some();
@@ -840,6 +717,92 @@ fn backdrop_command(b: &LayoutBox, s: &nirvana_style::values::ComputedValues, do
     Some(DisplayCommand::BackdropFilter { rect: bbox, radius, filters, opacity: s.opacity.min(1.0) })
 }
 
+/// Paints an element's mask layers (CSS Masking 1 §7), each into a display list of its
+/// own. `None` when the mask names an SVG `<mask>` element, which is not drawn here.
+fn mask_paint(
+    b: &LayoutBox,
+    s: &nirvana_style::values::ComputedValues,
+    mask: &nirvana_style::background::MaskLists,
+    dom: &DomTree,
+    images: &ImageMap,
+) -> Option<crate::display_list::LayerMask> {
+    use nirvana_style::background::{BgImage, MaskMode};
+    let bbox = b.dimensions.border_box();
+    // An inline box split over lines is masked fragment by fragment.
+    let geos: Vec<crate::background::BoxGeometry> = match inline_line_fragments(b, s) {
+        Some(frags) if frags.len() > 1 => frags
+            .into_iter()
+            .map(|(r, edges)| {
+                box_geometry_from_border(r, s.resolved_border_radius(r.width(), r.height()), edges, b.dimensions.padding)
+            })
+            .collect(),
+        _ => vec![box_geometry_from_border(
+            bbox,
+            s.resolved_border_radius(bbox.width(), bbox.height()),
+            b.dimensions.border,
+            b.dimensions.padding,
+        )],
+    };
+    let gradient_for = |g: &nirvana_css::ast::Gradient| {
+        let mut painted = g.clone();
+        for stop in &mut painted.stops {
+            if stop.current_color {
+                stop.color = s.color;
+                stop.current_color = false;
+            }
+        }
+        painted
+    };
+    let image_for = |u: &str| {
+        images.get(u).map(|img| if s.image_orientation_none { crate::image::without_orientation(img) } else { img.clone() })
+    };
+    let viewport = PAINT_VIEWPORT.with(|c| c.get()).filter(|_| TRANSFORM_DEPTH.with(|d| d.get()) == 0);
+    let mut layers = Vec::new();
+    for ml in mask.layers() {
+        let mut list = DisplayList::new();
+        // `url(#id)` naming an SVG `<mask>` is not drawn here, so the element stays
+        // unmasked; naming anything else, it is a transparent layer (CSS Masking 1 §7.1).
+        let svg_ref = match &ml.layer.image {
+            BgImage::Url(u) => u.strip_prefix('#'),
+            _ => None,
+        };
+        let mut luminance = ml.mode == MaskMode::Luminance;
+        if let Some(id) = svg_ref {
+            if let Some((node, tag)) = b.node_id().and_then(|from| crate::svg_filter::element_by_id(dom, from, id))
+                && tag == "mask"
+            {
+                // The `<mask>` covers the border box; `mask-size`, `-position` and
+                // `-repeat` do not apply to it.
+                let Some((img, alpha)) = crate::svg::rasterize_svg_mask(dom, node, bbox.width(), bbox.height()) else {
+                    continue;
+                };
+                luminance = match ml.mode {
+                    MaskMode::MatchSource => !alpha,
+                    mode => mode == MaskMode::Luminance,
+                };
+                list.push(DisplayCommand::DrawImage { rect: bbox, image: std::sync::Arc::new(img) });
+            }
+        } else {
+            for geo in &geos {
+                let mut geo = *geo;
+                if ml.no_clip {
+                    // `no-clip`: the layer paints wherever the element's content can be.
+                    let reach = geo.border.width().max(geo.border.height()) + 512.0;
+                    let r = geo.border;
+                    geo.canvas = Some(Rect::new(r.x() - reach, r.y() - reach, r.width() + 2.0 * reach, r.height() + 2.0 * reach));
+                }
+                crate::background::paint_layers(&mut list, std::slice::from_ref(&ml.layer), &geo, viewport, &gradient_for, &image_for);
+            }
+        }
+        layers.push(crate::display_list::MaskPaint {
+            list,
+            luminance,
+            composite: ml.composite,
+        });
+    }
+    Some(crate::display_list::LayerMask { layers })
+}
+
 /// Whether a projective matrix only moves (row-major 3x3).
 fn is_translation(m: &[f32; 9]) -> bool {
     (m[0] - 1.0).abs() < 1e-6
@@ -865,10 +828,12 @@ fn compositing_layer(
     b: &LayoutBox,
     s: &nirvana_style::values::ComputedValues,
     dom: &DomTree,
+    images: &ImageMap,
 ) -> Option<Option<crate::display_list::Layer>> {
     let needs = !s.transform_ops.is_empty()
         || !s.filters.is_empty()
         || s.clip_path.is_some()
+        || s.active_mask().is_some()
         || s.mix_blend_mode != nirvana_style::values::MixBlendMode::Normal;
     if !needs {
         return None;
@@ -917,9 +882,11 @@ fn compositing_layer(
         },
         clip,
         matrix,
+        mask: s.active_mask().and_then(|m| mask_paint(b, s, m, dom, images)).map(std::sync::Arc::new),
     };
     let trivial = layer.matrix.is_none()
         && layer.filters.is_empty()
+        && layer.mask.is_none()
         && layer.clip.is_none()
         && layer.blend == nirvana_style::values::MixBlendMode::Normal;
     if trivial { None } else { Some(Some(layer)) }
@@ -1382,33 +1349,7 @@ fn paint_box_self(
                 }
             }
         } else {
-            if let Some(mask_url) = &s.mask_image_url {
-                if s.background_color.a > 0 && let Some(mask_img) = images.get(mask_url) {
-                    let bg = s.fade(s.background_color);
-                    let mut tinted = Vec::with_capacity(mask_img.rgba_pixels.len());
-                    for px in mask_img.rgba_pixels.as_chunks::<4>().0 {
-                        let a = ((u16::from(px[3]) * u16::from(bg.a) + 127) / 255) as u8;
-                        tinted.extend_from_slice(&[bg.r, bg.g, bg.b, a]);
-                    }
-                    let masked = std::sync::Arc::new(crate::image::DecodedImage {
-                        width: mask_img.width,
-                        height: mask_img.height,
-                        rgba_pixels: tinted,
-                        natural: mask_img.natural,
-                        vector: None,
-                        exif: None,
-                    });
-                    paint_css_image(
-                        list,
-                        bbox,
-                        masked,
-                        s.mask_size,
-                        s.mask_position,
-                        s.mask_repeat,
-                    );
-                }
-                // Do not paint an unmasked solid background rectangle when `mask-image` is active.
-            } else if !s.background_clip_text && !on_canvas {
+            if !s.background_clip_text && !on_canvas {
                 let (layers, color_clip) = s.background_layers();
                 let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
                 let geo = box_geometry_from_border(
@@ -1419,18 +1360,6 @@ fn paint_box_self(
                 );
                 paint_background(list, s, &geo, &layers, color_clip, bg, images);
             }
-            if s.mask_image_url.is_some() && !s.background_clip_text {
-                // A masked element still shows its image layers above the tinted mask.
-                let (layers, _) = s.background_layers();
-                let geo = box_geometry_from_border(
-                    bbox,
-                    eff_radius,
-                    layout_box.dimensions.border,
-                    layout_box.dimensions.padding,
-                );
-                paint_background(list, s, &geo, &layers, nirvana_style::background::BoxArea::BorderBox, None, images);
-            }
-
             let b = layout_box.dimensions.border;
             if let Some(cmd) = border_command(s, bbox, eff_radius, b) {
                 list.push(cmd);

@@ -289,3 +289,39 @@ fn font_face_unicode_range_is_parsed() {
     // Neither a `.unicode-range` selector nor a `u+b` selector keeps unicode-range state stuck on.
     assert_eq!(sheet.rules.len(), 2);
 }
+
+#[test]
+fn background_shorthand_reads_tokens_after_the_size() {
+    let sheet = parse_css("a { background: url(x.png) center / cover no-repeat; }");
+    let rule = &sheet.rules[0];
+    let kw = |p: &str| match rule.get_property(p) {
+        Some(PropertyValue::Keyword(k)) => k.clone(),
+        other => panic!("{p}: {other:?}"),
+    };
+    assert_eq!(kw("background-size"), "cover");
+    assert_eq!(kw("background-repeat"), "no-repeat");
+    let sheet = parse_css("a { background: url(x.png) 0 0 / 10px 20px repeat-x fixed; }");
+    let rule = &sheet.rules[0];
+    let kw = |p: &str| match rule.get_property(p) {
+        Some(PropertyValue::Keyword(k)) => k.clone(),
+        other => panic!("{p}: {other:?}"),
+    };
+    assert_eq!(kw("background-size"), "10px 20px");
+    assert_eq!(kw("background-repeat"), "repeat-x");
+    assert_eq!(kw("background-attachment"), "fixed");
+}
+
+#[test]
+fn mask_shorthand_sets_mode_composite_and_boxes() {
+    let sheet = parse_css("a { mask: linear-gradient(black, black) luminance subtract content-box no-clip; }");
+    let rule = &sheet.rules[0];
+    let kw = |p: &str| match rule.get_property(p) {
+        Some(PropertyValue::Keyword(k)) => k.clone(),
+        other => panic!("{p}: {other:?}"),
+    };
+    assert_eq!(kw("mask-mode"), "luminance");
+    assert_eq!(kw("mask-composite"), "subtract");
+    assert_eq!(kw("mask-origin"), "content-box");
+    assert_eq!(kw("mask-clip"), "no-clip");
+    assert!(matches!(rule.get_property("mask-image"), Some(PropertyValue::ImageLayers(l)) if l.len() == 1));
+}

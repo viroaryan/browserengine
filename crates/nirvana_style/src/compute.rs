@@ -2815,17 +2815,60 @@ fn apply_declaration(
         }
         "mask-size" | "-webkit-mask-size" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.mask_size = parse_background_size(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                if let Some(list) = crate::background::parse_list(&low, |e| crate::background::parse_size(e, &len)) {
+                    computed.mask_mut().lists.sizes = list;
+                }
+                computed.mask_size = parse_background_size(&low, elem_fs);
             }
         }
         "mask-position" | "-webkit-mask-position" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.mask_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                if let Some(list) = crate::background::parse_list(&low, |p| parse_bg_position(p, elem_fs)) {
+                    computed.mask_mut().lists.positions = list;
+                }
+                computed.mask_position = parse_background_position(&low, elem_fs);
             }
         }
         "mask-repeat" | "-webkit-mask-repeat" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.mask_repeat = parse_background_repeat(&k.to_ascii_lowercase());
+                let low = k.to_ascii_lowercase();
+                if let Some(list) = crate::background::parse_list(&low, crate::background::parse_repeat) {
+                    computed.mask_mut().lists.repeats = list;
+                }
+                computed.mask_repeat = parse_background_repeat(&low);
+            }
+        }
+        "mask-origin" | "-webkit-mask-origin" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, |e| crate::background::parse_mask_box(e, false))
+            {
+                computed.mask_mut().lists.origins = list.into_iter().map(|(b, _)| b).collect();
+            }
+        }
+        "mask-clip" | "-webkit-mask-clip" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, |e| crate::background::parse_mask_box(e, true))
+            {
+                let m = computed.mask_mut();
+                m.no_clips = list.iter().map(|&(_, n)| n).collect();
+                m.lists.clips = list.into_iter().map(|(b, _)| b).collect();
+            }
+        }
+        "mask-mode" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_mask_mode)
+            {
+                computed.mask_mut().modes = list;
+            }
+        }
+        "mask-composite" | "-webkit-mask-composite" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_mask_composite)
+            {
+                computed.mask_mut().composites = list;
             }
         }
         "clip" | "clip-path" | "-webkit-clip-path" => {
@@ -3094,15 +3137,37 @@ fn apply_declaration(
                 computed.color_scheme_dark = has_dark && (!has_light || nirvana_css::prefers_dark());
             }
         }
-        "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => match &decl.value {
-            PropertyValue::ImageUrl(url) => {
-                computed.mask_image_url = Some(url.clone());
+        "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => {
+            use crate::background::BgImage;
+            let image_of = |v: &PropertyValue| match v {
+                PropertyValue::Gradient(g) => {
+                    let mut g = g.clone();
+                    g.resolve_lh(ACTIVE_LH_PX.with(Cell::get));
+                    g.resolve_lengths_in(
+                        elem_fs,
+                        rem_px(),
+                        ACTIVE_VW_PX.with(Cell::get),
+                        ACTIVE_VH_PX.with(Cell::get),
+                        active_container_basis(),
+                    );
+                    Some(BgImage::Gradient(g))
+                }
+                PropertyValue::ImageUrl(u) => Some(BgImage::Url(u.clone())),
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => Some(BgImage::None),
+                _ => None,
+            };
+            let images: Option<Vec<BgImage>> = match &decl.value {
+                PropertyValue::ImageLayers(layers) => layers.iter().map(|l| image_of(l).or(Some(BgImage::None))).collect(),
+                other => image_of(other).map(|i| vec![i]),
+            };
+            if let Some(images) = images {
+                computed.mask_image_url = images.iter().find_map(|i| match i {
+                    BgImage::Url(u) => Some(u.clone()),
+                    _ => None,
+                });
+                computed.mask_mut().lists.images = images;
             }
-            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
-                computed.mask_image_url = None;
-            }
-            _ => {}
-        },
+        }
         "background-image" => match &decl.value {
             PropertyValue::ImageLayers(layers) => {
                 use crate::background::BgImage;
@@ -3111,6 +3176,7 @@ fn apply_declaration(
                     images.push(match layer {
                         PropertyValue::Gradient(g) => {
                             let mut g = g.clone();
+                            g.resolve_lh(ACTIVE_LH_PX.with(Cell::get));
                             g.resolve_lengths_in(
                                 elem_fs,
                                 rem_px(),
@@ -3141,6 +3207,7 @@ fn apply_declaration(
                     std::sync::Arc::make_mut(bg).images.clear();
                 }
                 let mut gradient = gradient.clone();
+                gradient.resolve_lh(ACTIVE_LH_PX.with(Cell::get));
                 gradient.resolve_lengths_in(
                     elem_fs,
                     rem_px(),
@@ -5101,17 +5168,15 @@ fn substitute_tree_counting(text: &str, index: usize, count: usize) -> Option<St
 
 /// Image URLs of every background layer beyond the first.
 fn layer_urls(s: &ComputedValues) -> Vec<String> {
-    match &s.bg {
-        Some(lists) => lists
-            .images
-            .iter()
-            .filter_map(|i| match i {
-                crate::background::BgImage::Url(u) => Some(u.clone()),
-                _ => None,
-            })
-            .collect(),
-        None => Vec::new(),
-    }
+    let bg = s.bg.as_ref().map(|l| l.images.as_slice()).unwrap_or_default();
+    let mask = s.mask.as_ref().map(|m| m.lists.images.as_slice()).unwrap_or_default();
+    bg.iter()
+        .chain(mask)
+        .filter_map(|i| match i {
+            crate::background::BgImage::Url(u) => Some(u.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The physical property for a logical side one (`margin-inline-start`,

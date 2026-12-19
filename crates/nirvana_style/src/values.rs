@@ -747,6 +747,8 @@ pub struct ComputedValues {
     pub background_clip_text: bool,
     /// Unresolved CSS `mask-image` / `-webkit-mask-image` URL, if any.
     pub mask_image_url: Option<String>,
+    /// Every `mask-*` list (`None` = no mask layers at all).
+    pub mask: Option<std::sync::Arc<crate::background::MaskLists>>,
     /// `mask-size` / `-webkit-mask-size` mode.
     pub mask_size: BackgroundSize,
     /// `mask-position` / `-webkit-mask-position` alignment.
@@ -1114,6 +1116,16 @@ impl ComputedValues {
         }
     }
 
+    /// Mutable access to the `mask-*` lists, creating them at their initial values.
+    pub fn mask_mut(&mut self) -> &mut crate::background::MaskLists {
+        std::sync::Arc::make_mut(self.mask.get_or_insert_with(Default::default))
+    }
+
+    /// The mask layers when the element is masked (some layer has an image).
+    pub fn active_mask(&self) -> Option<&crate::background::MaskLists> {
+        self.mask.as_deref().filter(|m| m.is_active())
+    }
+
     /// Mutable access to the per-layer lists, creating them at their initial values.
     pub fn bg_mut(&mut self) -> &mut crate::background::BgLists {
         std::sync::Arc::make_mut(self.bg.get_or_insert_with(Default::default))
@@ -1195,6 +1207,7 @@ impl ComputedValues {
             || !self.backdrop_filters.is_empty()
             || self.isolation_isolate
             || self.will_change_stacking
+            || self.active_mask().is_some()
             || self.mix_blend_mode != MixBlendMode::Normal
     }
 
@@ -1203,7 +1216,7 @@ impl ComputedValues {
     pub fn is_backdrop_root(&self) -> bool {
         !self.filters.is_empty()
             || self.opacity < 0.999
-            || self.mask_image_url.is_some()
+            || self.active_mask().is_some()
             || self.clip_path.is_some()
             || !self.backdrop_filters.is_empty()
             || self.mix_blend_mode != MixBlendMode::Normal
@@ -1292,6 +1305,7 @@ impl Default for ComputedValues {
             text_fill_color: None,
             background_clip_text: false,
             mask_image_url: None,
+            mask: None,
             mask_size: BackgroundSize::Auto,
             mask_position: BackgroundPosition::default(),
             mask_repeat: BackgroundRepeat::Repeat,

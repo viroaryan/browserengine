@@ -60,3 +60,15 @@ fn clamped_functions_stay_in_range() {
     let over = filters(interpolate(&a, &b, 1.5));
     assert!(matches!(over[0], FilterOp::Grayscale(v) if v <= 1.0));
 }
+
+#[test]
+fn mask_lists_parse_every_longhand() {
+    use nirvana_style::background::{parse_mask_box, parse_mask_composite, parse_mask_mode, BoxArea, MaskComposite, MaskMode};
+    assert_eq!(parse_mask_mode("luminance"), Some(MaskMode::Luminance));
+    assert_eq!(parse_mask_mode("bogus"), None);
+    assert_eq!(parse_mask_composite("source-in"), Some(MaskComposite::Intersect));
+    assert_eq!(parse_mask_composite("xor"), Some(MaskComposite::Exclude));
+    assert_eq!(parse_mask_box("no-clip", true), Some((BoxArea::BorderBox, true)));
+    assert_eq!(parse_mask_box("no-clip", false), None);
+    assert_eq!(parse_mask_box("fill-box", false), Some((BoxArea::ContentBox, false)));
+}

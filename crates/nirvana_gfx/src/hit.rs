@@ -280,6 +280,7 @@ mod tests {
             filters: Vec::new(),
             clip: Some(vec![(0.0, 0.0), (50.0, 0.0), (50.0, 100.0), (0.0, 100.0)]),
             matrix: Some([1.0, 0.0, 200.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            mask: None,
         };
         let list = DisplayList {
             commands: vec![

@@ -146,3 +146,21 @@ fn color_mix_supports_hue_methods() {
     assert_eq!(short, Some(PropertyValue::Color(Rgba::new(255, 0, 255, 255))));
     assert_eq!(long, Some(PropertyValue::Color(Rgba::new(0, 255, 0, 255))));
 }
+
+#[test]
+fn conic_unitless_zero_stop_is_an_angle() {
+    use nirvana_css::ast::{GradLen, PropertyValue};
+    let sheet = nirvana_css::parser::parse_css("a { background-image: conic-gradient(red 25%, green 0); }");
+    let Some(PropertyValue::Gradient(g)) = sheet.rules[0].get_property("background-image") else { panic!("no gradient") };
+    assert_eq!(g.stops.len(), 2);
+    assert!(matches!(g.stops[1].position, Some(GradLen::Deg(v)) if v == 0.0), "{:?}", g.stops[1].position);
+}
+
+#[test]
+fn lh_in_a_gradient_waits_for_the_line_height() {
+    use nirvana_css::ast::{GradLen, PropertyValue};
+    let sheet = nirvana_css::parser::parse_css("a { background-image: radial-gradient(at 1lh 2px, red, blue); }");
+    let Some(PropertyValue::Gradient(mut g)) = sheet.rules[0].get_property("background-image").cloned() else { panic!("no gradient") };
+    g.resolve_lh(40.0);
+    assert!(matches!(g.position.0, GradLen::Px(v) if (v - 40.0).abs() < 1e-4), "{:?}", g.position.0);
+}

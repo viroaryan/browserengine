@@ -309,6 +309,7 @@ fn compositing_layers_match_cpu() {
             filters,
             clip: None,
             matrix,
+            mask: None,
         })
     };
 

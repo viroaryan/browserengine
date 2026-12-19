@@ -479,6 +479,47 @@ fn render_root_with_externals(
 fn local_name(tag: &str) -> String {
     tag.rsplit(':').next().unwrap_or(tag).to_ascii_lowercase()
 }
+/// Rasterizes the content of an SVG `<mask>` element for a box of `w`×`h` CSS px
+/// (CSS Masking 1 §8): user units are the box's CSS px, or fractions of it with
+/// `maskContentUnits="objectBoundingBox"`. Content paints black unless it says
+/// otherwise. Returns the image and whether `mask-type: alpha` asks for its alpha
+/// rather than its luminance.
+pub fn rasterize_svg_mask(dom: &DomTree, mask_id: NodeId, w: f32, h: f32) -> Option<(DecodedImage, bool)> {
+    if w <= 0.5 || h <= 0.5 {
+        return None;
+    }
+    let no_paint: SvgPaintLookup<'_> = &|_| (None, None, None);
+    let no_css: SvgTransformLookup<'_> = &|_| SvgCssProps::default();
+    let mut root = xml_from_dom(dom, mask_id, 0, no_paint, no_css)?;
+    let style_alpha = root.attr("style").is_some_and(|st| {
+        st.split(';').any(|d| {
+            let mut kv = d.splitn(2, ':');
+            let k = kv.next().unwrap_or("").trim();
+            let v = kv.next().unwrap_or("").trim();
+            k.eq_ignore_ascii_case("mask-type") && v.eq_ignore_ascii_case("alpha")
+        })
+    });
+    let alpha = style_alpha || root.attr("mask-type").is_some_and(|v| v.trim().eq_ignore_ascii_case("alpha"));
+    let bbox_units = root.attr("maskContentUnits").is_some_and(|v| v.trim() == "objectBoundingBox");
+    root.tag = "svg".to_string();
+    root.attrs.retain(|(k, _)| {
+        !matches!(
+            k.to_ascii_lowercase().as_str(),
+            "x" | "y" | "width" | "height" | "viewbox" | "transform" | "style" | "mask-type" | "maskunits"
+                | "maskcontentunits" | "id" | "preserveaspectratio"
+        )
+    });
+    let view_box = if bbox_units { "0 0 1 1".to_string() } else { format!("0 0 {w} {h}") };
+    root.attrs.push(("viewBox".to_string(), view_box));
+    root.attrs.push(("preserveAspectRatio".to_string(), "none".to_string()));
+    let pw = ((w * 2.0).round() as u32).clamp(1, 2048);
+    let ph = ((h * 2.0).round() as u32).clamp(1, 2048);
+    let mut pixmap = Pixmap::new(pw, ph)?;
+    let externals = collect_external_svg_defs(dom, mask_id, &root, no_paint, no_css);
+    render_root_with_externals(&root, &externals, pw, ph, Rgba::BLACK, &mut pixmap);
+    Some((pixmap_to_decoded_image(&pixmap), alpha))
+}
+
 pub(crate) fn pixmap_to_decoded_image(pixmap: &Pixmap) -> DecodedImage {
     let w = pixmap.width();
     let h = pixmap.height();

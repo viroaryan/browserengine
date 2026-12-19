@@ -134,14 +134,20 @@ fn mask_size_and_position_do_not_stretch_icon_across_wide_input() {
     images.insert("/icon.png".to_string(), Arc::new(DecodedImage::new(4, 4, vec![255u8; 4 * 4 * 4])));
     let list = build_display_list_with_images(&root, &styles, &dom, &images);
 
+    // The mask is a layer of the element's compositing layer, drawn in a list of its own.
     let img_rect = list
         .commands
         .iter()
         .find_map(|c| match c {
-            DisplayCommand::DrawImage { rect, .. } => Some(*rect),
+            DisplayCommand::PushLayer(l) => l.mask.as_ref()?.layers.iter().find_map(|m| {
+                m.list.commands.iter().find_map(|c| match c {
+                    DisplayCommand::DrawImage { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+            }),
             _ => None,
         })
-        .expect("masked DrawImage command");
+        .expect("mask DrawImage command");
     assert!((img_rect.x() - 10.0).abs() < 0.5, "{img_rect:?}");
     assert!((img_rect.y() - 12.0).abs() < 0.5, "{img_rect:?}");
     assert!((img_rect.width() - 16.0).abs() < 0.5, "{img_rect:?}");

@@ -196,10 +196,50 @@ pub fn apply_css_wide_keyword(
         }
         "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => {
             computed.mask_image_url = src.mask_image_url.clone();
+            let d = crate::background::MaskLists::default();
+            let from = src.mask.as_deref().unwrap_or(&d);
+            let images = from.lists.images.clone();
+            computed.mask_mut().lists.images = images;
+            if prop == "mask" || prop == "-webkit-mask" {
+                // The shorthand sets every list.
+                computed.mask = src.mask.clone();
+            }
         }
-        "mask-size" | "-webkit-mask-size" => computed.mask_size = src.mask_size,
-        "mask-position" | "-webkit-mask-position" => computed.mask_position = src.mask_position,
-        "mask-repeat" | "-webkit-mask-repeat" => computed.mask_repeat = src.mask_repeat,
+        "mask-size" | "-webkit-mask-size" => {
+            computed.mask_size = src.mask_size;
+            let v = src.mask.as_ref().map(|m| m.lists.sizes.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.sizes);
+            computed.mask_mut().lists.sizes = v;
+        }
+        "mask-position" | "-webkit-mask-position" => {
+            computed.mask_position = src.mask_position;
+            let v = src.mask.as_ref().map(|m| m.lists.positions.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.positions);
+            computed.mask_mut().lists.positions = v;
+        }
+        "mask-repeat" | "-webkit-mask-repeat" => {
+            computed.mask_repeat = src.mask_repeat;
+            let v = src.mask.as_ref().map(|m| m.lists.repeats.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.repeats);
+            computed.mask_mut().lists.repeats = v;
+        }
+        "mask-origin" | "-webkit-mask-origin" => {
+            let v = src.mask.as_ref().map(|m| m.lists.origins.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.origins);
+            computed.mask_mut().lists.origins = v;
+        }
+        "mask-clip" | "-webkit-mask-clip" => {
+            let d = crate::background::MaskLists::default();
+            let from = src.mask.as_deref().unwrap_or(&d);
+            let (clips, no_clips) = (from.lists.clips.clone(), from.no_clips.clone());
+            let m = computed.mask_mut();
+            m.lists.clips = clips;
+            m.no_clips = no_clips;
+        }
+        "mask-mode" => {
+            let v = src.mask.as_ref().map(|m| m.modes.clone()).unwrap_or_else(|| crate::background::MaskLists::default().modes);
+            computed.mask_mut().modes = v;
+        }
+        "mask-composite" | "-webkit-mask-composite" => {
+            let v = src.mask.as_ref().map(|m| m.composites.clone()).unwrap_or_else(|| crate::background::MaskLists::default().composites);
+            computed.mask_mut().composites = v;
+        }
         "box-sizing" => computed.box_sizing_border_box = src.box_sizing_border_box,
         "box-shadow" => {
             computed.box_shadow = src.box_shadow;

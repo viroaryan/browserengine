@@ -171,6 +171,24 @@ pub struct Layer {
     pub clip: Option<Vec<(f32, f32)>>,
     /// Projective 3x3 transform (row-major) in page CSS px, or `None`.
     pub matrix: Option<[f32; 9]>,
+    /// `mask-*` layers that scale the layer's coverage (CSS Masking 1 §7).
+    pub mask: Option<std::sync::Arc<LayerMask>>,
+}
+
+/// One painted mask layer: its image drawn in page CSS px, and how it turns into
+/// coverage and joins the layers below it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaskPaint {
+    pub list: DisplayList,
+    /// Luminance (times alpha) rather than alpha alone.
+    pub luminance: bool,
+    pub composite: nirvana_style::background::MaskComposite,
+}
+
+/// The mask layers of an element, top layer first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerMask {
+    pub layers: Vec<MaskPaint>,
 }
 
 /// An ordered sequence of drawing commands representing the visual appearance of a page.

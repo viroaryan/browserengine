@@ -1288,7 +1288,20 @@ impl CssParser {
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image"
         ) {
             let is_shorthand = prop_lower == "mask" || prop_lower == "-webkit-mask";
-            if let Some(url) = values.iter().find_map(|v| match v {
+            let has_image = values.iter().any(|v| matches!(v, PropertyValue::ImageUrl(_) | PropertyValue::Gradient(_)));
+            if has_image && !tokens_have_var(clean_tokens) {
+                // One image (url or gradient) per comma-separated layer, top layer first.
+                let layers: Vec<PropertyValue> = split_top_level_commas(clean_tokens)
+                    .iter()
+                    .map(|lt| {
+                        parse_value_list(lt)
+                            .into_iter()
+                            .find(|v| matches!(v, PropertyValue::Gradient(_) | PropertyValue::ImageUrl(_)))
+                            .unwrap_or_else(|| PropertyValue::Keyword("none".to_string()))
+                    })
+                    .collect();
+                push("mask-image", PropertyValue::ImageLayers(layers), decls);
+            } else if let Some(url) = values.iter().find_map(|v| match v {
                 PropertyValue::ImageUrl(u) => Some(u.clone()),
                 _ => None,
             }) {
@@ -1780,6 +1793,13 @@ impl CssParser {
                 | "-webkit-mask-position"
                 | "mask-repeat"
                 | "-webkit-mask-repeat"
+                | "mask-origin"
+                | "-webkit-mask-origin"
+                | "mask-clip"
+                | "-webkit-mask-clip"
+                | "mask-mode"
+                | "mask-composite"
+                | "-webkit-mask-composite"
                 | "object-position"
                 | "align-items"
                 | "align-self"
@@ -2644,15 +2664,29 @@ fn emit_image_layer_subprops(
     let mut origins: Vec<String> = Vec::new();
     let mut clips: Vec<String> = Vec::new();
     let mut attachments: Vec<String> = Vec::new();
+    let mut modes: Vec<String> = Vec::new();
+    let mut composites: Vec<String> = Vec::new();
+    let is_mask = prefix == "mask";
     for layer in split_top_level_commas(tokens) {
-        let (before_slash, after_slash) = match find_top_level_slash(layer) {
-            Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
-            None => (layer, None),
+        // Only the one or two sizes right after `/` are the size: what follows them
+        // (`center / cover no-repeat`) is read with the rest of the layer.
+        let (combined, after_slash) = match find_top_level_slash(layer) {
+            Some(idx) => {
+                let after = &layer[idx + 1..];
+                let n = size_prefix_len(after);
+                let mut rest = layer[..idx].to_vec();
+                rest.extend_from_slice(&after[n..]);
+                (rest, Some(&after[..n]))
+            }
+            None => (layer.to_vec(), None),
         };
+        let before_slash = combined.as_slice();
 
         let mut repeat: Vec<String> = Vec::new();
         let mut boxes: Vec<String> = Vec::new();
         let mut attachment = "scroll";
+        let mut mode = "match-source";
+        let mut composite = "add";
         let mut pos_toks: Vec<Token> = Vec::new();
         let mut i = 0usize;
         while i < before_slash.len() {
@@ -2682,8 +2716,23 @@ fn emit_image_layer_subprops(
                         repeat.push(low);
                     } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
                         pos_toks.push(Token::Ident(low));
-                    } else if matches!(low.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                    } else if matches!(low.as_str(), "border-box" | "padding-box" | "content-box" | "text")
+                        || (is_mask && matches!(low.as_str(), "no-clip" | "fill-box" | "stroke-box" | "view-box"))
+                    {
                         boxes.push(low);
+                    } else if is_mask && matches!(low.as_str(), "alpha" | "luminance" | "match-source") {
+                        mode = match low.as_str() {
+                            "alpha" => "alpha",
+                            "luminance" => "luminance",
+                            _ => "match-source",
+                        };
+                    } else if is_mask && matches!(low.as_str(), "add" | "subtract" | "intersect" | "exclude") {
+                        composite = match low.as_str() {
+                            "subtract" => "subtract",
+                            "intersect" => "intersect",
+                            "exclude" => "exclude",
+                            _ => "add",
+                        };
                     } else if low == "fixed" {
                         attachment = "fixed";
                     } else if low == "local" {
@@ -2708,7 +2757,12 @@ fn emit_image_layer_subprops(
                 .unwrap_or_else(|| "auto".to_string()),
         );
         // One box sets both origin and clip; two set origin then clip.
-        let origin = boxes.iter().find(|b| *b != "text").cloned().unwrap_or_else(|| "padding-box".to_string());
+        let default_origin = if is_mask { "border-box" } else { "padding-box" };
+        let origin = boxes
+            .iter()
+            .find(|b| *b != "text" && *b != "no-clip")
+            .cloned()
+            .unwrap_or_else(|| default_origin.to_string());
         let clip = match boxes.as_slice() {
             [] => "border-box".to_string(),
             [one] => one.clone(),
@@ -2717,6 +2771,8 @@ fn emit_image_layer_subprops(
         origins.push(origin);
         clips.push(clip);
         attachments.push(attachment.to_string());
+        modes.push(mode.to_string());
+        composites.push(composite.to_string());
     }
 
     push(&format!("{prefix}-repeat"), PropertyValue::Keyword(repeats.join(", ")));
@@ -2726,7 +2782,46 @@ fn emit_image_layer_subprops(
         push("background-origin", PropertyValue::Keyword(origins.join(", ")));
         push("background-clip", PropertyValue::Keyword(clips.join(", ")));
         push("background-attachment", PropertyValue::Keyword(attachments.join(", ")));
+    } else if is_mask {
+        push("mask-origin", PropertyValue::Keyword(origins.join(", ")));
+        push("mask-clip", PropertyValue::Keyword(clips.join(", ")));
+        push("mask-mode", PropertyValue::Keyword(modes.join(", ")));
+        push("mask-composite", PropertyValue::Keyword(composites.join(", ")));
     }
+}
+
+/// How many leading tokens of what follows a `/` in a `background` or `mask` layer make
+/// up its size: `cover`, `contain`, or one or two lengths, percentages, `auto` or math
+/// functions.
+fn size_prefix_len(tokens: &[Token]) -> usize {
+    let mut i = 0usize;
+    let mut items = 0usize;
+    while i < tokens.len() && items < 2 {
+        match &tokens[i] {
+            Token::Ident(id) if items == 0 && (id.eq_ignore_ascii_case("cover") || id.eq_ignore_ascii_case("contain")) => {
+                return i + 1;
+            }
+            Token::Ident(id) if id.eq_ignore_ascii_case("auto") => i += 1,
+            Token::Dimension(_, _) | Token::Number(_) => i += 1,
+            Token::Function(f)
+                if matches!(f.to_ascii_lowercase().as_str(), "calc" | "-webkit-calc" | "min" | "max" | "clamp" | "var") =>
+            {
+                let mut d = 1usize;
+                i += 1;
+                while i < tokens.len() && d > 0 {
+                    match tokens[i] {
+                        Token::Function(_) | Token::OpenParen => d += 1,
+                        Token::CloseParen => d -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => break,
+        }
+        items += 1;
+    }
+    i
 }
 
 fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {
@@ -4677,7 +4772,8 @@ fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
             DimensionUnit::Px => GradLen::Px(*v),
             DimensionUnit::Percent => GradLen::Percent(*v),
             DimensionUnit::Em => GradLen::Em(*v),
-            DimensionUnit::Lh => GradLen::Em(*v * 1.2),
+            // `lh` waits for the element's line height (`Gradient::resolve_lh`).
+            DimensionUnit::Lh => GradLen::Unit(*v, *unit),
             DimensionUnit::Rem => GradLen::Rem(*v),
             DimensionUnit::Pt => GradLen::Px(*v * (4.0 / 3.0)),
             DimensionUnit::Vw => GradLen::Vw(*v),
@@ -4896,6 +4992,8 @@ fn parse_gradient_stops(parts: &[Vec<Token>], conic: bool) -> Option<Vec<crate::
                 },
                 PropertyValue::Percent(v) => GradLen::Percent(v),
                 PropertyValue::Number(v) if conic => GradLen::Deg(v),
+                // A unitless zero is an angle in a conic gradient (`red 25%, green 0`).
+                PropertyValue::Px(v) if conic && v == 0.0 => GradLen::Deg(0.0),
                 PropertyValue::Number(0.0) => GradLen::Px(0.0),
                 PropertyValue::Px(v) if !conic => GradLen::Px(v),
                 PropertyValue::Em(v) if !conic => GradLen::Em(v),
