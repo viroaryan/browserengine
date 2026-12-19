@@ -483,7 +483,8 @@ fn flush_run(
 /// rounded ascent + descent + line gap, as Blink resolves it.
 pub(crate) fn used_line_height(style: &ComputedValues) -> f32 {
     if style.line_height > 0.0 {
-        style.line_height
+        // An explicit `line-height: 0` is stored as a tiny length apart from `normal`.
+        if style.line_height <= nirvana_style::values::LINE_HEIGHT_ZERO * 2.0 { 0.0 } else { style.line_height }
     } else {
         style.font.face.font.normal_line_height(style.font_size)
     }

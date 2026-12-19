@@ -784,6 +784,15 @@ fn build_box(
     let mut layout_box = LayoutBox::new(box_type);
     layout_box.display_mode = display_mode;
     layout_box.position_mode = position_mode;
+    layout_box.text_baseline = intrinsic_size.is_some()
+        && dom.tag_name(node_id).is_some_and(|t| {
+            t.eq_ignore_ascii_case("button")
+                || t.eq_ignore_ascii_case("select")
+                || (t.eq_ignore_ascii_case("input")
+                    && !dom.get_attribute(node_id, "type").is_some_and(|ty| {
+                        ty.eq_ignore_ascii_case("checkbox") || ty.eq_ignore_ascii_case("radio") || ty.eq_ignore_ascii_case("image")
+                    }))
+        });
     layout_box.intrinsic_size = intrinsic_size;
     layout_box.shrink_to_fit = shrink_button;
     layout_box.text_content = text_content;

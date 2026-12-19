@@ -458,6 +458,7 @@ impl LayoutBox {
             let start_y = self.dimensions.content.y();
             let mut cursor = InlineFlowCursor::new(origin_x, start_y, max_w, style.text_align);
             cursor.set_line_hint(crate::block_flow_text::used_line_height(style));
+            cursor.strut_h = crate::block_flow_text::used_line_height(style);
             cursor.ellipsis = style.overflow_hidden
                 && style.text_overflow == nirvana_style::values::TextOverflow::Ellipsis;
             if cursor.ellipsis {
@@ -498,7 +499,7 @@ impl LayoutBox {
             } else {
                 style.text_align
             };
-            align_inline_children(&mut children, origin_x, max_w, eff_align, style_tree, &cursor.bands);
+            self.inline_bottom = align_inline_children(&mut children, origin_x, max_w, eff_align, style_tree, &cursor.bands, Some(style));
             self.children = children;
             return;
         }
@@ -923,6 +924,7 @@ impl LayoutBox {
             })
             .chain(self.float_bottom)
             .chain(self.table_bottom)
+            .chain(self.inline_bottom)
             .fold(origin_y, f32::max)
             - origin_y;
 

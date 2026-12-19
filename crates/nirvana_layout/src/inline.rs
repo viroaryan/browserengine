@@ -28,6 +28,8 @@ pub(crate) struct InlineFlowCursor {
     pub(crate) right0: f32,
     /// Expected height of a line, used to find the floats beside it.
     pub(crate) line_hint: f32,
+    /// The block's own line height: the strut every line holds in standards mode.
+    pub(crate) strut_h: f32,
     /// Lines that floats shortened: `(top, left, right)`, for `text-align`.
     pub(crate) bands: Vec<(f32, f32, f32)>,
     /// The block clips its content with `text-overflow: ellipsis` (CSS Overflow 3 §3.2):
@@ -53,6 +55,7 @@ impl InlineFlowCursor {
             left0: origin_x,
             right0: origin_x + max_width,
             line_hint: 16.0,
+            strut_h: 0.0,
             bands: Vec::new(),
             ellipsis: false,
             ellipsis_line: None,
@@ -154,7 +157,10 @@ pub(crate) fn flow_inline_box(
         // `<br>` (e.g. `<div><br></div>`) still gives its block a height.
         let lh = crate::block_flow_text::used_line_height(&style);
         lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, lh.max(0.0));
-        cursor.new_line(lh);
+        // In standards mode the line still holds the block's strut, however small the
+        // break's own line height (quirks mode lets a lone `<br>` shrink the line).
+        let step = if crate::layout::quirks_mode() { lh } else { lh.max(cursor.strut_h) };
+        cursor.new_line(step);
         // `<br clear>` / `br { clear: … }`: the next line starts below the floats.
         let (cl, cr) = crate::block::clear_sides(style.clear);
         if cl || cr {
@@ -478,7 +484,7 @@ pub(crate) fn flow_inline_box(
                 && lbox.children_flow_inline()
             {
                 let final_w = lbox.dimensions.content.size.width;
-                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree, &[]);
+                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree, &[], None);
             }
         }
 
@@ -599,6 +605,14 @@ pub(crate) fn apply_inline_relative_offsets(
     }
 }
 
+/// Aligns the lines of an inline formatting context once its items are placed:
+/// - horizontally, for `text-align: center` / `right` (within the space floats leave);
+/// - vertically (when `strut` is given), by `vertical-align` (CSS 2.1 §10.8): every item
+///   on a line sits on the line's baseline, or at its top or bottom, and the line box
+///   grows to hold them and the block's strut, so later lines move down.
+///
+/// Returns the bottom of the last line box, which may lie below every item on it (the
+/// strut's descent under an image).
 pub(crate) fn align_inline_children(
     children: &mut [LayoutBox],
     origin_x: f32,
@@ -606,9 +620,11 @@ pub(crate) fn align_inline_children(
     align: TextAlign,
     style_tree: &StyleTree,
     bands: &[(f32, f32, f32)],
-) {
+    strut: Option<&ComputedValues>,
+) -> Option<f32> {
+    use nirvana_style::values::VerticalAlign;
     if children.is_empty() {
-        return;
+        return None;
     }
 
     struct VisualLine {
@@ -683,14 +699,15 @@ pub(crate) fn align_inline_children(
         }
     }
 
-    fn add_atom(lines: &mut Lines, top: f32, bottom: f32, left: f32, right: f32) {
-        lines.add(top, bottom, left, right);
+    fn is_floated(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+        b.effective_style(style_tree)
+            .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None)
     }
 
-    fn is_floated(b: &LayoutBox, style_tree: &StyleTree) -> bool {
-        b.pseudo_style()
-            .or_else(|| b.node_id().and_then(|id| style_tree.get_style(id)))
-            .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None)
+    /// A block-level box inside the flow (block-in-inline) lays out its own lines; here it
+    /// is one solid line that only moves.
+    fn is_solid(b: &LayoutBox) -> bool {
+        b.is_block_level()
     }
 
     fn collect_lines(b: &LayoutBox, lines: &mut Lines, style_tree: &StyleTree) {
@@ -700,15 +717,25 @@ pub(crate) fn align_inline_children(
         if !b.text_runs.is_empty() {
             for run in &b.text_runs {
                 if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
-                    add_atom(lines, run.rect.y(), run.rect.bottom(), run.rect.x(), run.rect.right());
+                    lines.add(run.rect.y(), run.rect.bottom(), run.rect.x(), run.rect.right());
                 }
             }
             return;
         }
-        if is_atomic_inline(b) || b.children.is_empty() {
+        if is_solid(b) || is_atomic_inline(b) || b.is_line_break {
             let mb = b.dimensions.margin_box();
             if mb.width() > 0.0 || mb.height() > 0.0 {
-                add_atom(lines, mb.y(), mb.bottom(), mb.x(), mb.right());
+                lines.add(mb.y(), mb.bottom(), mb.x(), mb.right());
+            }
+            return;
+        }
+        if b.children.is_empty() {
+            // An empty inline box: its borders and padding sit outside the line (CSS
+            // 2.1 §10.8.1), so its content box marks its place.
+            let c = b.dimensions.content;
+            let mb = b.dimensions.margin_box();
+            if mb.width() > 0.0 || mb.height() > 0.0 {
+                lines.add(c.y(), c.bottom(), mb.x(), mb.right());
             }
             return;
         }
@@ -717,139 +744,12 @@ pub(crate) fn align_inline_children(
         }
     }
 
-    fn find_line_shifts(
-        lines: &Lines,
-        dxs: &[f32],
-        top: f32,
-        bottom: f32,
-        valign: nirvana_style::values::VerticalAlign,
-    ) -> (f32, f32) {
-        use nirvana_style::values::VerticalAlign;
-        if let Some(idx) = lines.find_first(top, bottom) {
-            let line = &lines.v[idx];
-            {
-                let line_h = (line.y_bottom - line.y_top).max(0.0);
-                let item_h = (bottom - top).max(0.0);
-                let target_top = match valign {
-                    VerticalAlign::Top | VerticalAlign::TextTop => line.y_top,
-                    VerticalAlign::Bottom | VerticalAlign::TextBottom => {
-                        line.y_top + (line_h - item_h).max(0.0)
-                    }
-                    VerticalAlign::Sub => {
-                        line.y_top + ((line_h - item_h) * 0.5).max(0.0) + item_h * 0.22
-                    }
-                    VerticalAlign::Super => {
-                        (line.y_top + ((line_h - item_h) * 0.5).max(0.0) - item_h * 0.25)
-                            .max(line.y_top)
-                    }
-                    VerticalAlign::Px(px) => {
-                        line.y_top + ((line_h - item_h) * 0.5).max(0.0) - px
-                    }
-                    VerticalAlign::Baseline | VerticalAlign::Middle => {
-                        line.y_top + ((line_h - item_h) * 0.5).max(0.0)
-                    }
-                };
-                let dy = target_top - top;
-                return (dxs[idx], dy);
-            }
-        }
-        (0.0, 0.0)
-    }
-
-    fn apply_line_shifts(
-        b: &mut LayoutBox,
-        lines: &Lines,
-        dxs: &[f32],
-        style_tree: &StyleTree,
-        inherited_valign: nirvana_style::values::VerticalAlign,
-    ) {
-        if b.is_out_of_flow() {
-            // Out-of-flow boxes are not laid out yet (0x0 before abspos pass), so never
-            // vertically center them inside a sibling's tall line box; only mirror
-            // horizontal `text-align` shift for originally inline static positions.
-            let inline_origin = b
-                .pseudo_style()
-                .or_else(|| b.node_id().and_then(|id| style_tree.get_style(id)))
-                .is_some_and(|s| s.inline_before_blockify);
-            if inline_origin {
-                let mb = b.dimensions.margin_box();
-                let (dx, _) = find_line_shifts(
-                    lines,
-                    dxs,
-                    mb.y(),
-                    mb.bottom(),
-                    nirvana_style::values::VerticalAlign::Top,
-                );
-                if dx.abs() > 0.25 {
-                    b.shift_by(dx, 0.0);
-                }
-            }
-            return;
-        }
-        if is_floated(b, style_tree) {
-            return;
-        }
-        let valign = b
-            .node_id()
-            .and_then(|id| style_tree.get_style(id))
-            .map(|s| s.vertical_align)
-            .filter(|v| *v != nirvana_style::values::VerticalAlign::Baseline)
-            .unwrap_or(inherited_valign);
-
-        if !b.text_runs.is_empty() {
-            let mut min_x = f32::INFINITY;
-            let mut min_y = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            let mut max_y = f32::NEG_INFINITY;
-            for run in &mut b.text_runs {
-                let (dx, dy) = find_line_shifts(lines, dxs, run.rect.y(), run.rect.bottom(), valign);
-                if dx.abs() > 0.25 {
-                    run.rect.origin.x += dx;
-                }
-                if dy.abs() > 0.25 {
-                    run.rect.origin.y += dy;
-                }
-                min_x = min_x.min(run.rect.x());
-                min_y = min_y.min(run.rect.y());
-                max_x = max_x.max(run.rect.right());
-                max_y = max_y.max(run.rect.bottom());
-            }
-            if min_x.is_finite() {
-                b.dimensions.content =
-                    Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
-            }
-            return;
-        }
-        if is_atomic_inline(b) || b.children.is_empty() {
-            let mb = b.dimensions.margin_box();
-            let (dx, dy) = find_line_shifts(lines, dxs, mb.y(), mb.bottom(), valign);
-            if dx.abs() > 0.25 || dy.abs() > 0.25 {
-                b.shift_by(dx, dy);
-            }
-            return;
-        }
-        for child in &mut b.children {
-            apply_line_shifts(child, lines, dxs, style_tree, valign);
-        }
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for child in &b.children {
-            flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
-        }
-        if min_x.is_finite() && min_y.is_finite() {
-            b.dimensions.content =
-                Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
-        }
-    }
-
     let mut lines = Lines::default();
     for child in children.iter() {
         collect_lines(child, &mut lines, style_tree);
     }
     if lines.v.is_empty() {
-        return;
+        return None;
     }
 
     let dxs: Vec<f32> = lines
@@ -879,14 +779,488 @@ pub(crate) fn align_inline_children(
         })
         .collect();
 
+    // ---- Vertical alignment (CSS 2.1 §10.8.1).
+    let n = lines.v.len();
+    let index = LineIndex {
+        tops: lines.v.iter().map(|l| l.y_top).collect(),
+        bottoms: lines.v.iter().map(|l| l.y_bottom).collect(),
+        pb: lines.pb.clone(),
+        pt: lines.pt.clone(),
+    };
+    let strut_m = strut.map(strut_metrics).unwrap_or((0.0, 0.0));
+    let mut vplan: Vec<LinePlan> = Vec::new();
+    if strut.is_some() {
+        let mut acc: Vec<LineAcc> = (0..n).map(|_| LineAcc::default()).collect();
+        for child in children.iter() {
+            measure_items(child, &index, &mut acc, style_tree, VerticalAlign::Baseline, &strut_m, strut);
+        }
+        // Lines from top to bottom: each starts where the one above now ends.
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| lines.v[a].y_top.total_cmp(&lines.v[b].y_top));
+        vplan = (0..n).map(|_| LinePlan::default()).collect();
+        let mut shift = 0.0f32;
+        let quirks = crate::layout::quirks_mode();
+        for &i in &order {
+            let line = &lines.v[i];
+            let a = &acc[i];
+            let old_h = (line.y_bottom - line.y_top).max(0.0);
+            if a.solid || !a.any {
+                vplan[i] = LinePlan { top: line.y_top + shift, ascent: 0.0, height: old_h, solid: true };
+                continue;
+            }
+            if !a.real {
+                // A phantom line box: zero height, its empty inline boxes at its top. Later
+                // lines stay where the flow put them (it may have moved them below floats).
+                let top = line.y_top + shift;
+                vplan[i] = LinePlan { top, ascent: 0.0, height: 0.0, solid: false };
+                continue;
+            }
+            // The strut: a zero-width box with the block's font and line height starts
+            // every line, except (quirks mode) lines with no text.
+            let use_strut = !quirks || a.has_text;
+            let (mut asc, mut desc) = if use_strut { (strut_m.0, strut_m.1) } else { (f32::NEG_INFINITY, f32::NEG_INFINITY) };
+            if a.asc.is_finite() {
+                asc = asc.max(a.asc);
+                desc = desc.max(a.desc);
+            }
+            if !asc.is_finite() {
+                asc = 0.0;
+                desc = 0.0;
+            }
+            let mut height = (asc + desc).max(0.0);
+            // Top- and bottom-aligned boxes taller than the rest stretch the line: down
+            // from its top, or up from its bottom (the baseline moves down with them).
+            if a.top_h > height {
+                height = a.top_h;
+            }
+            if a.bottom_h > height {
+                asc += a.bottom_h - height;
+                height = a.bottom_h;
+            }
+            // Centred boxes taller than the line grow it evenly above and below.
+            if a.center_h > height {
+                asc += (a.center_h - height) * 0.5;
+                height = a.center_h;
+            }
+            let top = line.y_top + shift;
+            vplan[i] = LinePlan { top, ascent: asc, height, solid: false };
+            shift += height - old_h;
+        }
+    }
+
     for child in children.iter_mut() {
-        apply_line_shifts(
-            child,
-            &lines,
-            &dxs,
-            style_tree,
-            nirvana_style::values::VerticalAlign::Baseline,
-        );
+        apply_line_shifts(child, &index, &dxs, &vplan, style_tree, VerticalAlign::Baseline, &strut_m, strut);
+    }
+
+    vplan.iter().map(|p| p.top + p.height).fold(None, |m: Option<f32>, b| Some(m.map_or(b, |m| m.max(b))))
+}
+
+/// Read-only view of the visual lines for the vertical pass: `(top, bottom)` per line
+/// plus the running maxima used to find a box's line.
+struct LineIndex {
+    tops: Vec<f32>,
+    bottoms: Vec<f32>,
+    pb: Vec<f32>,
+    pt: Vec<f32>,
+}
+
+impl LineIndex {
+    fn find(&self, top: f32, bottom: f32) -> Option<usize> {
+        let a = self.pb.partition_point(|&b| b <= top + 1.0);
+        let b = self.pt.partition_point(|&t| t < top - 4.0);
+        let start = a.min(b);
+        (start..self.tops.len()).find(|&i| {
+            let overlaps = top < self.bottoms[i] - 1.0 && self.tops[i] < bottom - 1.0;
+            overlaps || (top - self.tops[i]).abs() <= 4.0
+        })
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct LineAcc {
+    /// Largest distance above / below the baseline of the baseline-relative boxes.
+    asc: f32,
+    desc: f32,
+    /// Tallest `top`- and `bottom`-aligned boxes.
+    top_h: f32,
+    bottom_h: f32,
+    center_h: f32,
+    has_text: bool,
+    /// Something other than empty inline boxes is on the line: it is not a phantom
+    /// line box.
+    real: bool,
+    /// The line is a block-level box: it keeps its height.
+    solid: bool,
+    /// Something was measured on the line.
+    any: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct LinePlan {
+    top: f32,
+    /// Distance from the line top to its baseline.
+    ascent: f32,
+    height: f32,
+    solid: bool,
+}
+
+/// The strut's ascent and descent, half-leading included (CSS 2.1 §10.8.1): the block's
+/// font and line height.
+fn strut_metrics(style: &ComputedValues) -> (f32, f32) {
+    let lh = crate::block_flow_text::used_line_height(style);
+    let face = &style.font.face.font;
+    let (a, d) = (face.ascent(style.font_size), face.descent(style.font_size));
+    let content = (a - d).max(style.font_size);
+    // Half-leading is negative when the line height is less than the content area
+    // (`line-height: 0`): the strut then has no height at all.
+    let half = (lh - content) * 0.5;
+    (half + a, lh - half - a)
+}
+
+/// Distance from a text run's top to its baseline. With a set `line-height` the inline
+/// box takes its half-leading from the element's first available font, whatever font
+/// draws the glyphs (CSS 2.1 §10.8.1); with `normal` the run's own font decides.
+fn run_ascent(run: &crate::box_type::TextRun, parent: Option<&ComputedValues>) -> f32 {
+    let face = match parent {
+        Some(p) if p.line_height > 0.0 => &p.font.face.font,
+        _ => &run.font.face.font,
+    };
+    let (a, d) = (face.ascent(run.font_size), face.descent(run.font_size));
+    let half = (run.rect.height() - (a - d).max(run.font_size)) * 0.5;
+    half + a
+}
+
+/// Distance from an atomic inline's margin-box top to its baseline (CSS 2.1 §10.8.1):
+/// an inline-block's last line box (its first for inline flex and grid), the text of a
+/// form control, otherwise the bottom margin edge.
+fn atom_ascent(b: &LayoutBox, style_tree: &StyleTree, strut: &(f32, f32)) -> f32 {
+    let mb = b.dimensions.margin_box();
+    let bottom = mb.height();
+    if b.is_line_break || (!b.is_replaced() && !matches!(b.display_mode, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid)) {
+        // `<br>`: a box its own line height tall, split like the block's strut.
+        let total = strut.0 + strut.1;
+        return if total > 1e-3 { (bottom * (strut.0 / total)).clamp(0.0, bottom.max(0.0)) } else { bottom };
+    }
+    let style = b.effective_style(style_tree);
+    if b.is_replaced() {
+        if b.text_baseline
+            && let Some(s) = style
+        {
+            let face = &s.font.face.font;
+            let c = b.dimensions.content;
+            let glyph_h = face.rounded_ascent(s.font_size) + face.rounded_descent(s.font_size);
+            let text_top = if c.height() > glyph_h { c.y() + (c.height() - glyph_h) * 0.5 } else { c.y() };
+            return (text_top + face.ascent(s.font_size) - mb.y()).clamp(0.0, bottom.max(0.0));
+        }
+        return bottom;
+    }
+    // An inline-block whose overflow is not visible takes its bottom margin edge, and so
+    // does any box with layout containment, which has no baseline (CSS Contain 2 §3.2).
+    // A box in a vertical writing mode has no horizontal baseline either: one is made from
+    // its border box (CSS Writing Modes 4 §4.2.1).
+    if style.is_some_and(|s| s.contain_layout || s.vertical_writing_mode)
+        || (b.display_mode == Display::InlineBlock
+            && style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll || s.overflow_x != nirvana_style::values::Overflow::Visible || s.overflow_y != nirvana_style::values::Overflow::Visible))
+    {
+        return bottom;
+    }
+    // An inline table: the baseline of its first row (CSS 2.1 §17.5.4 / §10.8.1).
+    if style.is_some_and(|s| s.inline_table)
+        && let Some(base) = first_row_baseline(b)
+    {
+        return base - mb.y();
+    }
+    let first = matches!(b.display_mode, Display::InlineFlex | Display::InlineGrid);
+    match line_baseline(b, first) {
+        Some(y) => (y - mb.y()).max(0.0),
+        None => bottom,
+    }
+}
+
+/// The baseline (absolute y) of a table's first row: the first text line in it, or
+/// failing that the bottom of its first cell's content box.
+fn first_row_baseline(b: &LayoutBox) -> Option<f32> {
+    fn find_row(b: &LayoutBox, depth: usize) -> Option<&LayoutBox> {
+        if depth > 8 {
+            return None;
+        }
+        if b.display_mode == Display::TableRow {
+            return Some(b);
+        }
+        b.children.iter().find_map(|c| find_row(c, depth + 1))
+    }
+    let row = find_row(b, 0)?;
+    if let Some(y) = line_baseline(row, true) {
+        return Some(y);
+    }
+    let cell = row.children.first()?;
+    Some(cell.dimensions.content.y() + cell.dimensions.content.height())
+}
+
+/// The baseline (absolute y) of the first or last text line inside `b`, skipping floats
+/// and out-of-flow boxes.
+fn line_baseline(b: &LayoutBox, first: bool) -> Option<f32> {
+    let mut best: Option<(f32, f32)> = None;
+    fn walk(b: &LayoutBox, first: bool, best: &mut Option<(f32, f32)>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        let mut consider = |top: f32, base: f32| {
+            let better = match *best {
+                None => true,
+                Some((t, _)) => if first { top < t - 0.5 } else { top > t + 0.5 },
+            };
+            if better {
+                *best = Some((top, base));
+            }
+        };
+        for run in &b.text_runs {
+            let top = run.rect.y();
+            consider(top, top + run_ascent(run, None));
+        }
+        // An outside marker makes a line box of its list item, even an empty one.
+        if let Some(m) = &b.list_marker {
+            let top = b.dimensions.content.y();
+            consider(top, top + strut_metrics(&m.style).0);
+        }
+        for c in &b.children {
+            if c.is_out_of_flow() || c.is_float {
+                continue;
+            }
+            walk(c, first, best, depth + 1);
+        }
+    }
+    walk(b, first, &mut best, 0);
+    best.map(|(_, base)| base)
+}
+
+/// The vertical-align of `b`, or the one its inline parent passes down.
+fn valign_of(b: &LayoutBox, style_tree: &StyleTree, inherited: nirvana_style::values::VerticalAlign) -> nirvana_style::values::VerticalAlign {
+    b.effective_style(style_tree)
+        .map(|s| s.vertical_align)
+        .filter(|v| *v != nirvana_style::values::VerticalAlign::Baseline)
+        .unwrap_or(inherited)
+}
+
+/// How far a baseline-relative box's baseline sits above the line's baseline.
+fn baseline_raise(valign: nirvana_style::values::VerticalAlign, strut: &(f32, f32), h: f32, ascent: f32) -> Option<f32> {
+    use nirvana_style::values::VerticalAlign;
+    let em = (strut.0 + strut.1).max(1.0) / 1.15;
+    Some(match valign {
+        VerticalAlign::Baseline => 0.0,
+        // Blink: font-size / 5 + 1 down, font-size / 3 + 1 up.
+        VerticalAlign::Sub => -(em / 5.0 + 1.0),
+        VerticalAlign::Super => em / 3.0 + 1.0,
+        VerticalAlign::Px(px) => px,
+        // The box's middle on the baseline plus half the parent's x-height.
+        VerticalAlign::Middle => (h * 0.5 + em * 0.25) - ascent,
+        // Top on the parent's content-area top, bottom on its bottom.
+        VerticalAlign::TextTop => strut.0 - ascent,
+        VerticalAlign::TextBottom => (h - ascent) - strut.1,
+        VerticalAlign::Top | VerticalAlign::Bottom | VerticalAlign::Center => return None,
+    })
+}
+
+fn measure_items(
+    b: &LayoutBox,
+    idx: &LineIndex,
+    acc: &mut [LineAcc],
+    style_tree: &StyleTree,
+    inherited: nirvana_style::values::VerticalAlign,
+    strut: &(f32, f32),
+    parent: Option<&ComputedValues>,
+) {
+    use nirvana_style::values::VerticalAlign;
+    if b.is_out_of_flow() || b.is_float || b.effective_style(style_tree).is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None) {
+        return;
+    }
+    let valign = valign_of(b, style_tree, inherited);
+    // `h` and `ascent` are the box's height and baseline in the line; `text` marks real
+    // text (for the quirks-mode strut), `real` content that keeps the line from being a
+    // phantom line box (CSS Inline 3 §4.2).
+    let add = |top: f32, bottom: f32, h: f32, ascent: f32, text: bool, real: bool, acc: &mut [LineAcc]| {
+        let Some(i) = idx.find(top, bottom) else { return };
+        let a = &mut acc[i];
+        if !a.any {
+            a.asc = f32::NEG_INFINITY;
+            a.desc = f32::NEG_INFINITY;
+        }
+        a.any = true;
+        a.has_text |= text;
+        a.real |= real;
+        match baseline_raise(valign, strut, h, ascent) {
+            Some(raise) => {
+                a.asc = a.asc.max(ascent + raise);
+                a.desc = a.desc.max(h - ascent - raise);
+            }
+            None if valign == VerticalAlign::Top => a.top_h = a.top_h.max(h),
+            None if valign == VerticalAlign::Center => a.center_h = a.center_h.max(h),
+            None => a.bottom_h = a.bottom_h.max(h),
+        }
+    };
+    if !b.text_runs.is_empty() {
+        for run in &b.text_runs {
+            if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
+                let text = !run.text.trim().is_empty();
+                let (top, bottom) = (run.rect.y(), run.rect.bottom());
+                add(top, bottom, bottom - top, run_ascent(run, parent), text, !run.text.is_empty(), acc);
+            }
+        }
+        return;
+    }
+    if b.is_block_level() {
+        let mb = b.dimensions.margin_box();
+        if let Some(i) = idx.find(mb.y(), mb.bottom()) {
+            acc[i].solid = true;
+            acc[i].any = true;
+        }
+        return;
+    }
+    let atomic = b.is_replaced() || matches!(b.display_mode, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid);
+    if atomic || b.is_line_break {
+        let mb = b.dimensions.margin_box();
+        let asc = atom_ascent(b, style_tree, strut);
+        add(mb.y(), mb.bottom(), mb.height(), asc, false, true, acc);
+        return;
+    }
+    if b.children.is_empty() {
+        // An empty inline box still has its font's height on the line (its own strut),
+        // but on a line of nothing else it makes a phantom line box unless it has
+        // inline-axis margins, borders or padding.
+        let c = b.dimensions.content;
+        let (asc, desc) = empty_inline_metrics(b, style_tree, parent, strut);
+        let d = &b.dimensions;
+        let real = d.margin.left != 0.0 || d.margin.right != 0.0 || d.border.left > 0.0 || d.border.right > 0.0 || d.padding.left > 0.0 || d.padding.right > 0.0;
+        add(c.y(), c.bottom(), asc + desc, asc, false, real, acc);
+        return;
+    }
+    let own = b.effective_style(style_tree).or(parent);
+    for c in &b.children {
+        measure_items(c, idx, acc, style_tree, valign, strut, own);
+    }
+}
+
+/// An empty inline box's ascent and descent: those of its own font and line height.
+fn empty_inline_metrics(b: &LayoutBox, style_tree: &StyleTree, parent: Option<&ComputedValues>, strut: &(f32, f32)) -> (f32, f32) {
+    match b.effective_style(style_tree).or(parent) {
+        Some(s) => strut_metrics(s),
+        None => *strut,
+    }
+}
+
+/// Moves `b` (and what it holds) onto its line: by the line's `text-align` shift, and
+/// to its vertical place on the line.
+fn apply_line_shifts(
+    b: &mut LayoutBox,
+    idx: &LineIndex,
+    dxs: &[f32],
+    plan: &[LinePlan],
+    style_tree: &StyleTree,
+    inherited: nirvana_style::values::VerticalAlign,
+    strut_m: &(f32, f32),
+    parent: Option<&ComputedValues>,
+) {
+    use nirvana_style::values::VerticalAlign;
+    if b.is_out_of_flow() {
+        // Out-of-flow boxes are not laid out yet (0x0 before abspos pass); only mirror the
+        // line's horizontal `text-align` shift (and its move down) for originally inline
+        // static positions.
+        let inline_origin = b.effective_style(style_tree).is_some_and(|s| s.inline_before_blockify);
+        if inline_origin {
+            let mb = b.dimensions.margin_box();
+            if let Some(i) = idx.find(mb.y(), mb.bottom()) {
+                let dy = plan.get(i).map_or(0.0, |p| p.top - idx.tops[i]);
+                if dxs[i].abs() > 0.25 || dy.abs() > 0.25 {
+                    b.shift_by(dxs[i], dy);
+                }
+            }
+        }
+        return;
+    }
+    if b.is_float || b.effective_style(style_tree).is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None) {
+        return;
+    }
+    let valign = valign_of(b, style_tree, inherited);
+    let target = |top: f32, bottom: f32, h: f32, ascent: f32| -> (f32, f32) {
+        let Some(i) = idx.find(top, bottom) else { return (0.0, 0.0) };
+        let dx = dxs[i];
+        let Some(p) = plan.get(i) else { return (dx, 0.0) };
+        if p.solid {
+            return (dx, p.top - idx.tops[i]);
+        }
+        if p.height <= 0.0 && p.ascent <= 0.0 {
+            // Phantom line: everything at its top.
+            return (dx, p.top - top);
+        }
+        let new_top = match baseline_raise(valign, strut_m, h, ascent) {
+            Some(raise) => p.top + p.ascent - raise - ascent,
+            None if valign == VerticalAlign::Top => p.top,
+            None if valign == VerticalAlign::Center => p.top + (p.height - h) * 0.5,
+            None => p.top + p.height - h,
+        };
+        (dx, new_top - top)
+    };
+
+    if !b.text_runs.is_empty() {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for run in &mut b.text_runs {
+            let (dx, dy) = target(run.rect.y(), run.rect.bottom(), run.rect.height(), run_ascent(run, parent));
+            if dx.abs() > 0.01 {
+                run.rect.origin.x += dx;
+            }
+            if dy.abs() > 0.01 {
+                run.rect.origin.y += dy;
+            }
+            min_x = min_x.min(run.rect.x());
+            min_y = min_y.min(run.rect.y());
+            max_x = max_x.max(run.rect.right());
+            max_y = max_y.max(run.rect.bottom());
+        }
+        if min_x.is_finite() {
+            b.dimensions.content = Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
+        }
+        return;
+    }
+    let atomic = b.is_replaced() || matches!(b.display_mode, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid);
+    if b.is_block_level() || atomic || b.children.is_empty() {
+        let mb = b.dimensions.margin_box();
+        let (top, bottom, asc, h) = if b.is_block_level() {
+            (mb.y(), mb.bottom(), 0.0, mb.height())
+        } else if atomic || b.is_line_break {
+            (mb.y(), mb.bottom(), atom_ascent(b, style_tree, strut_m), mb.height())
+        } else {
+            // An empty inline: its content box is placed; borders and padding go around.
+            let (a, d) = empty_inline_metrics(b, style_tree, parent, strut_m);
+            let c = b.dimensions.content;
+            (c.y(), c.bottom(), a, a + d)
+        };
+        let (dx, dy) = target(top, bottom, h, asc);
+        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+            b.shift_by(dx, dy);
+        }
+        return;
+    }
+    // A generated box's style lives in the box itself; copy it (rare) to free `b`.
+    let pseudo = b.pseudo_style().cloned();
+    let own = match &pseudo {
+        Some(p) => Some(p),
+        None => b.node_id().and_then(|id| style_tree.get_style(id)).or(parent),
+    };
+    for child in &mut b.children {
+        apply_line_shifts(child, idx, dxs, plan, style_tree, valign, strut_m, own);
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for child in &b.children {
+        flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+    }
+    if min_x.is_finite() && min_y.is_finite() {
+        b.dimensions.content = Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
     }
 }
 

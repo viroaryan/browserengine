@@ -1475,7 +1475,7 @@ fn apply_cascaded(
     }
     computed.finalize_borders();
     if let Some(factor) = computed.line_height_factor {
-        computed.line_height = factor * computed.font_size;
+        computed.line_height = (factor * computed.font_size).max(crate::values::LINE_HEIGHT_ZERO);
     }
     if font_dirty {
         computed.refresh_font();
@@ -2901,6 +2901,7 @@ fn apply_declaration(
             computed.contain_size = has("size") || has("strict");
             computed.contain_inline_size = has("inline-size");
             computed.contain_style = has("style") || has("strict") || has("content");
+            computed.contain_layout = has("layout") || has("strict") || has("content");
         }
         "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height"
         | "contain-intrinsic-inline-size" | "contain-intrinsic-block-size" => {
@@ -3440,8 +3441,36 @@ fn apply_declaration(
                     "text-bottom" => VerticalAlign::TextBottom,
                     "sub" => VerticalAlign::Sub,
                     "super" => VerticalAlign::Super,
+                    "center" => VerticalAlign::Center,
                     _ => VerticalAlign::Baseline,
                 };
+            }
+            PropertyValue::Percent(p) => {
+                // A percentage of the element's own line height.
+                let lh = if computed.line_height > 0.0 { computed.line_height } else { elem_fs * 1.2 };
+                computed.vertical_align = VerticalAlign::Px(p / 100.0 * lh);
+            }
+            other => {
+                if let Some(px) = resolve_px(other, elem_fs) {
+                    computed.vertical_align = VerticalAlign::Px(px);
+                }
+            }
+        },
+        // CSS Inline 3: the shift part of `vertical-align`.
+        "baseline-shift" => match &decl.value {
+            PropertyValue::Keyword(k) => {
+                computed.vertical_align = match k.to_ascii_lowercase().as_str() {
+                    "top" => VerticalAlign::Top,
+                    "center" => VerticalAlign::Center,
+                    "bottom" => VerticalAlign::Bottom,
+                    "sub" => VerticalAlign::Sub,
+                    "super" => VerticalAlign::Super,
+                    _ => VerticalAlign::Baseline,
+                };
+            }
+            PropertyValue::Percent(p) => {
+                let lh = if computed.line_height > 0.0 { computed.line_height } else { elem_fs * 1.2 };
+                computed.vertical_align = VerticalAlign::Px(p / 100.0 * lh);
             }
             other => {
                 if let Some(px) = resolve_px(other, elem_fs) {
@@ -3687,7 +3716,7 @@ fn apply_declaration(
         "line-height" => match &decl.value {
             PropertyValue::Number(n) if n.is_finite() && *n >= 0.0 => {
                 computed.line_height_factor = Some(*n);
-                computed.line_height = *n * elem_fs;
+                computed.line_height = (*n * elem_fs).max(crate::values::LINE_HEIGHT_ZERO);
             }
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
                 computed.line_height_factor = None;
@@ -3696,7 +3725,7 @@ fn apply_declaration(
             other => {
                 if let Some(px) = resolve_px(other, elem_fs) {
                     computed.line_height_factor = None;
-                    computed.line_height = px.max(0.0);
+                    computed.line_height = px.max(crate::values::LINE_HEIGHT_ZERO);
                 }
             }
         },

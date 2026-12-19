@@ -319,6 +319,11 @@ pub enum ClearMode {
     Both,
 }
 
+/// How an explicit `line-height: 0` (or `0px`, or a zero factor) is stored in
+/// [`ComputedValues::line_height`]: a length that is zero for layout but not `0.0`,
+/// which means `normal`.
+pub const LINE_HEIGHT_ZERO: f32 = 1e-4;
+
 /// CSS `vertical-align` mode for inline / table-cell alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum VerticalAlign {
@@ -332,6 +337,9 @@ pub enum VerticalAlign {
     Sub,
     Super,
     Px(f32),
+    /// The box's middle on the middle of the line box (CSS Inline 3 `baseline-shift:
+    /// center`).
+    Center,
 }
 
 /// One axis of CSS `overflow`.
@@ -790,7 +798,9 @@ pub struct ComputedValues {
     pub content: ContentKind,
     pub text_decoration_underline: bool,
     pub text_align: TextAlign,
-    /// Used line-height in px; `0.0` means `normal` (derived from font metrics).
+    /// Used line-height in px; `0.0` means `normal` (derived from font metrics). An
+    /// explicit `line-height: 0` is stored as [`LINE_HEIGHT_ZERO`] so it stays apart
+    /// from `normal`.
     pub line_height: f32,
     /// Set when line-height was given as a unitless number: the value inherits as
     /// this factor and `line_height` is recomputed against each element's font-size.
@@ -970,6 +980,9 @@ pub struct ComputedValues {
     /// `contain: style` (or `strict` / `content`): counters changed inside stay inside
     /// (CSS Contain 2 §3.4).
     pub contain_style: bool,
+    /// `contain: layout` (or `strict` / `content`): the box has no baseline for its
+    /// parent's alignment, among other things (CSS Contain 2 §3.2).
+    pub contain_layout: bool,
     /// `image-orientation: none`: images are shown as stored, ignoring their EXIF
     /// orientation (CSS Images 3 §5.2). Inherited.
     pub image_orientation_none: bool,
@@ -1471,6 +1484,7 @@ impl Default for ComputedValues {
             overflow_visible_declared: false,
             contain_paint: false,
             contain_style: false,
+            contain_layout: false,
             image_orientation_none: false,
             contain_size: false,
             contain_inline_size: false,

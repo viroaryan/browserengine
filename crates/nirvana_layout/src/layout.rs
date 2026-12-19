@@ -10,6 +10,14 @@ use std::cell::Cell;
 
 thread_local! {
     static LAST_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
+    static QUIRKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the document being laid out on this thread is in quirks mode (HTML §13.2.6.4.1:
+/// no or an old doctype). Quirks mode drops the strut from lines with no text (Quirks
+/// Mode §3.3, "the line height calculation quirk").
+pub(crate) fn quirks_mode() -> bool {
+    QUIRKS.with(|q| q.get())
 }
 
 /// The viewport of the most recent layout on this thread (zero before any). Painting
@@ -48,6 +56,7 @@ pub fn layout_document_with_context(
     };
 
     LAST_VIEWPORT.with(|v| v.set(viewport));
+    QUIRKS.with(|q| q.set(dom.quirks_mode() == nirvana_dom::QuirksMode::Quirks));
     root_box.layout(&initial_containing_block, style_tree);
     crate::position::layout_all_out_of_flow(
         &mut root_box,

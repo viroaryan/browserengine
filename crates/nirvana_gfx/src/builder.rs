@@ -1906,7 +1906,7 @@ fn paint_box_self(
         let color = pseudo.painted_color();
         for run in &layout_box.text_runs {
             let face = &run.font.face.font;
-            let half_leading = ((run.rect.height() - (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size)) * 0.5).max(0.0);
+            let half_leading = (run.rect.height() - (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size)) * 0.5;
             list.push(DisplayCommand::Text {
                 text: run.text.clone(),
                 origin: Point::new(run.rect.origin.x, run.rect.origin.y + half_leading),
@@ -1947,11 +1947,18 @@ fn paint_box_self(
             curr = dom.parent(node_id);
         }
 
+        // With a set `line-height`, the line's baseline comes from the element's first
+        // available font (layout puts it there); glyphs from a fallback font sit on it.
+        let primary = text_line_font(dom, style_tree, id);
         if !layout_box.text_runs.is_empty() {
             for run in &layout_box.text_runs {
                 let face = &run.font.face.font;
-                let half_leading = ((run.rect.height() - (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size)) * 0.5).max(0.0);
-                let text_origin = Point::new(run.rect.origin.x, run.rect.origin.y + half_leading);
+                let pface = primary.as_ref().map_or(face, |f| &f.face.font);
+                // Negative when the line height is less than the font's content area: the
+                // glyphs then overflow their line box (CSS 2.1 §10.8.1).
+                let half_leading = (run.rect.height() - (pface.ascent(run.font_size) - pface.descent(run.font_size)).max(run.font_size)) * 0.5;
+                let baseline_dy = pface.ascent(run.font_size) - face.ascent(run.font_size);
+                let text_origin = Point::new(run.rect.origin.x, run.rect.origin.y + half_leading + baseline_dy);
                 if let Some((sx, sy, _sb, sc)) = text_shadow
                     && sc.a > 0
                 {
@@ -2289,4 +2296,17 @@ fn paint_background(
     };
     let viewport = PAINT_VIEWPORT.with(|c| c.get()).filter(|_| TRANSFORM_DEPTH.with(|d| d.get()) == 0);
     crate::background::paint_layers(list, layers, geo, viewport, &gradient_for, &image_for);
+}
+
+/// The first available font of a text node's element when its `line-height` is set (not
+/// `normal`): the font whose metrics place the line's baseline.
+fn text_line_font(dom: &DomTree, style_tree: &StyleTree, text: NodeId) -> Option<nirvana_font::ResolvedFont> {
+    let mut curr = dom.parent(text);
+    while let Some(id) = curr {
+        if let Some(s) = style_tree.get_style(id) {
+            return (s.line_height > 0.0).then(|| s.font.clone());
+        }
+        curr = dom.parent(id);
+    }
+    None
 }

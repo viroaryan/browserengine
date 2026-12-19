@@ -7675,7 +7675,9 @@ pub(crate) fn paint_document_selection(list: &mut nirvana_gfx::display_list::Dis
         // text, below the glyphs.
         let at = list.commands.iter().position(|c| match c {
             DisplayCommand::Text { origin, font_size, .. } => {
-                origin.x < rect.right() && origin.y >= rect.y() && origin.y - font_size * 0.5 <= rect.bottom()
+                // The glyphs' top can sit above the line box (a line height smaller
+                // than the font), so match on their middle.
+                origin.x < rect.right() && origin.y + font_size * 0.5 >= rect.y() && origin.y - font_size * 0.5 <= rect.bottom()
             }
             _ => false,
         });
@@ -7893,7 +7895,7 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         "font-weight" => format!("{}", s.font_weight),
         "font-style" => if s.font_style_italic { "italic" } else { "normal" }.to_string(),
         "font-family" => s.font_family.join(", "),
-        "line-height" => if s.line_height > 0.0 { format!("{}px", s.line_height) } else { "normal".to_string() },
+        "line-height" => if s.line_height > nirvana_style::values::LINE_HEIGHT_ZERO * 2.0 { format!("{}px", s.line_height) } else if s.line_height > 0.0 { "0px".to_string() } else { "normal".to_string() },
         "text-align" => match s.text_align {
             TextAlign::Left => "left",
             TextAlign::Center => "center",

@@ -98,6 +98,12 @@ pub struct LayoutBox {
     pub list_marker: Option<Box<ListMarker>>,
     /// This box is an inside `::marker` (an inline at the start of its list item).
     pub is_list_marker: bool,
+    /// A form control (`<input>`, `<button>`, `<select>`) drawn as a replaced box whose
+    /// baseline is that of its text, not its bottom margin edge.
+    pub text_baseline: bool,
+    /// Bottom of the last line box of this box's inline content, which can lie below
+    /// every box on it (the strut's descent under an image).
+    pub inline_bottom: Option<f32>,
 }
 
 /// An outside list marker (CSS Lists 3 §3.1).
@@ -138,6 +144,8 @@ impl LayoutBox {
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
+            text_baseline: false,
+            inline_bottom: None,
             fills_container: false,
             table_group: 0,
             no_natural_width: false,

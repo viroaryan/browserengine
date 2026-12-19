@@ -353,7 +353,7 @@ pub fn apply_css_wide_keyword(
         "overflow-wrap" | "word-wrap" => computed.overflow_wrap = src.overflow_wrap,
         "word-break" => computed.word_break = src.word_break,
         "direction" => computed.direction = src.direction,
-        "vertical-align" => computed.vertical_align = src.vertical_align,
+        "vertical-align" | "baseline-shift" => computed.vertical_align = src.vertical_align,
         "object-fit" => computed.object_fit = src.object_fit,
         "object-position" => computed.object_position = src.object_position,
         "float" => {
@@ -377,6 +377,7 @@ pub fn apply_css_wide_keyword(
             computed.contain_size = src.contain_size;
             computed.contain_inline_size = src.contain_inline_size;
             computed.contain_style = src.contain_style;
+            computed.contain_layout = src.contain_layout;
         }
         "content-visibility" => computed.content_visibility = src.content_visibility,
         "contain-intrinsic-size" => {

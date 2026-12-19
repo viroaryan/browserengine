@@ -2660,6 +2660,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.background_clip_text != new.background_clip_text
         || old.contain_paint != new.contain_paint
         || old.contain_style != new.contain_style
+        || old.contain_layout != new.contain_layout
     {
         flags.insert(StyleDiffFlags::BACKGROUND);
         diff = diff.combine(StyleDiff::RepaintOnly);
@@ -4263,7 +4264,7 @@ fn apply_incremental_declaration(
         "line-height" => match &decl.value {
             PropertyValue::Number(n) => {
                 computed.line_height_factor = Some(*n);
-                computed.line_height = (*n * computed.font_size).max(0.0);
+                computed.line_height = (*n * computed.font_size).max(crate::values::LINE_HEIGHT_ZERO);
             }
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
                 computed.line_height = 0.0;
@@ -4271,7 +4272,7 @@ fn apply_incremental_declaration(
             }
             other => {
                 if let Some(px) = resolve_px(other) {
-                    computed.line_height = px.max(0.0);
+                    computed.line_height = px.max(crate::values::LINE_HEIGHT_ZERO);
                     computed.line_height_factor = None;
                 }
             }
@@ -4557,6 +4558,7 @@ fn apply_incremental_declaration(
                     "text-bottom" => VerticalAlign::TextBottom,
                     "sub" => VerticalAlign::Sub,
                     "super" => VerticalAlign::Super,
+                    "center" => VerticalAlign::Center,
                     _ => VerticalAlign::Baseline,
                 };
             } else if let Some(px) = resolve_px(&decl.value) {
