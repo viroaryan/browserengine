@@ -10,6 +10,7 @@ pub mod cssom;
 pub mod font_loading;
 pub mod geometry;
 pub mod transform_list;
+pub mod typed_om;
 
 /// Installs standard Web API constructors, observers, `URL`, `queueMicrotask`,
 /// WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`),

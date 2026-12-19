@@ -230,6 +230,35 @@ pub fn install(vm: &mut Vm) {
     });
     global_set(vm, "__cssomDecl", Value::Object(decl_fn));
 
+    // `__cssomSupports(a, b, two)`: `CSS.supports(conditionText)` or, with `two`,
+    // `CSS.supports(property, value)`, checked by the style sheet's own grammar.
+    let supports_fn = host_fn(vm, "__cssomSupports", 3, |vm, _this, args, _| {
+        let a = clip(string_arg(vm, args, 0)?);
+        let b = clip(string_arg(vm, args, 1)?);
+        let two = arg(args, 2).truthy();
+        Ok(Value::Bool(if two {
+            nirvana_css::cssom::supports::supports_declaration(&a, &b)
+        } else {
+            nirvana_css::cssom::supports::supports_condition_text(&a)
+        }))
+    });
+    global_set(vm, "__cssomSupports", Value::Object(supports_fn));
+
+    // `__cssomAbsolutize(text, em, rem)`: a declared value with its numbers in computed
+    // units, for properties the style engine does not compute itself.
+    let abs_fn = host_fn(vm, "__cssomAbsolutize", 3, |vm, _this, args, _| {
+        let text = clip(string_arg(vm, args, 0)?);
+        let num = |vm: &mut Vm, i: usize| -> Result<f64, Value> {
+            let n = vm.to_number(&arg(args, i))?;
+            Ok(if n.is_finite() && n > 0.0 { n } else { 16.0 })
+        };
+        let em = num(vm, 1)?;
+        let rem = num(vm, 2)?;
+        let fm = nirvana_css::cssom::absolutize::FontMetrics { em, rem };
+        Ok(Value::str(&nirvana_css::cssom::absolutize::absolutize(&text, fm)))
+    });
+    global_set(vm, "__cssomAbsolutize", Value::Object(abs_fn));
+
     let selector_fn = host_fn(vm, "__cssomSelector", 3, |vm, _this, args, _| {
         let text = clip(string_arg(vm, args, 0)?);
         let nested = arg(args, 1).truthy();

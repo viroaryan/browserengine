@@ -50,6 +50,8 @@ pub enum DataType {
     NonNegLengthPercentage,
     Number,
     NonNegNumber,
+    /// `<alpha-value>` / `<opacity-value>`: a non-negative number or percentage.
+    AlphaValue,
     Integer,
     PositiveInteger,
     Angle,
@@ -308,7 +310,8 @@ fn data_type(name: &str) -> DataType {
         "length-percentage" => DataType::LengthPercentage,
         "length-percentage-nonneg" => DataType::NonNegLengthPercentage,
         "number" => DataType::Number,
-        "number-nonneg" | "alpha-value" => DataType::NonNegNumber,
+        "number-nonneg" => DataType::NonNegNumber,
+        "alpha-value" | "opacity-value" => DataType::AlphaValue,
         "integer" => DataType::Integer,
         "integer-positive" => DataType::PositiveInteger,
         "angle" => DataType::Angle,
@@ -569,6 +572,75 @@ fn unit_is(unit: &str, list: &[&str]) -> bool {
     list.iter().any(|u| unit.eq_ignore_ascii_case(u))
 }
 
+/// Whether a math function (`calc()`, `min()`, ...) can stand for a `t`: its numeric
+/// type (CSS Values 4 §10.9) must be the type `t` takes, so `calc(1deg)` is no length
+/// and `calc(1px + 1%)` is a length-percentage but not a length. An expression the
+/// Typed OM model cannot type (one with `var()` or a function it does not know) is
+/// accepted, as the grammar cannot rule it out.
+fn math_fits(t: DataType, cv: &Cv) -> bool {
+    use crate::typed_om_houdini::{CssBaseType, CssNumericValue};
+    let accepts_math = matches!(
+        t,
+        DataType::Length
+            | DataType::NonNegLength
+            | DataType::Percentage
+            | DataType::NonNegPercentage
+            | DataType::LengthPercentage
+            | DataType::NonNegLengthPercentage
+            | DataType::Number
+            | DataType::NonNegNumber
+            | DataType::AlphaValue
+            | DataType::Integer
+            | DataType::PositiveInteger
+            | DataType::Angle
+            | DataType::Time
+            | DataType::NonNegTime
+            | DataType::Resolution
+    );
+    if !accepts_math {
+        return false;
+    }
+    let text = super::syntax::serialize_cvs(std::slice::from_ref(cv));
+    let Ok(value) = CssNumericValue::parse(&text) else { return true };
+    let ty = value.numeric_type();
+    let only = |base: CssBaseType| {
+        let mut want = crate::typed_om_houdini::CssNumericType::number();
+        want.set_exponent(base, 1);
+        ty.length == want.length
+            && ty.angle == want.angle
+            && ty.time == want.time
+            && ty.frequency == want.frequency
+            && ty.resolution == want.resolution
+            && ty.flex == want.flex
+            && ty.percent == want.percent
+    };
+    let number = only_number(&ty);
+    match t {
+        DataType::Length | DataType::NonNegLength => only(CssBaseType::Length) && ty.percent_hint.is_none(),
+        DataType::Percentage | DataType::NonNegPercentage => only(CssBaseType::Percent),
+        DataType::LengthPercentage | DataType::NonNegLengthPercentage => {
+            only(CssBaseType::Length) || only(CssBaseType::Percent)
+        }
+        DataType::Number | DataType::NonNegNumber | DataType::Integer | DataType::PositiveInteger => number,
+        DataType::AlphaValue => number || only(CssBaseType::Percent),
+        DataType::Angle => only(CssBaseType::Angle),
+        DataType::Time | DataType::NonNegTime => only(CssBaseType::Time),
+        DataType::Resolution => only(CssBaseType::Resolution),
+        _ => false,
+    }
+}
+
+fn only_number(ty: &crate::typed_om_houdini::CssNumericType) -> bool {
+    ty.length == 0
+        && ty.angle == 0
+        && ty.time == 0
+        && ty.frequency == 0
+        && ty.resolution == 0
+        && ty.flex == 0
+        && ty.percent == 0
+        && ty.percent_hint.is_none()
+}
+
 fn is_number(cv: &Cv, nonneg: bool) -> bool {
     match cv {
         Cv::Token(Tok::Number { value, .. }) => !nonneg || *value >= 0.0,
@@ -582,23 +654,7 @@ pub fn matches_single(t: DataType, cv: &Cv) -> bool {
     if let Cv::Function { name, .. } = cv
         && is_math_function(name)
     {
-        return matches!(
-            t,
-            DataType::Length
-                | DataType::NonNegLength
-                | DataType::Percentage
-                | DataType::NonNegPercentage
-                | DataType::LengthPercentage
-                | DataType::NonNegLengthPercentage
-                | DataType::Number
-                | DataType::NonNegNumber
-                | DataType::Integer
-                | DataType::PositiveInteger
-                | DataType::Angle
-                | DataType::Time
-                | DataType::NonNegTime
-                | DataType::Resolution
-        );
+        return math_fits(t, cv);
     }
     match (t, cv) {
         (DataType::Length, Cv::Token(Tok::Dimension { unit, .. })) => unit_is(unit, LENGTH_UNITS),
@@ -613,7 +669,7 @@ pub fn matches_single(t: DataType, cv: &Cv) -> bool {
         (DataType::NonNegLengthPercentage, Cv::Token(Tok::Dimension { unit, value, .. })) => *value >= 0.0 && unit_is(unit, LENGTH_UNITS),
         (DataType::Number, Cv::Token(Tok::Number { .. })) => true,
         (DataType::NonNegNumber, Cv::Token(Tok::Number { value, .. })) => *value >= 0.0,
-        (DataType::NonNegNumber, Cv::Token(Tok::Percentage { value, .. })) => *value >= 0.0,
+        (DataType::AlphaValue, Cv::Token(Tok::Number { value, .. } | Tok::Percentage { value, .. })) => *value >= 0.0,
         (DataType::Integer, Cv::Token(Tok::Number { kind: NumKind::Integer, .. })) => true,
         (DataType::PositiveInteger, Cv::Token(Tok::Number { kind: NumKind::Integer, value, .. })) => *value >= 1.0,
         (DataType::Angle, Cv::Token(Tok::Dimension { unit, .. })) => unit_is(unit, &["deg", "grad", "rad", "turn"]),
@@ -631,7 +687,7 @@ pub fn matches_single(t: DataType, cv: &Cv) -> bool {
         (DataType::Image, cv) => is_image(cv),
         (DataType::String, Cv::Token(Tok::Str(_))) => true,
         (DataType::CustomIdent, Cv::Token(Tok::Ident(s))) => {
-            !matches!(s.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "default" | "revert" | "revert-layer")
+            !matches!(s.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "default" | "revert" | "revert-layer" | "revert-rule")
         }
         (DataType::DashedIdent, Cv::Token(Tok::Ident(s))) => s.starts_with("--"),
         (DataType::Counter, Cv::Function { name, args }) => {
@@ -976,7 +1032,7 @@ fn canonical_cv(cv: &Cv, canon: Canon) -> String {
 }
 
 fn is_css_wide(s: &str) -> bool {
-    matches!(s.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+    matches!(s.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "revert-rule")
 }
 
 fn canonical_function(name: &str, args: &[Cv], canon: Canon) -> String {

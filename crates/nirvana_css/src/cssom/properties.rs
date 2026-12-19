@@ -146,7 +146,7 @@ pub static LONGHANDS: &[Longhand] = &[
     lh("border-top-width", line_width!(), "medium", false),
     lh("bottom", lp_auto!(), "auto", false),
     lh("box-decoration-break", "slice | clone", "slice", false),
-    lh("box-shadow", "none | <any>", "none", false),
+    lh("box-shadow", "none | [ inset? && <length>{2,4} && <color>? ]#", "none", false),
     lh("box-sizing", "content-box | border-box", "content-box", false),
     lh("break-after", "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region", "auto", false),
     lh("break-before", "auto | avoid | always | all | avoid-page | page | left | right | recto | verso | avoid-column | column | avoid-region | region", "auto", false),
@@ -413,7 +413,7 @@ pub static LONGHANDS: &[Longhand] = &[
     lh("text-orientation", "mixed | upright | sideways | sideways-right", "mixed", true),
     lh("text-overflow", "[ clip | ellipsis | <string> | fade | fade( <any> ) ]{1,2}", "clip", false),
     lh("text-rendering", "auto | optimizespeed | optimizelegibility | geometricprecision", "auto", true),
-    lh("text-shadow", "none | <any>", "none", true),
+    lh("text-shadow", "none | [ <length>{2,3} && <color>? ]#", "none", true),
     lh("text-size-adjust", "none | auto | <percentage-nonneg>", "auto", true),
     lh("text-spacing-trim", "normal | space-all | space-first | trim-start | trim-both | trim-all | auto", "normal", true),
     lh("text-transform", "none | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana | math-auto", "none", true),
@@ -830,7 +830,7 @@ pub fn css_wide_keyword(cvs: &[Cv]) -> Option<&'static str> {
     if items.len() != 1 {
         return None;
     }
-    ["initial", "inherit", "unset", "revert", "revert-layer"].into_iter().find(|k| items[0].is_ident(k))
+    ["initial", "inherit", "unset", "revert", "revert-layer", "revert-rule"].into_iter().find(|k| items[0].is_ident(k))
 }
 
 /// The grammar for `<counter-style-name>` and similar names that the value grammar

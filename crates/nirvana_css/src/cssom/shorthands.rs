@@ -1200,7 +1200,7 @@ pub fn serialize(sh: &Shorthand, get: &dyn Fn(&str) -> Option<String>) -> Option
         return None;
     }
     // CSS-wide keywords: all the same, or none at all.
-    let wide = |v: &str| matches!(v, "initial" | "inherit" | "unset" | "revert" | "revert-layer");
+    let wide = |v: &str| matches!(v, "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule");
     if wide(&vals[0]) {
         return if vals.iter().all(|v| v == &vals[0]) { Some(vals[0].clone()) } else { None };
     }

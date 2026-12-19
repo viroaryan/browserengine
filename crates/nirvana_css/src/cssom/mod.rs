@@ -3,11 +3,13 @@
 //! canonical value serialization, shorthand expansion, declaration blocks, media lists
 //! and the rule tree behind `CSSStyleSheet`.
 
+pub mod absolutize;
 pub mod declarations;
 pub mod media;
 pub mod properties;
 pub mod rules;
 pub mod selectors;
 pub mod shorthands;
+pub mod supports;
 pub mod syntax;
 pub mod values;

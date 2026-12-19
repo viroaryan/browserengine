@@ -33,7 +33,7 @@ const PROXY_HELPERS: &str = r#"
             'column-span column-width columns contain contain-intrinsic-size container container-name container-type content ' +
             'content-visibility counter-increment counter-reset counter-set cursor cx cy d direction display dominant-baseline ' +
             'empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink ' +
-            'flex-wrap float flood-color flood-opacity font font-display font-family font-feature-settings font-kerning ' +
+            'flex-wrap float flood-color flood-opacity font font-family font-feature-settings font-kerning ' +
             'font-optical-sizing font-size font-size-adjust font-stretch font-style font-synthesis font-variant ' +
             'font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric font-variation-settings ' +
             'font-weight forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column ' +

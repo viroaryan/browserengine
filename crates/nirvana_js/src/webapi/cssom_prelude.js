@@ -15,12 +15,26 @@
     sheet: g.__cssomSheet, rule: g.__cssomRule, check: g.__cssomCheckInsert, decl: g.__cssomDecl,
     selector: g.__cssomSelector, page: g.__cssomPageSelector, key: g.__cssomKeyText, media: g.__cssomMedia,
     ident: g.__cssomIdent, str: g.__cssomString, url: g.__cssomUrl, kfname: g.__cssomKeyframesName,
-    idl: g.__cssomIdlNames, order: g.__cssomComputedOrder, info: g.__cssomPropInfo
+    idl: g.__cssomIdlNames, order: g.__cssomComputedOrder, info: g.__cssomPropInfo,
+    supports: g.__cssomSupports, absolutize: g.__cssomAbsolutize
   };
   ['__cssomSheet', '__cssomRule', '__cssomCheckInsert', '__cssomDecl', '__cssomSelector', '__cssomPageSelector',
     '__cssomKeyText', '__cssomMedia', '__cssomIdent', '__cssomString', '__cssomUrl', '__cssomKeyframesName',
-    '__cssomIdlNames', '__cssomComputedOrder', '__cssomPropInfo'].forEach(function (k) { try { delete g[k]; } catch (_) {} });
+    '__cssomIdlNames', '__cssomComputedOrder', '__cssomPropInfo', '__cssomSupports', '__cssomAbsolutize'].forEach(function (k) { try { delete g[k]; } catch (_) {} });
   if (typeof N.sheet !== 'function') return;
+
+  // CSS.supports() (CSS Conditional 3 §8.1), on the same grammar as `@supports`.
+  if (typeof N.supports === 'function') {
+    if (typeof g.CSS !== 'object' || !g.CSS) g.CSS = {};
+    Object.defineProperty(g.CSS, 'supports', {
+      value: function supports(a, b) {
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'supports' on 'CSS': 1 argument required, but only 0 present.");
+        if (arguments.length === 1) return N.supports(String(a), '', false);
+        return N.supports(String(a), String(b), true);
+      },
+      writable: true, configurable: true, enumerable: true
+    });
+  }
 
   var priv = new WeakMap();
   function P(o) {
@@ -270,9 +284,22 @@
     try {
       var st = c.el.style;
       var inl = st && typeof st.getPropertyValue === 'function' ? st.getPropertyValue(canon) : '';
-      if (inl) return inl;
+      if (inl) return absolutized(c, inl);
     } catch (_) {}
     return initialValue(c, info[1]);
+  }
+  // A declared value with lengths, times and angles in their computed units.
+  function absolutized(c, text) {
+    if (typeof N.absolutize !== 'function' || !/\d/.test(text) || /var\(/i.test(text)) return text;
+    var em = parseFloat(computedValue(c, 'font-size')) || 16;
+    var root = c.el.ownerDocument && c.el.ownerDocument.documentElement;
+    var rem = 16;
+    if (root && root !== c.el && typeof g.getComputedStyle === 'function') {
+      try { rem = parseFloat(g.getComputedStyle(root).getPropertyValue('font-size')) || 16; } catch (_) {}
+    } else if (root === c.el) {
+      rem = em;
+    }
+    return N.absolutize(text, em, rem);
   }
   // An initial value as a computed value: color keywords resolve to colors.
   function initialValue(c, v) {

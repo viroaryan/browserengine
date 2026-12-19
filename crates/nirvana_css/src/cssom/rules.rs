@@ -346,7 +346,7 @@ fn block(head: &str, decls: &DeclarationBlock) -> String {
 
 fn keyframes_name_text(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
-    let reserved = matches!(lower.as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer");
+    let reserved = matches!(lower.as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" | "revert-rule");
     let ident = serialize_ident(name);
     if reserved || name.is_empty() || ident != name && name.chars().next().is_some_and(|c| c.is_ascii_digit()) { serialize_string(name) } else { ident }
 }
@@ -617,7 +617,7 @@ fn layer_name(cvs: &[Cv]) -> Option<String> {
     for c in cvs {
         match c {
             Cv::Token(Tok::Ident(s)) if want_ident => {
-                if matches!(s.to_ascii_lowercase().as_str(), "initial" | "inherit" | "unset" | "revert" | "revert-layer") {
+                if matches!(s.to_ascii_lowercase().as_str(), "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "revert-rule") {
                     return None;
                 }
                 out.push_str(&serialize_ident(s));
@@ -726,7 +726,7 @@ fn at_rule(name: &str, prelude: &[Cv], block: Option<&[Cv]>, parent: Parent, ns:
             let items: Vec<&Cv> = pre.iter().filter(|c| !c.is_ws()).collect();
             let name = match items.as_slice() {
                 [Cv::Token(Tok::Ident(n))] => {
-                    if matches!(n.to_ascii_lowercase().as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer") {
+                    if matches!(n.to_ascii_lowercase().as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" | "revert-rule") {
                         return None;
                     }
                     n.clone()

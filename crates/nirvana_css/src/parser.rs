@@ -26,6 +26,7 @@ pub fn parse_css_for_viewport(input: &str, viewport_w: f32, viewport_h: f32) -> 
     let mut tokenizer = CssTokenizer::new(input);
     let tokens = tokenizer.tokenize_all_spanned();
     let mut parser = CssParser::with_viewport(tokens, viewport_w, viewport_h);
+    parser.supports_preludes = tokenizer.take_supports_preludes();
     parser.parse_stylesheet()
 }
 
@@ -76,6 +77,8 @@ struct CssParser {
     container_arc: Option<Arc<[ContainerQueryList]>>,
     scope_stack: Vec<crate::ast::ScopeBounds>,
     scope_arc: Option<Arc<[crate::ast::ScopeBounds]>>,
+    /// Source text of `@supports` preludes, keyed by at-keyword token index.
+    supports_preludes: Vec<(usize, String)>,
 }
 
 impl CssParser {
@@ -91,6 +94,7 @@ impl CssParser {
         Self {
             tokens,
             pos: 0,
+            supports_preludes: Vec::new(),
             viewport_w: viewport_w.max(1.0),
             viewport_h: viewport_h.max(1.0),
             layer_stack: Vec::new(),
@@ -459,7 +463,7 @@ impl CssParser {
         }
         let matched = match kw_lower.as_str() {
             "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
-            "supports" => supports_matches(&header_tokens),
+            "supports" => self.supports_matches(header_start - 1, &header_tokens),
             _ => false,
         };
         if matched {
@@ -578,6 +582,7 @@ impl CssParser {
 
             // Nested @media / @supports / @layer inside a style rule (CSS Nesting Module 1)
             if let Token::AtKeyword(kw) = self.peek().clone() {
+                let kw_index = self.pos;
                 self.advance();
                 let kw_lower = kw.to_ascii_lowercase();
                 let mut header_tokens = Vec::new();
@@ -607,7 +612,7 @@ impl CssParser {
                 }
                 let matched = match kw_lower.as_str() {
                     "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
-                    "supports" => supports_matches(&header_tokens),
+                    "supports" => self.supports_matches(kw_index, &header_tokens),
                     "layer" => true,
                     _ => false,
                 };
@@ -3839,8 +3844,18 @@ fn desugar_nested_selectors(parents: &[Selector], children: &[Selector]) -> Vec<
 /// `@supports`: the engine accepts almost every property it parses, so a plain condition
 /// matches; a condition that starts with `not` is taken as "the fallback branch" and
 /// skipped, which is what Chrome does for the features pages usually test for.
-fn supports_matches(tokens: &[Token]) -> bool {
-    !matches!(tokens.first(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("not"))
+impl CssParser {
+    /// Evaluates the `@supports` rule whose at-keyword is token `kw_index`, from its
+    /// source text when the tokenizer kept it (CSS Conditional 3 §6).
+    fn supports_matches(&self, kw_index: usize, tokens: &[Token]) -> bool {
+        if let Ok(i) = self.supports_preludes.binary_search_by_key(&kw_index, |(k, _)| *k) {
+            let cvs = crate::cssom::syntax::parse_components(&self.supports_preludes[i].1);
+            return crate::cssom::supports::evaluate(&cvs) == Some(true);
+        }
+        // A sub-parser over a token slice has no source text: keep the rule unless it
+        // is a negation.
+        !matches!(tokens.first(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("not"))
+    }
 }
 
 /// The text of an `@container` prelude, for [`parse_container_query`]. Comparison

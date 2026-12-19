@@ -10,12 +10,16 @@ pub struct CssTokenizer<'a> {
     pending: Vec<Token>,
     /// Inside a `unicode-range` declaration, where `U+0-7F` style ranges are single tokens.
     in_unicode_range: bool,
+    /// The raw prelude text of each `@supports` rule, keyed by the index of its
+    /// at-keyword in [`Self::tokenize_all_spanned`]'s output. Feature queries need
+    /// the exact source (units, functions) that the lossy token stream drops.
+    supports_preludes: Vec<(usize, String)>,
 }
 
 impl<'a> CssTokenizer<'a> {
     /// Creates a new `CssTokenizer` for the given input.
     pub fn new(input: &'a str) -> Self {
-        Self { input, pos: 0, pending: Vec::new(), in_unicode_range: false }
+        Self { input, pos: 0, pending: Vec::new(), in_unicode_range: false, supports_preludes: Vec::new() }
     }
 
     fn remaining(&self) -> &'a str {
@@ -35,6 +39,44 @@ impl<'a> CssTokenizer<'a> {
             }
             return rem.starts_with(':');
         }
+    }
+
+    /// The source text from the current position to the `{` or `;` that ends an
+    /// at-rule prelude, skipping strings, comments and bracketed groups.
+    fn raw_prelude(&self) -> &'a str {
+        let rem = self.remaining();
+        let bytes = rem.as_bytes();
+        let mut depth = 0usize;
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 1,
+                q @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != q && bytes[i] != b'\n' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => match rem[i + 2..].find("*/") {
+                    Some(end) => i += end + 3,
+                    None => return rem,
+                },
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.saturating_sub(1),
+                b'{' | b';' if depth == 0 => return &rem[..i],
+                _ => {}
+            }
+            i += 1;
+        }
+        rem
+    }
+
+    /// Takes the `@supports` preludes recorded by [`Self::tokenize_all_spanned`].
+    pub fn take_supports_preludes(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.supports_preludes)
     }
 
     fn peek_char(&self) -> Option<char> {
@@ -560,6 +602,12 @@ impl<'a> CssTokenizer<'a> {
         loop {
             let (tok, ws) = self.next_token_spanned();
             let is_eof = tok == Token::Eof;
+            if let Token::AtKeyword(name) = &tok
+                && name.eq_ignore_ascii_case("supports")
+                && self.pending.is_empty()
+            {
+                self.supports_preludes.push((tokens.len(), self.raw_prelude().to_string()));
+            }
             tokens.push((tok, ws));
             if is_eof {
                 break;
