@@ -16,10 +16,72 @@ const PRINTABLE_ASCII_MASK: u128 = (1u128 << (0x7F - 0x20)) - 1;
 /// A shaped run's cache key: the text and whether it was shaped right-to-left.
 type ShapeKey = (Box<str>, bool);
 
+/// Parsed fontdue faces by (hash, length, collection index) of their sfnt bytes, most
+/// recently used last. fontdue builds every glyph outline when it parses a face, which
+/// is most of a face's load time, so a face loaded again (the same web font on the next
+/// page of a site, the same file under two family names) reuses the parse.
+struct InnerCache {
+    entries: Vec<(InnerKey, Arc<InnerFont>)>,
+    budget_bytes: usize,
+}
+
+type InnerKey = (u64, usize, u32);
+
+/// The parsed outlines take several times the file's size.
+const INNER_CACHE_COST_PER_BYTE: usize = 6;
+
+impl InnerCache {
+    const fn new(budget_bytes: usize) -> Self {
+        Self { entries: Vec::new(), budget_bytes }
+    }
+
+    fn get(&mut self, key: InnerKey) -> Option<Arc<InnerFont>> {
+        let pos = self.entries.iter().position(|(k, _)| *k == key)?;
+        let entry = self.entries.remove(pos);
+        let inner = entry.1.clone();
+        self.entries.push(entry);
+        Some(inner)
+    }
+
+    /// Adds a parse (unless another thread added the same one meanwhile) and drops the
+    /// least recently used parses past the budget; the newest always stays.
+    fn insert(&mut self, key: InnerKey, inner: Arc<InnerFont>) -> Arc<InnerFont> {
+        if let Some(existing) = self.get(key) {
+            return existing;
+        }
+        self.entries.push((key, inner.clone()));
+        let cost = |e: &[(InnerKey, Arc<InnerFont>)]| e.iter().map(|((_, len, _), _)| len * INNER_CACHE_COST_PER_BYTE).sum::<usize>();
+        while self.entries.len() > 1 && cost(&self.entries) > self.budget_bytes {
+            self.entries.remove(0);
+        }
+        inner
+    }
+}
+
+static INNER_CACHE: Mutex<InnerCache> = Mutex::new(InnerCache::new(24 * 1024 * 1024));
+
+fn inner_key(data: &[u8], collection_index: u32) -> InnerKey {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    (h.finish(), data.len(), collection_index)
+}
+
+fn shared_inner(data: &[u8], settings: FontSettings) -> Result<Arc<InnerFont>, &'static str> {
+    let key = inner_key(data, settings.collection_index);
+    if let Some(inner) = INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return Ok(inner);
+    }
+    // Parsed outside the lock: faces from different threads parse in parallel.
+    let inner = Arc::new(InnerFont::from_bytes(data, settings)?);
+    Ok(INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, inner))
+}
+
 /// A parsed TrueType/OpenType vector font with raw sfnt bytes for OpenType shaping
 /// (`rustybuzz`) and internal rasterized glyph caches.
 pub struct Font {
-    inner: InnerFont,
+    /// Shared between faces parsed from the same bytes (see [`shared_inner`]).
+    inner: Arc<InnerFont>,
     raw_bytes: Arc<Vec<u8>>,
     units_per_em: f32,
     /// Bit `(b - 0x20)` set iff this face defines a glyph for printable ASCII `b`.
@@ -82,7 +144,7 @@ impl Font {
             collection_index,
             ..FontSettings::default()
         };
-        let inner = InnerFont::from_bytes(data, settings)?;
+        let inner = shared_inner(data, settings)?;
         let axes: Vec<Axis> = ttf_parser::Face::parse(data, collection_index)
             .map(|f| {
                 f.variation_axes()
@@ -482,4 +544,56 @@ pub struct Axis {
     pub min: f32,
     pub default: f32,
     pub max: f32,
+}
+
+#[cfg(test)]
+mod shared_parse_tests {
+    use super::*;
+
+    const FACE: &[u8] = include_bytes!("../assets/default_font.ttf");
+
+    fn parse() -> Arc<InnerFont> {
+        Arc::new(InnerFont::from_bytes(FACE, FontSettings::default()).expect("face"))
+    }
+
+    #[test]
+    fn same_bytes_share_one_parse() {
+        let mut cache = InnerCache::new(64 * 1024 * 1024);
+        let key = inner_key(FACE, 0);
+        let first = cache.insert(key, parse());
+        let again = cache.get(key).expect("cached");
+        assert!(Arc::ptr_eq(&first, &again));
+        // A second parse of the same bytes added later keeps the first.
+        let kept = cache.insert(key, parse());
+        assert!(Arc::ptr_eq(&first, &kept));
+    }
+
+    #[test]
+    fn other_bytes_and_indices_are_separate_entries() {
+        let mut changed = FACE.to_vec();
+        changed.push(0);
+        assert_ne!(inner_key(FACE, 0), inner_key(&changed, 0));
+        assert_ne!(inner_key(FACE, 0), inner_key(FACE, 1));
+    }
+
+    #[test]
+    fn least_recently_used_parse_goes_past_the_budget() {
+        // Room for two parses of FACE.
+        let mut cache = InnerCache::new(FACE.len() * INNER_CACHE_COST_PER_BYTE * 2);
+        let (a, b, c) = ((1, FACE.len(), 0), (2, FACE.len(), 0), (3, FACE.len(), 0));
+        cache.insert(a, parse());
+        cache.insert(b, parse());
+        cache.get(a);
+        cache.insert(c, parse());
+        assert!(cache.get(b).is_none());
+        assert!(cache.get(a).is_some() && cache.get(c).is_some());
+    }
+
+    #[test]
+    fn faces_from_the_same_bytes_work() {
+        let a = Font::from_bytes(FACE).expect("face");
+        let b = Font::from_bytes(FACE).expect("face");
+        assert!(a.has_glyph('A') && b.has_glyph('A'));
+        assert_eq!(a.inner().units_per_em(), b.inner().units_per_em());
+    }
 }

@@ -27,6 +27,7 @@ pub use run::{
     rasterize_run, rasterize_run_directed, space_width,
 };
 pub use webfont::{
+    warm_web_font,
     WebFontCheck, check_web_font, register_local_alias, register_script_font, register_web_font, unregister_script_font,
 };
 pub use color_emoji_fonts::{

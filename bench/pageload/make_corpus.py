@@ -4,7 +4,7 @@
 Real sites cannot be fetched from the build machines, so the corpus is a set of pages
 shaped after real ones: the element counts, stylesheet sizes, script sizes and image
 counts sit near the HTTP Archive mobile medians (about 1,000 to 2,500 elements, 50 to
-150 KB of CSS, a few hundred KB of JavaScript, 20 to 60 images per page). Every page
+150 KB of CSS, a few hundred KB of JavaScript, 20 to 60 images, a few web fonts). Every page
 links its CSS, scripts and images as separate files so the network stage is measured
 too when the corpus is served over HTTP (see run.sh).
 
@@ -23,6 +23,23 @@ import shutil
 from PIL import Image, ImageDraw
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Web fonts: the app's own Geist faces (OFL), served as the pages' @font-face files, as
+# most real pages load three or four web font files.
+FONT_DIR = os.path.join(REPO, "android", "app", "src", "main", "res", "font")
+
+
+def web_fonts(site, weights):
+    """Copies Geist faces into the site and returns the @font-face rules."""
+    rules = []
+    for w, name in weights:
+        with open(os.path.join(FONT_DIR, f"geist_{name}.ttf"), "rb") as f:
+            write(f"{site}/fonts/geist-{name}.ttf", f.read())
+        rules.append(
+            f"@font-face{{font-family:'Geist';font-weight:{w};font-style:normal;font-display:swap;"
+            f"src:url(../fonts/geist-{name}.ttf) format('truetype')}}"
+        )
+    return "\n".join(rules) + "\nbody{font-family:Geist,Roboto,system-ui,sans-serif}\n"
 
 WORDS = (
     "india market policy cricket weather launch review science health travel music video "
@@ -327,12 +344,12 @@ def footer(rng):
 
 def news_page(rng):
     d = "news"
-    write(f"{d}/css/site.css", utility_css(rng, 900))
+    write(f"{d}/css/site.css", utility_css(rng, 900) + web_fonts(d, [(400, "regular"), (600, "semibold"), (700, "bold")]))
     write(f"{d}/js/vendor.js", bundle_js(rng, 1800, "vendor"))
     write(f"{d}/js/app.js", HYDRATE_JS)
     for i in range(48):
         write(f"{d}/img/s{i}.jpg", jpeg(rng, 320, 180))
-    h = [head("News - Top stories", ["css/site.css"]), "<body>", site_header(rng, "Daily News", 18)]
+    h = [head("News - Top stories", ["css/site.css"], '<link rel="preload" as="font" type="font/ttf" crossorigin href="fonts/geist-regular.ttf">'), "<body>", site_header(rng, "Daily News", 18)]
     h.append('<main class="container"><div class="row"><div class="col">')
     h.append(f'<h1 class="text-28">Top stories</h1><p class="card-meta" id="story-count"></p>')
     h.append('<section class="card hero"><img class="card-media" src="img/s0.jpg" width="320" height="180" alt="">'
@@ -408,7 +425,7 @@ def wiki_page(rng):
 
 def shop_page(rng):
     d = "shop"
-    write(f"{d}/css/site.css", utility_css(rng, 1400)
+    write(f"{d}/css/site.css", utility_css(rng, 1400) + web_fonts(d, [(400, "regular"), (500, "medium"), (700, "bold")])
           + ".product .price{font-size:18px;font-weight:700}.product .mrp{color:var(--muted);text-decoration:line-through;font-size:13px}"
           ".product .off{color:#188038;font-size:13px;font-weight:600}.stars{display:flex;gap:1px}.stars svg{width:14px;height:14px}"
           ".filters{flex:0 0 260px;padding:12px;border-right:1px solid var(--line)}.filters label{display:flex;gap:8px;align-items:center;padding:4px 0;font-size:14px}"
@@ -448,7 +465,7 @@ def shop_page(rng):
 
 def docs_page(rng):
     d = "docs"
-    write(f"{d}/css/site.css", utility_css(rng, 250)
+    write(f"{d}/css/site.css", utility_css(rng, 250) + web_fonts(d, [(400, "regular"), (600, "semibold")])
           + ".docs{display:flex}.docs nav{flex:0 0 260px;height:100vh;overflow:auto;position:sticky;top:56px;padding:12px;font-size:14px;border-right:1px solid var(--line)}"
           ".docs nav a{display:block;padding:3px 8px;color:var(--ink)}.docs article{flex:1;min-width:0;padding:16px 24px}"
           "pre{background:#0d1117;color:#c9d1d9;padding:12px;border-radius:8px;overflow:auto;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}"

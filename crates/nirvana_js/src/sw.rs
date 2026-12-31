@@ -275,7 +275,8 @@ pub fn install_service_worker_api(vm: &mut Vm, state: SwHostState) {
         vm.define(g, Rc::from("__nirvanaSwInterceptFetch"), Value::Object(f));
     }
 
-    let _ = vm.eval(SW_CLIENT_API_JS);
+    // Compiled once per thread, like the other preludes (not parsed again per realm).
+    let _ = crate::host::eval_cached_prelude!(vm, SW_CLIENT_API_JS, "nirvana:service_worker");
 }
 
 const SW_CLIENT_API_JS: &str = r#"

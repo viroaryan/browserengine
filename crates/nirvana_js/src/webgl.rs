@@ -362,7 +362,8 @@ pub fn install_webgl(vm: &mut Vm, state: WebGlHostState) {
         vm.define(g, Rc::from("__nirvanaGlCall"), Value::Object(f));
     }
 
-    let _ = vm.eval(WEBGL_JS);
+    // Compiled once per thread, like the other preludes (not parsed again per realm).
+    let _ = crate::host::eval_cached_prelude!(vm, WEBGL_JS, "nirvana:webgl");
 }
 
 const WEBGL_JS: &str = r#"

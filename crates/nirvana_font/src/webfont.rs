@@ -68,6 +68,15 @@ pub fn register_web_font(family: &str, weight: u16, italic: bool, bytes: &[u8]) 
     true
 }
 
+/// Decodes and parses web font bytes so that registering them later (on the thread that
+/// commits the page) finds the parse done (see `Font`'s shared parse cache). Meant for
+/// the threads that download fonts, so faces parse in parallel and off the commit.
+pub fn warm_web_font(bytes: &[u8]) {
+    if let Some(sfnt) = decode_web_font_bytes(bytes) {
+        let _ = Font::from_bytes(&sfnt);
+    }
+}
+
 /// Outcome of checking web font bytes before registering them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebFontCheck {

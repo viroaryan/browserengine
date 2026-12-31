@@ -632,7 +632,8 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
         vm.define(g, Rc::from("__nirvanaMainBcClose"), Value::Object(f));
     }
 
-    let _ = vm.eval(MAIN_WORKERS_JS);
+    // Compiled once per thread, like the other preludes (not parsed again per realm).
+    let _ = crate::host::eval_cached_prelude!(vm, MAIN_WORKERS_JS, "nirvana:workers");
 }
 
 const MAIN_WORKERS_JS: &str = r#"

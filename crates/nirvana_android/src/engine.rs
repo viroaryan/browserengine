@@ -7693,6 +7693,9 @@ fn fetch_web_fonts_from_sheets(
                         {
                             continue;
                         }
+                        // Parse here, on this download thread and in parallel with the
+                        // other faces: registering the face in the commit then reuses it.
+                        nirvana_font::warm_web_font(&r.body);
                         let tx = tx.lock().unwrap_or_else(|e| e.into_inner());
                         for (_, fam, w, it) in aliases.iter().filter(|(idx, ..)| *idx == i) {
                             let _ = tx.send((fam.clone(), *w, *it, r.body.clone()));

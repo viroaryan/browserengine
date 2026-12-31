@@ -866,7 +866,8 @@ pub fn install_storage_apis(vm: &mut Vm, state: StorageHostState) {
         vm.define(g, Rc::from("__nirvanaStorageMgrOp"), Value::Object(f));
     }
 
-    let _ = vm.eval(STORAGE_APIS_JS);
+    // Compiled once per thread, like the other preludes (not parsed again per realm).
+    let _ = crate::host::eval_cached_prelude!(vm, STORAGE_APIS_JS, "nirvana:storage_apis");
 }
 
 fn cursor_row_to_js(vm: &mut Vm, cid: u64, entry: &nirvana_storage::CursorEntry) -> Result<Value, Value> {

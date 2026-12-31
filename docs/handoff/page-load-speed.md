@@ -92,14 +92,37 @@ whole viewport a second time when image `load` events had changed nothing.
 Results: news raster per frame 32.5 -> 12.6 ms, feed first-paint raster 20.8 -> 9.5 ms;
 benchmark warm total 1,187 -> 1,078 ms (news 254 -> 180 ms), first paint 624 -> 612 ms.
 
+## Round 3 (Dec 31): script realm set-up and web fonts
+
+The corpus gained web fonts (news, shop and docs load two or three Geist faces through
+`@font-face`, news preloads one), as most real pages do. New baseline on main before
+the round (warm): first paint 656 ms, fully loaded 1,120 ms.
+
+- Four built-in scripts of every realm (IndexedDB and storage, WebGL, workers, service
+  worker client) went through `vm.eval`, so they were parsed and compiled again for
+  every page. They now use `eval_cached_prelude!` like the rest: realm set-up 34 -> 29 ms
+  (`examples/realm_bench.rs` times it).
+- fontdue builds every glyph outline when it parses a face, and every navigation
+  registered its web fonts again. `Font` now shares the fontdue parse (`Arc`) through a
+  process-wide LRU keyed by a hash of the sfnt bytes (budget 24 MB, counted as six times
+  the file size), and the font download threads parse each face as it lands
+  (`warm_web_font`), in parallel and off the commit. Same-site navigations reuse the
+  parse.
+
+Results (warm): first paint 656 -> 582 ms, fully loaded 1,120 -> 1,044 ms; commit on the
+web-font pages 44-54 -> 34-37 ms.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
   spa). Mostly the JS engine running the bundle (for the JS engine thread), plus a DOM
   clone and a stylesheet rebuild after scripts on the browser side.
-- Script realm set-up, warm: still about 31 ms per page (preludes run 18 ms, Rust host
-  set-up about 9 ms). Candidates: lazy install of rarely used APIs (Typed OM, canvas,
-  geometry), and the CSS property table `proxy_helpers` builds per realm (2.7 ms).
+- Script realm set-up, warm: about 29 ms per page after round 3, nearly all of it the
+  preludes running (VM speed). A spare realm built on an idle tick would take it off the
+  commit, but preludes read the URL and clock while they run (`isSecureContext`,
+  `window.origin`, `performance.timeOrigin` in webapi/mod.rs and dom_prelude.js) and
+  would need a reset hook, and the empty-tree DOM swap needs checking. Lazy install of
+  rarely used APIs (Typed OM, canvas, geometry) is the smaller option.
 - Raster (after round 2): feed frame after scripts still 19 ms; the frame after scripts
   re-rasterizes the whole viewport even when scripts changed nothing (wiki, shop, docs:
   5 to 7 ms each).
