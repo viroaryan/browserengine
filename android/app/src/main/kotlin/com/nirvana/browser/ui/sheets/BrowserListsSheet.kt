@@ -103,7 +103,7 @@ object BrowserListsSheet {
             val canBookmark = !currentTab.isOnHome && currentTab.url.isNotEmpty() &&
                 bookmarks.none { it.url == currentTab.url }
             f.action.visibility = if (canBookmark) View.VISIBLE else View.GONE
-            f.action.text = "Bookmark this page"
+            f.action.text = activity.getString(R.string.bookmark_this_page)
             f.action.setOnClickListener {
                 onAddBookmark()
                 f.dialog.dismiss()
@@ -143,7 +143,7 @@ object BrowserListsSheet {
         fun render() {
             f.body.removeAllViews()
             f.action.visibility = if (history.isEmpty()) View.GONE else View.VISIBLE
-            f.action.text = "Clear all"
+            f.action.text = activity.getString(R.string.clear_all)
             f.action.setTextColor(palette.dangerColor)
             f.action.setOnClickListener {
                 onClearAll()

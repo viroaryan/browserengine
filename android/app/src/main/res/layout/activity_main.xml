@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -35,7 +36,7 @@
                 android:layout_height="38dp"
                 android:clickable="true"
                 android:focusable="true"
-                android:contentDescription="Search engine and site information">
+                android:contentDescription="@string/cd_site_info">
 
                 <ImageView
                     android:id="@+id/ivEngineBadge"
@@ -79,7 +80,7 @@
                 android:layout_height="34dp"
                 android:padding="8dp"
                 android:visibility="gone"
-                android:contentDescription="Clear address"
+                android:contentDescription="@string/cd_clear_address"
                 android:src="@drawable/ic_close" />
         </LinearLayout>
 
@@ -89,7 +90,7 @@
             android:layout_height="42dp"
             android:clickable="true"
             android:focusable="true"
-            android:contentDescription="Tracker blocking">
+            android:contentDescription="@string/cd_tracker_blocking">
 
             <ImageView
                 android:id="@+id/ivShield"
@@ -121,7 +122,7 @@
             android:layout_height="42dp"
             android:clickable="true"
             android:focusable="true"
-            android:contentDescription="Open tabs">
+            android:contentDescription="@string/cd_open_tabs">
 
             <TextView
                 android:id="@+id/tvTabCount"
@@ -129,7 +130,7 @@
                 android:layout_height="21dp"
                 android:layout_gravity="center"
                 android:gravity="center"
-                android:text="1"
+                tools:text="1"
                 android:textColor="@color/text_primary"
                 android:textSize="11sp" />
         </FrameLayout>
@@ -139,7 +140,7 @@
             android:layout_width="42dp"
             android:layout_height="42dp"
             android:background="@android:color/transparent"
-            android:contentDescription="Menu"
+            android:contentDescription="@string/cd_menu"
             android:src="@drawable/ic_more" />
     </LinearLayout>
 
@@ -162,7 +163,7 @@
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@android:color/transparent"
-            android:hint="Find in page"
+            android:hint="@string/find_in_page_hint"
             android:imeOptions="actionSearch"
             android:inputType="text"
             android:singleLine="true"
@@ -174,7 +175,7 @@
             android:id="@+id/tvFindCount"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="0/0"
+            tools:text="0/0"
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:layout_marginEnd="8dp" />
@@ -185,7 +186,7 @@
             android:layout_height="40dp"
             android:padding="9dp"
             android:scaleType="fitCenter"
-            android:contentDescription="Previous match"
+            android:contentDescription="@string/cd_previous_match"
             android:src="@drawable/ic_arrow_up"
             android:background="?attr/selectableItemBackgroundBorderless" />
 
@@ -195,7 +196,7 @@
             android:layout_height="40dp"
             android:padding="9dp"
             android:scaleType="fitCenter"
-            android:contentDescription="Next match"
+            android:contentDescription="@string/cd_next_match"
             android:src="@drawable/ic_arrow_down"
             android:background="?attr/selectableItemBackgroundBorderless" />
 
@@ -205,7 +206,7 @@
             android:layout_height="40dp"
             android:padding="9dp"
             android:scaleType="fitCenter"
-            android:contentDescription="Close find in page"
+            android:contentDescription="@string/cd_close_find"
             android:src="@drawable/ic_close"
             android:background="?attr/selectableItemBackgroundBorderless" />
     </LinearLayout>
@@ -280,7 +281,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="7dp"
-                                android:text="Private"
+                                android:text="@string/private_badge"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp" />
                         </LinearLayout>
@@ -292,14 +293,14 @@
                         android:layout_height="56dp"
                         android:layout_marginTop="40dp"
                         android:src="@drawable/ic_nirvana_emblem"
-                        android:contentDescription="Nirvana" />
+                        android:contentDescription="@string/app_name" />
 
                     <TextView
                         android:id="@+id/tvHomeBrand"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="Nirvana"
+                        android:text="@string/app_name"
                         android:textColor="@color/text_primary" />
 
                     <TextView
@@ -307,7 +308,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:text="A browser engine built from scratch"
+                        android:text="@string/home_tagline"
                         android:textColor="@color/text_secondary" />
 
                     <LinearLayout
@@ -328,7 +329,7 @@
                             android:layout_height="42dp"
                             android:clickable="true"
                             android:focusable="true"
-                            android:contentDescription="Choose search engine">
+                            android:contentDescription="@string/cd_choose_search_engine">
 
                             <ImageView
                                 android:id="@+id/ivHomeSearchIcon"
@@ -346,7 +347,7 @@
                             android:layout_marginStart="6dp"
                             android:maxLines="1"
                             android:ellipsize="end"
-                            android:text="Search or type a web address"
+                            android:text="@string/omnibox_hint"
                             android:textColor="@color/text_secondary" />
 
                         <ImageView
@@ -410,7 +411,7 @@
                                 android:id="@+id/tvHomeShieldTitle"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Tracker blocking is on"
+                                android:text="@string/tracker_blocking_on"
                                 android:textColor="@color/text_primary" />
 
                             <TextView
@@ -418,7 +419,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
-                                android:text="No ads or trackers blocked yet"
+                                android:text="@string/trackers_none_blocked"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
 
@@ -490,7 +491,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Back"
+                    android:contentDescription="@string/cd_back"
                     android:src="@drawable/ic_back" />
 
                 <ImageButton
@@ -499,7 +500,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Forward"
+                    android:contentDescription="@string/cd_forward"
                     android:src="@drawable/ic_forward" />
 
                 <ImageButton
@@ -508,7 +509,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Start page"
+                    android:contentDescription="@string/cd_start_page"
                     android:src="@drawable/ic_home" />
 
                 <ImageButton
@@ -517,7 +518,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Bookmark"
+                    android:contentDescription="@string/cd_bookmark"
                     android:src="@drawable/ic_star_outline" />
 
                 <ImageButton
@@ -526,7 +527,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Reload"
+                    android:contentDescription="@string/cd_reload"
                     android:src="@drawable/ic_refresh" />
             </LinearLayout>
         </LinearLayout>

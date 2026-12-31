@@ -38,7 +38,7 @@ object TabSwitcherSheet {
         val title = if (tabs.size == 1) "1 tab" else "${tabs.size} tabs"
         val f = BrowserListsSheet.frame(activity, palette, title, fullHeight = tabs.size > 2)
         f.action.visibility = View.VISIBLE
-        f.action.text = "New private tab"
+        f.action.text = activity.getString(R.string.new_private_tab)
         f.action.setOnClickListener {
             f.dialog.dismiss()
             callbacks.onNewTab(true)

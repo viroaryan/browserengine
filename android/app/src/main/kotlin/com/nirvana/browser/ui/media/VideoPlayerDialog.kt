@@ -663,13 +663,13 @@ object VideoPlayerDialog {
                 Type.apply(this, TextRole.HEADLINE)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                text = "This video can't be played here"
+                text = activity.getString(R.string.video_error_title)
             })
             val detail = TextView(activity).apply {
                 Type.apply(this, TextRole.SUPPORTING)
                 setTextColor(0xB3FFFFFF.toInt())
                 gravity = Gravity.CENTER
-                text = "The format or the site's protection isn't supported by the built-in player."
+                text = activity.getString(R.string.video_error_detail)
                 setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 18))
             }
             errorDetailView = detail
@@ -681,7 +681,7 @@ object VideoPlayerDialog {
             actions.addView(TextView(activity).apply {
                 Type.apply(this, TextRole.LABEL)
                 setTextColor(Color.WHITE)
-                text = "Retry"
+                text = activity.getString(R.string.video_retry)
                 gravity = Gravity.CENTER
                 setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 12))
                 background = Ui.rounded(0x33FFFFFF, Ui.dp(activity, 22).toFloat())
@@ -709,7 +709,7 @@ object VideoPlayerDialog {
             actions.addView(TextView(activity).apply {
                 Type.apply(this, TextRole.LABEL)
                 setTextColor(Color.BLACK)
-                text = "Open in another app"
+                text = activity.getString(R.string.video_open_external)
                 gravity = Gravity.CENTER
                 setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 12))
                 background = Ui.rounded(Color.WHITE, Ui.dp(activity, 22).toFloat())
@@ -831,7 +831,7 @@ object VideoPlayerDialog {
             spinner.visibility = View.GONE
             video.visibility = View.INVISIBLE
             if (!detail.isNullOrBlank()) {
-                errorDetailView?.text = "Playback failed ($detail). You can retry or open externally."
+                errorDetailView?.text = activity.getString(R.string.video_error_failed, detail)
             }
             errorPanel?.visibility = View.VISIBLE
         }

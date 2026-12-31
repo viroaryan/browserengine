@@ -529,7 +529,7 @@ class SettingsActivity : AppCompatActivity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 60 + p * 10
-                    value.text = "$pct%"
+                    value.text = getString(R.string.percent_value, pct)
                     sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * pct / 100f)
                     if (fromUser) prefs.textZoomPercent = pct
                 }
@@ -598,7 +598,7 @@ class SettingsActivity : AppCompatActivity() {
             if (visibleInSection > 0) anyVisible = true
         }
         column.findViewWithTag<TextView>("empty")?.apply {
-            text = "No settings match “$query”"
+            text = getString(R.string.settings_no_match, query)
             visibility = if (anyVisible) View.GONE else View.VISIBLE
         }
     }

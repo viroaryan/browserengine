@@ -1160,7 +1160,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // The native session is the source of truth for the badge; never under-report the model.
-        tvTabCount.text = maxOf(tabs.size, nirvanaView.tabCount()).toString()
+        tvTabCount.text = getString(R.string.count_value, maxOf(tabs.size, nirvanaView.tabCount()))
         val canGoBack = tab.backStack.isNotEmpty() || !tab.isOnHome
         btnBack.isEnabled = canGoBack
         btnBack.alpha = if (canGoBack) 1.0f else 0.32f
@@ -1698,6 +1698,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         findInPageBar.visibility = View.VISIBLE
+        tvFindCount.text = getString(R.string.find_count, 0, 0)
         etFindQuery.requestFocus()
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.showSoftInput(etFindQuery, 0) // explicit: the user opened find
@@ -1707,16 +1708,16 @@ class MainActivity : AppCompatActivity() {
         val q = etFindQuery.text.toString().trim()
         if (q.isEmpty()) {
             lastFindTotal = 0
-            tvFindCount.text = "0/0"
+            tvFindCount.text = getString(R.string.find_count, 0, 0)
             return
         }
         val total = nirvanaView.engine.findInPage(q, findMatchIndex)
         lastFindTotal = total
         if (total == 0) {
-            tvFindCount.text = "0/0"
+            tvFindCount.text = getString(R.string.find_count, 0, 0)
         } else {
             val dispIdx = (findMatchIndex % total) + 1
-            tvFindCount.text = "$dispIdx/$total"
+            tvFindCount.text = getString(R.string.find_count, dispIdx, total)
             nirvanaView.requestRender()
         }
     }
