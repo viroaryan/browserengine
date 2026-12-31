@@ -158,3 +158,11 @@ before: the private marker loaded), unit test in `nirvana_net/tests/isolation_te
   parsing in `nirvana_font`/`nirvana_glyph`; the maintained successors are HarfRust and
   skrifa/read-fonts, a font-stream decision) and `paste` (a build-time macro inside the
   AVIF decoder `sqzer-rav1d`, no runtime code). CI now runs `cargo audit` on every push.
+
+## Round 14: site isolation, end to end
+
+New `nirvana_android/tests/site_isolation_test.rs` with real loopback servers:
+localStorage and IndexedDB stay with their origin (another port reads nothing),
+cookies (Set-Cookie and `document.cookie`) go only to the host that set them, and
+private tabs share no cookies or storage with normal tabs in either direction. All
+held; the tests keep it that way.
