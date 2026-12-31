@@ -1,5 +1,6 @@
 package com.nirvana.browser.engine
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -887,6 +888,8 @@ class NirvanaView @JvmOverloads constructor(
     // accessibility event that a plain View sends.
     override fun performClick(): Boolean = super.performClick()
 
+    // performClick() runs from the gesture detector's onSingleTapUp, which lint can't follow.
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val handled = gestureDetector.onTouchEvent(event)
         return handled || super.onTouchEvent(event)

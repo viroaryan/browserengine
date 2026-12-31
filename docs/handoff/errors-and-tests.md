@@ -64,3 +64,20 @@ is off. The first debug run: 3,522 pass, 1 fail, 4 test files aborted.
 | After round 2 | Debug build | Release build |
 |---|---|---|
 | tests | 3,566 pass, 0 fail (was 3,522 / 1 fail / 4 aborts) | unchanged, all pass |
+
+## Round 3: docs, fuzz targets, Android lint
+
+- Rustdoc: 35 warnings → 0 (links to private or renamed items, `<textarea>`-style HTML
+  in doc comments, bare URLs, an ambiguous `format` link). CI builds the docs with
+  `RUSTDOCFLAGS=-D warnings` in the debug job.
+- Fuzz targets (`fuzz/`, owned by the fuzzing stream): `url_parse` had a clippy error,
+  now clean; all five targets pass `cargo clippy -- -D warnings`.
+- Android lint (first run ever, in CI): 0 errors, 117 warnings. Fixed the real ones: the
+  start-page backdrop built a new gradient shader on every frame; taps on the page never
+  sent the accessibility click event; the URL and find fields offered autofill; a
+  decorative icon was read out by TalkBack; font attributes flagged per API level.
+  Three lint findings are false positives and carry a reasoned `@SuppressLint`
+  (`InlineVideoLayer` is built only in code; two touch handlers that pass clicks on).
+- Lint left for round 4: 52 hard-coded or concatenated UI strings (not translatable), 26
+  unused resources (for the dead-code stream), 10 outdated AndroidX/media3 versions,
+  target SDK 35 (Play needs 36 for updates from 31 Aug 2026), and small layout ones.
