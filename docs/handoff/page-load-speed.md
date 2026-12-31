@@ -275,6 +275,25 @@ ms, feed 9.7 -> 7.8 ms; feed layout after scripts 11.5 -> 9.5 ms.
 Result: decoding the 118 corpus JPEGs (best of 15) about 102 -> 90 ms (-12%). The images
 decode on the subresource workers, so a page's first paint gains about a millisecond.
 
+## Round 12 (Dec 31): CSS text produced by var() is parsed once per thread
+
+On the app-style page (spa, Tailwind-like custom properties), style recalculation after
+scripts spent most of `apply_decl_with_vars_inner` in `parse_inline_declarations`: every
+`var()` value was substituted to text and that text tokenized and parsed again, for each
+of 4.5k elements (3.5k parses for one pass). The same few texts repeat on thousands of
+elements. `parse_substituted_declarations` (compute.rs) keeps the parsed declarations
+per thread, keyed by the exact text, in an `Rc<[Declaration]>`, cleared at 4,096 texts.
+The parse is a pure function of the text, so results are the same.
+
+Result (spa, warm): style pass instructions 333M -> 241M (-28%, callgrind); post-script
+style 39.4 -> 29.9 ms (median of 4 interleaved A/B runs), page total about 195 -> 186 ms.
+Pages without var()-heavy CSS are unchanged. Pixel hashes on 6 pages x 3 scroll
+positions are identical. Test: `substituted_declaration_cache_tests`.
+
+Also tried and dropped: borrowing each box's style in layout (`prepare_frame`,
+`block.rs` child styles) instead of cloning it. Wall time looked 5-10% better, but
+callgrind showed the same instruction count (175.6M both), so it was noise.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
@@ -291,4 +310,7 @@ decode on the subresource workers, so a page's first paint gains about a millise
 - Fonts: fontdue builds every glyph outline when a face loads (`Font::from_bytes`), so
   each new face (bold, mono, a web font) costs a full parse; the system font list takes
   about 570M instructions at start (now in the start-up warm-up).
+- Style with var(): what is left in `apply_decl_with_vars_inner` on spa is
+  `apply_declaration` (79M), `expand_vars_to_css` (21M) and `contains("var(")` scans
+  (20M, 126k calls).
 - Layout: 34 ms on the encyclopedia page (6.5k nodes, floats, tables).
