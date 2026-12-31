@@ -336,7 +336,7 @@ fn check_insert(vm: &mut Vm, h: &DomHandle, parent: NodeId, node: NodeId, child:
     }
 }
 
-fn mark(handle: &DomHandle) {
+pub(crate) fn mark(handle: &DomHandle) {
     *handle.mutated.borrow_mut() = true;
     handle.dom_version.set(handle.dom_version.get().wrapping_add(1));
 }
@@ -690,9 +690,6 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         });
         m.push(("__nirvanaResetControl", f));
     }
-    let noop = host_fn(vm, "focus", 0, |_, _, _, _| Ok(Value::Undefined));
-    m.push(("focus", noop));
-    m.push(("blur", noop));
 
     // ---- accessors ----------------------------------------------------------------
     let get_tc = {

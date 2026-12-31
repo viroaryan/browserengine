@@ -63,6 +63,31 @@ Fakes made real:
 Tests: nirvana_js/tests/form_validation_test.rs (9).
 Known gap: `<select>` selectedness is still the `selected` attribute (no default vs current).
 
+## Round 3 (Dec 31)
+Fakes made real / dead code wired:
+- `focus()` / `blur()` were native no-ops and `document.activeElement` was always `<body>`.
+  Now the prelude moves the DOM focus (`ElementState.focused`, via `__nirvanaSetFocused`)
+  for focusable areas only, firing blur/focusout then focus/focusin with `relatedTarget`;
+  `activeElement` reads it. The engine syncs both ways each frame and after
+  `evaluate_js` (`sync_focus_with_script`), so typing goes into the field script focused.
+- `document.execCommand` / `queryCommandSupported/Enabled/State/Value` (were `false`):
+  wired to the unused `nirvana_dom::RichEditor` (`nirvana_js/src/dom/editing.rs`): the page
+  tree and the document selection go into the editor for the call and come back with the
+  moved selection; works inside `contenteditable` hosts; fires `input`. Undo/redo report
+  unsupported (needs a history kept between calls).
+- `ElementInternals` (was a plain object, always valid, setters no-ops): real interface for
+  form-associated custom elements: setFormValue (string or FormData) joins the form entry
+  list, setValidity flags/message (TypeError without a message), validity/validationMessage/
+  willValidate, check/reportValidity firing `invalid`; form.checkValidity includes them.
+  NotSupportedError for non-form-associated elements and a second attachInternals.
+- `new FormData(form)` built its own partial list (no disabled/fieldset/select/submitter
+  rules); it now uses the DOM layer's entry list (`__nirvanaFormEntries`).
+Tests: nirvana_js focus_test (3), exec_command_test (4), element_internals_test (3);
+nirvana_android script_focus_test (1).
+Found: a tapped `method=post` form is submitted as a GET with the fields in the URL
+(interaction.rs build_form_submit_url ignores method) and script POST submit is dropped.
+Next round.
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

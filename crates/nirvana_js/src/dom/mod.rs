@@ -1,6 +1,7 @@
 //! Modular DOM bindings with per-realm `NodeId -> JsObject` wrapper identity caching.
 
 pub mod document;
+pub(crate) mod editing;
 pub mod element;
 pub mod extras;
 pub mod range;

@@ -1080,21 +1080,77 @@
     }
     return installShadowRoot(host, mode, init, null);
   });
+  // ---- ElementInternals (HTML §4.13.7.2): form-associated custom elements take part in
+  // form submission (setFormValue) and constraint validation (setValidity).
+  var internalsOf = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var VALIDITY_FLAGS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort',
+    'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
+  function isFormAssociated(el) {
+    var reg = g.customElements, C = reg && typeof reg.get === 'function' ? reg.get(el.localName || el.tagName.toLowerCase()) : null;
+    return !!(C && C.formAssociated);
+  }
+  function ElementInternals() { throw new TypeError('Illegal constructor'); }
+  g.ElementInternals = ElementInternals;
+  function needFA(st, what) {
+    if (!isFormAssociated(st.host)) throw new g.DOMException("Failed to execute '" + what + "' on 'ElementInternals': The target element is not a form-associated custom element.", 'NotSupportedError');
+  }
+  function faceWillValidate(host) {
+    return !host.hasAttribute('disabled') && !host.hasAttribute('readonly') &&
+      !(host.closest && (host.closest('datalist') || host.closest('fieldset[disabled]')));
+  }
+  function faceValid(st) {
+    if (!faceWillValidate(st.host)) return true;
+    return !VALIDITY_FLAGS.some(function (k) { return st.flags[k]; });
+  }
+  function faceCheck(st) {
+    if (faceValid(st)) return true;
+    st.host.dispatchEvent(new g.Event('invalid', { cancelable: true }));
+    return false;
+  }
+  var EIP = ElementInternals.prototype;
+  function ist(self) { var st = internalsOf && internalsOf.get(self); if (!st) throw new TypeError('Illegal invocation'); return st; }
+  Object.defineProperty(EIP, 'shadowRoot', { get: function () { var h = ist(this).host; return h.shadowRoot || null; }, configurable: true });
+  Object.defineProperty(EIP, 'form', { get: function () { var st = ist(this); needFA(st, 'form'); return st.host.closest ? st.host.closest('form') : null; }, configurable: true });
+  Object.defineProperty(EIP, 'states', { get: function () { return ist(this).states; }, configurable: true });
+  Object.defineProperty(EIP, 'willValidate', { get: function () { var st = ist(this); needFA(st, 'willValidate'); return faceWillValidate(st.host); }, configurable: true });
+  Object.defineProperty(EIP, 'validity', { get: function () {
+    var st = ist(this); needFA(st, 'validity');
+    var o = Object.create(g.ValidityState ? g.ValidityState.prototype : Object.prototype);
+    VALIDITY_FLAGS.forEach(function (k) { Object.defineProperty(o, k, { value: !!st.flags[k], enumerable: true }); });
+    Object.defineProperty(o, 'valid', { value: faceValid(st), enumerable: true });
+    return o;
+  }, configurable: true });
+  Object.defineProperty(EIP, 'validationMessage', { get: function () { var st = ist(this); needFA(st, 'validationMessage'); return faceValid(st) ? '' : st.message; }, configurable: true });
+  Object.defineProperty(EIP, 'labels', { get: function () { var h = ist(this).host; return h.id ? doc.querySelectorAll('label[for="' + h.id + '"]') : []; }, configurable: true });
+  EIP.setFormValue = function (value, state) {
+    var st = ist(this); needFA(st, 'setFormValue');
+    st.value = value; st.state = arguments.length > 1 ? state : value;
+  };
+  EIP.setValidity = function (flags, message, anchor) {
+    var st = ist(this); needFA(st, 'setValidity');
+    var f = {}, any = false;
+    VALIDITY_FLAGS.forEach(function (k) { f[k] = !!(flags && flags[k]); if (f[k]) any = true; });
+    if (any && (message === undefined || String(message) === '')) {
+      throw new TypeError("Failed to execute 'setValidity' on 'ElementInternals': The second argument should not be empty if one or more flags in the first argument are true.");
+    }
+    st.flags = f; st.message = any ? String(message) : ''; st.anchor = anchor || null;
+  };
+  EIP.checkValidity = function () { var st = ist(this); needFA(st, 'checkValidity'); return faceCheck(st); };
+  EIP.reportValidity = function () {
+    var st = ist(this); needFA(st, 'reportValidity');
+    var ok = faceCheck(st);
+    if (!ok) { var t = st.anchor || st.host; if (typeof t.focus === 'function') t.focus(); }
+    return ok;
+  };
+  g.__nirvanaFaceState = function (el) { return internalsOf ? internalsOf.get(el && el.__nirvanaInternals) : null; };
   def(HP, 'attachInternals', function () {
     var host = this;
+    if (host.__nirvanaInternals) throw new g.DOMException("Failed to execute 'attachInternals' on 'HTMLElement': ElementInternals for the specified element was already attached.", 'NotSupportedError');
     ensureDeclarativeShadowRoot(host);
-    return {
-      shadowRoot: host.shadowRoot || null,
-      form: host.closest ? host.closest('form') : null,
-      states: new Set(),
-      validity: { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false },
-      validationMessage: '',
-      willValidate: false,
-      setFormValue: function () {},
-      setValidity: function () {},
-      checkValidity: function () { return true; },
-      reportValidity: function () { return true; }
-    };
+    var obj = Object.create(EIP);
+    if (internalsOf) internalsOf.set(obj, { host: host, flags: {}, message: '', anchor: null, value: null, state: null, states: new Set() });
+    Object.defineProperty(host, '__nirvanaInternals', { value: obj, configurable: true });
+    return obj;
   });
   getter(EP, 'shadowRoot', function () {
     ensureDeclarativeShadowRoot(this);
@@ -1334,6 +1390,51 @@
       }
     });
   });
+  // ---- Focus (HTML §6.6): focus()/blur() move the DOM focus and fire blur/focusout on the
+  // old element, then focus/focusin on the new one. Only focusable areas take focus.
+  function isFocusable(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (el.hasAttribute('disabled') && /^(input|select|textarea|button|fieldset|optgroup|option)$/i.test(el.tagName)) return false;
+    if (el.closest && el.closest('[inert]')) return false;
+    var t = el.tagName.toLowerCase();
+    if (t === 'input') return String(el.getAttribute('type') || '').toLowerCase() !== 'hidden';
+    if (/^(select|textarea|button|iframe|summary)$/.test(t)) return true;
+    if ((t === 'a' || t === 'area') && el.hasAttribute('href')) return true;
+    if (el.hasAttribute('tabindex') && !isNaN(parseInt(el.getAttribute('tabindex'), 10))) return true;
+    var ce = el.getAttribute('contenteditable');
+    if (ce !== null && String(ce).toLowerCase() !== 'false') return true;
+    if (t === 'dialog' || (t === 'video' || t === 'audio') && el.hasAttribute('controls')) return true;
+    return false;
+  }
+  function focusEvent(type, bubbles, related) {
+    var E = g.FocusEvent || g.Event;
+    return new E(type, { bubbles: bubbles, composed: true, relatedTarget: related || null });
+  }
+  function moveFocus(to) {
+    var from = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
+    if (from === to) return;
+    if (typeof g.__nirvanaSetFocused === 'function') g.__nirvanaSetFocused(to);
+    if (from && from.isConnected !== false) {
+      from.dispatchEvent(focusEvent('blur', false, to));
+      from.dispatchEvent(focusEvent('focusout', true, to));
+    }
+    if (to) {
+      to.dispatchEvent(focusEvent('focus', false, from));
+      to.dispatchEvent(focusEvent('focusin', true, from));
+    }
+  }
+  g.__nirvanaMoveFocus = moveFocus;
+  EP.focus = function () {
+    var target = this;
+    // A focusable descendant of a non-focusable `delegatesFocus` host is not modelled;
+    // a non-focusable element simply does not take focus.
+    if (!isFocusable(target)) return;
+    moveFocus(target);
+  };
+  EP.blur = function () {
+    var cur = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
+    if (cur === this) moveFocus(null);
+  };
   def(HP, 'click', function () {
     var e = new g.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
     return this.dispatchEvent(e);
@@ -1504,6 +1605,11 @@
     formControls(form).forEach(function (el) {
       if (!checkOne(el)) { ok = false; if (!first) first = el; }
     });
+    var all = form.querySelectorAll('*');
+    for (var i = 0; i < all.length; i++) {
+      var st = all[i].__nirvanaInternals && g.__nirvanaFaceState(all[i]);
+      if (st && isFormAssociated(all[i]) && !faceCheck(st)) { ok = false; if (!first) first = st.anchor || all[i]; }
+    }
     if (report && first && typeof first.focus === 'function') first.focus();
     return ok;
   }
@@ -1609,6 +1715,16 @@
   // The form data set (HTML "constructing the entry list"), as [name, value] pairs.
   function formEntries(form, submitter) {
     var out = [];
+    // Form-associated custom elements submit what they gave setFormValue().
+    var all = form.querySelectorAll('*');
+    for (var fi = 0; fi < all.length; fi++) {
+      var fe = all[fi], fst = fe.__nirvanaInternals && g.__nirvanaFaceState(fe);
+      if (!fst || !isFormAssociated(fe) || fe.hasAttribute('disabled')) continue;
+      var fname = fe.getAttribute('name'), fv = fst.value;
+      if (fv === null || fv === undefined) continue;
+      if (g.FormData && fv instanceof g.FormData) { fv.forEach(function (v, k) { out.push([k, String(v)]); }); continue; }
+      if (fname) out.push([fname, String(fv)]);
+    }
     var els = form.elements;
     for (var i = 0; i < els.length; i++) {
       var el = els[i], tag = el.tagName.toLowerCase();
@@ -1637,6 +1753,7 @@
     }
     return out;
   }
+  g.__nirvanaFormEntries = formEntries;
   // Submits `form` (HTML "form submission algorithm"): GET forms navigate to the action
   // URL with the entries as its query; `method=dialog` closes the dialog.
   function submitForm(form, submitter) {
@@ -1869,7 +1986,11 @@
     dget('hidden', function () { return false; });
     dget('webkitHidden', function () { return false; });
     dget('scrollingElement', function () { return D.documentElement; });
-    dget('activeElement', function () { return D.__active || D.body; });
+    // The focused element (HTML §6.6.4), else the body.
+    dget('activeElement', function () {
+      var f = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
+      return f && f.isConnected !== false ? f : (D.body || D.documentElement);
+    });
     dget('forms', function () { return D.querySelectorAll('form'); });
     dget('images', function () { return D.querySelectorAll('img'); });
     dget('links', function () { return D.querySelectorAll('a[href],area[href]'); });
@@ -2057,8 +2178,28 @@
     }
     dval('caretRangeFromPoint', function () { return null; });
     dval('getSelection', function () { return g.getSelection(); });
-    dval('execCommand', function () { return false; });
-    dval('queryCommandSupported', function () { return false; });
+    // Editing commands run in the DOM's rich-text editor at the document selection, then
+    // the editing host gets an `input` event (HTML Editing APIs).
+    function editHost() {
+      var sel = g.getSelection ? g.getSelection() : null, n = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+      while (n && !(n.nodeType === 1 && n.hasAttribute && n.hasAttribute('contenteditable'))) n = n.parentNode;
+      return n;
+    }
+    dval('execCommand', function (name, showUI, value) {
+      if (typeof g.__nirvanaExecCommand !== 'function') return false;
+      var host = editHost();
+      var ok = g.__nirvanaExecCommand(String(name), !!showUI, value === undefined ? null : String(value));
+      if (ok && host) {
+        var E = g.InputEvent || g.Event;
+        host.dispatchEvent(new E('input', { bubbles: true, inputType: 'insertText' }));
+      }
+      return ok;
+    });
+    dval('queryCommandSupported', function (n) { return typeof g.__nirvanaCommandSupported === 'function' && g.__nirvanaCommandSupported(String(n)); });
+    dval('queryCommandEnabled', function (n) { return typeof g.__nirvanaCommandEnabled === 'function' && g.__nirvanaCommandEnabled(String(n)); });
+    dval('queryCommandState', function (n) { return typeof g.__nirvanaCommandState === 'function' && g.__nirvanaCommandState(String(n)); });
+    dval('queryCommandValue', function (n) { return typeof g.__nirvanaCommandValue === 'function' ? g.__nirvanaCommandValue(String(n)) : ''; });
+    dval('queryCommandIndeterm', function () { return false; });
     dval('open', function () { return D; });
     dval('close', function () {});
     dval('write', function () {

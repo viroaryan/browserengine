@@ -252,6 +252,28 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(crate::host::array(vm, vec![Value::Number(f64::from(x)), Value::Number(f64::from(y))]))
     });
     global_set(vm, "__nirvanaPageScroll", Value::Object(page_scroll));
+    // Focus lives in the DOM's element state (what `:focus` matches and what the engine
+    // shows the caret in): `__nirvanaFocused()` reads it, `__nirvanaSetFocused(node|null)`
+    // moves it. The engine adopts a focus change made here on its next frame.
+    let h = handle.clone();
+    let focused = host_fn(vm, "__nirvanaFocused", 0, move |vm, _this, _args, _| {
+        let id = h.dom.borrow().element_state().focused;
+        let live = id.filter(|&n| h.dom.borrow().get_node(n).is_some());
+        wrap(vm, &h, live)
+    });
+    global_set(vm, "__nirvanaFocused", Value::Object(focused));
+    let h = handle.clone();
+    let set_focused = host_fn(vm, "__nirvanaSetFocused", 1, move |vm, _this, args, _| {
+        let a0 = arg(args, 0);
+        let id = if a0.is_nullish() { None } else { node_id(vm, &a0) };
+        let mut dom = h.dom.borrow_mut();
+        let mut st = dom.element_state();
+        st.focused = id;
+        dom.set_element_state(st);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetFocused", Value::Object(set_focused));
+    crate::dom::editing::install(vm, &handle);
     let h = handle.clone();
     let viewport = host_fn(vm, "__nirvanaViewport", 0, move |vm, _this, _args, _| {
         let (w, hgt) = h.viewport.get();

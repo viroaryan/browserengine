@@ -1439,9 +1439,13 @@ const WEBAPI_SHIM: &str = r#"
             }
             if (typeof g.FormData === 'undefined') {
               g.FormData = class FormData {
-                constructor(form) {
+                constructor(form, submitter) {
                   this._e = [];
-                  if (form && form.querySelectorAll) {
+                  // The DOM layer builds the real entry list (HTML "constructing the entry
+                  // list": disabled controls, selects, submitters, custom elements).
+                  if (form && typeof g.__nirvanaFormEntries === 'function') {
+                    this._e = g.__nirvanaFormEntries(form, submitter || null);
+                  } else if (form && form.querySelectorAll) {
                     var els = form.querySelectorAll('input[name],select[name],textarea[name]');
                     for (var i = 0; i < els.length; i++) {
                       var el = els[i], t = String(el.type || '').toLowerCase();

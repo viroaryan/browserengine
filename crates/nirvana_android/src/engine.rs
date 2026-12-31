@@ -316,6 +316,9 @@ pub struct NirvanaEngine {
     loaded_image_nodes: HashSet<(NodeId, String)>,
     executed_scripts: HashSet<NodeId>,
     focused_element: Option<NodeId>,
+    /// The focus the script DOM held when the engine last synced with it: a different
+    /// value there later means script called `focus()` / `blur()`.
+    script_focus_seen: Option<NodeId>,
     input_buffers: HashMap<NodeId, InputBuffer>,
     shared_dom: Option<std::rc::Rc<std::cell::RefCell<DomTree>>>,
     js_runtime: Option<nirvana_js::JsRuntime>,
@@ -610,6 +613,7 @@ impl NirvanaEngine {
             loaded_image_nodes: HashSet::new(),
             executed_scripts: HashSet::new(),
             focused_element: None,
+            script_focus_seen: None,
             input_buffers: HashMap::new(),
             shared_dom: None,
             js_runtime: None,
@@ -1757,6 +1761,7 @@ impl NirvanaEngine {
         self.last_blit_scroll_px = None;
         self.csp_policy = None;
         self.focused_element = None;
+        self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
         self.input_buffers.clear();
@@ -2095,6 +2100,7 @@ impl NirvanaEngine {
         let origin_str = doc_origin.storage_key();
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
+        self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
         self.input_buffers.clear();
@@ -2461,8 +2467,26 @@ impl NirvanaEngine {
         }
     }
 
+    /// Two-way focus sync with the script DOM: a focus change made by `element.focus()` /
+    /// `blur()` becomes the engine's focus (caret, `:focus`), and the engine's focus (a
+    /// tap) is what `document.activeElement` reads.
+    fn sync_focus_with_script(&mut self) {
+        let Some(s_dom) = self.shared_dom.clone() else { return };
+        let Ok(mut d) = s_dom.try_borrow_mut() else { return };
+        let mut st = d.element_state();
+        if st.focused != self.script_focus_seen {
+            self.focused_element = st.focused.filter(|&n| d.get_node(n).is_some());
+        }
+        if st.focused != self.focused_element {
+            st.focused = self.focused_element;
+            d.set_element_state(st);
+        }
+        self.script_focus_seen = self.focused_element;
+    }
+
     fn render_frame(&mut self) {
         let total_start = std::time::Instant::now();
+        self.sync_focus_with_script();
 
         self.rasterize_canvases();
 
@@ -5248,12 +5272,14 @@ impl NirvanaEngine {
             return Err("JsRuntime is not initialized".to_string());
         };
         let res = js.eval(script);
+        let mutated = js.has_mutated();
+        self.sync_focus_with_script();
         let animations_changed = self.css_timeline.take_dirty();
         if animations_changed {
             self.anim_epoch += 1;
             self.anim_sample_ms = self.anim_time_ms;
         }
-        if js.has_mutated() || animations_changed {
+        if mutated || animations_changed {
             self.render_guarded();
         }
         res
