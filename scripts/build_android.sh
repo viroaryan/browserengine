@@ -21,9 +21,17 @@ fi
 
 TARGETS=("arm64-v8a" "x86_64")
 
+# PROFILE=dist builds the smaller Play Store library (see [profile.dist] in Cargo.toml).
+PROFILE="${PROFILE:-release}"
+if [ "${PROFILE}" = "release" ]; then
+    PROFILE_ARGS=(--release)
+else
+    PROFILE_ARGS=(--profile "${PROFILE}")
+fi
+
 for ABI in "${TARGETS[@]}"; do
-    echo "==> Building for ABI: ${ABI} (release)..."
-    cargo ndk -t "${ABI}" -o "${JNI_LIBS_DIR}" build -p nirvana_android --release
+    echo "==> Building for ABI: ${ABI} (${PROFILE})..."
+    cargo ndk -t "${ABI}" -o "${JNI_LIBS_DIR}" build -p nirvana_android "${PROFILE_ARGS[@]}"
 done
 
 echo "==> Native build complete! Libraries installed to: ${JNI_LIBS_DIR}"

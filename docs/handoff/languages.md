@@ -99,9 +99,12 @@ nirvana_android --lib --example load_bench`, 4 cores), `load_bench` mean of 3x10
 LTO gives no measured speed gain here, only size. Android Gradle normally strips `.so`
 symbols when packaging, so the strip row is mostly already in the APK; fat LTO is the
 real extra (-6.5% code, -0.8 MB compressed). `panic = "abort"` is not an option: the JNI
-layer relies on `catch_unwind`. A separate Play Store profile would keep everyone's
-test builds fast; not added, since `cargo ndk` with a custom profile can't be checked
-here (no NDK).
+layer relies on `catch_unwind`. **Added (round 6):** `[profile.dist]` in `Cargo.toml` (fat LTO, one codegen unit,
+strip), used only by `PROFILE=dist scripts/build_android.sh` or
+`scripts/build_android.ps1 -Profile dist`; daily `--release` builds are unchanged.
+Checked here: `cargo build --profile dist -p nirvana_android` builds and passes the
+load benchmark. **Still needs Aryan's check:** the first `cargo ndk` + Android Studio
+build with `dist` (no NDK in the cloud workspace).
 
 **Bigger size lever (JS engine area):** the top 12 read-only blobs in the `.so` are
 7.1 MB, mostly `priti12::intl` CLDR text (`datetime_data.rs` 2.9 MB, `locale_data.rs`

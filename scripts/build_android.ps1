@@ -48,6 +48,9 @@ foreach ($abi in $targets) {
     $extraArgs = @()
     if ($Profile -eq "release") {
         $extraArgs += "--release"
+    } elseif ($Profile -ne "debug" -and $Profile -ne "dev") {
+        # A custom Cargo profile, e.g. "dist" for Play Store builds (see Cargo.toml).
+        $extraArgs += @("--profile", $Profile)
     }
 
     $ErrorActionPreference = "Continue"

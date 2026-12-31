@@ -46,3 +46,14 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 excessive_precision = "allow"
 too_many_arguments = "allow"
+
+# Play Store builds: `scripts/build_android.sh` with `PROFILE=dist`, or
+# `scripts/build_android.ps1 -Profile dist`. Full LTO makes the engine library 21% smaller
+# (45.5 -> 36.1 MB, gzip 16.7 -> 14.9 MB) with the same page speed, and takes about twice
+# as long to build, so daily `--release` builds and tests keep the default settings.
+# Measurements: docs/handoff/languages.md. `panic` stays `unwind`: the JNI layer catches panics.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
