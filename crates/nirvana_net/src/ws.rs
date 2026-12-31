@@ -606,7 +606,7 @@ fn parse_close_payload(payload: &[u8]) -> (u16, String) {
 }
 
 /// DNS with a timeout (the system resolver can block far too long), then TCP.
-fn dial(host: &str, port: u16, connect_timeout: Duration, deadline: Instant) -> Result<TcpStream, String> {
+pub(crate) fn dial(host: &str, port: u16, connect_timeout: Duration, deadline: Instant) -> Result<TcpStream, String> {
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse() {
         vec![SocketAddr::new(ip, port)]
     } else {

@@ -21,6 +21,7 @@ pub mod security;
 pub mod tls;
 pub mod web_security;
 pub mod webrtc_transport;
+pub mod sse;
 pub mod ws;
 
 pub use cache::ResourceCache;

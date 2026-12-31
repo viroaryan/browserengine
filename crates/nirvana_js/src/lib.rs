@@ -25,6 +25,7 @@ pub mod web_observers_nav;
 pub mod webapi;
 pub mod webgl;
 pub mod workers;
+pub mod sse;
 pub mod ws;
 
 pub use budget::{BudgetAbort, ScriptBudget};

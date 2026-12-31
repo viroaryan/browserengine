@@ -2602,9 +2602,6 @@
     };
     g.WebSocket.CONNECTING = 0; g.WebSocket.OPEN = 1; g.WebSocket.CLOSING = 2; g.WebSocket.CLOSED = 3;
   }
-  if (typeof g.EventSource === 'undefined') {
-    g.EventSource = function EventSource(url) { this.url = String(url); this.readyState = 2; this.close = function () {}; this.addEventListener = function () {}; this.removeEventListener = function () {}; };
-  }
   // Interface objects that feature-detection code looks up by name.
   ['DOMTokenList', 'NamedNodeMap', 'Attr', 'CSSStyleDeclaration', 'CSSRule', 'CSSStyleRule',
    'CSSMediaRule', 'CSSConditionRule', 'CSSGroupingRule', 'CSSImportRule', 'CSSFontFaceRule',

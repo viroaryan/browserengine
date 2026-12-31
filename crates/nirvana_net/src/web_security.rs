@@ -2040,6 +2040,17 @@ impl SseParser {
         self.state = EventSourceState::Closed;
     }
 
+    /// Starts a new response body (a reconnect): drops any half-read line or event, keeps
+    /// the last event ID and the reconnection time.
+    pub fn reset_stream(&mut self) {
+        self.line_buf.clear();
+        self.saw_first_chunk = false;
+        self.pending_cr = false;
+        self.data_buf.clear();
+        self.has_data = false;
+        self.event_type_buf.clear();
+    }
+
     /// Build HTTP reconnect headers including `Accept: text/event-stream` and `Last-Event-ID`.
     pub fn reconnect_headers(&self) -> BTreeMap<String, String> {
         let mut h = BTreeMap::new();

@@ -166,14 +166,28 @@ Tests: nirvana_android/tests/canvas_readback_test.rs (5).
   `make_url_accessor`, `document_base_url`.
 Tests: nirvana_js/tests/url_reflection_test.rs (3).
 
+## Round 10 (Dec 31)
+- `EventSource` is real; it was a stub (readyState 2, listeners ignored). Network:
+  `nirvana_net::sse` opens its own HTTP/1.1 connection (plain or TLS via `tls::connect`,
+  up to 5 redirects, `Accept-Encoding: identity`), decodes chunked bodies incrementally
+  (`ChunkedDecoder`) and feeds the existing `web_security::SseParser` (new
+  `reset_stream` for reconnects). JS: `nirvana_js/src/sse.rs` (`SseBridge`, reader thread
+  per source, pumped with fetch/WebSocket in `NetBridge::pump`) and `sse_prelude.js`.
+  Reconnects after `retry:` (clamped 250 ms..60 s) with `Last-Event-ID`; non-200 or
+  non-`text/event-stream` closes for good. Request filter applies; cookies only
+  same-origin or `withCredentials`; cross-origin needs CORS (ACAO, +ACAC with
+  credentials). Threads stop when the page's runtime is dropped.
+- Found: `fetch()`/XHR do not enforce CORS on cross-origin responses (cookies are kept
+  same-origin, but bodies are readable). Security follow-up.
+Tests: nirvana_js/tests/event_source_test.rs (4), sse chunked unit test, CORS unit test.
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
 - CSS multi-column (`nirvana_layout/multicol.rs`; style has no column-* properties).
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
-- JS fakes: select default selectedness, EventSource
-  (`nirvana_net/web_security.rs` SSE parser), popovers / dialog top layer
+- JS fakes: select default selectedness, popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
   text tracks, window.open/confirm/prompt, Selection.modify,
   XHR upload events, CanvasPattern.setTransform.

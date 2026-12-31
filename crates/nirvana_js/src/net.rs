@@ -54,6 +54,8 @@ pub struct NetBridge {
     pub(crate) cache: Rc<RefCell<Option<Arc<ResourceCache>>>>,
     /// WebSocket sockets share the filter, page URL and pump with HTTP requests.
     pub(crate) ws: WsBridge,
+    /// `EventSource` streams, pumped with the rest.
+    pub(crate) sse: crate::sse::SseBridge,
 }
 
 struct Pending {
@@ -67,15 +69,18 @@ struct Pending {
 
 impl NetBridge {
     pub fn new(cookie_jar: Rc<RefCell<CookieJar>>, current_url: Rc<RefCell<String>>) -> Self {
+        let cookie_jar = Rc::new(RefCell::new(cookie_jar));
+        let filter: Rc<RefCell<Option<RequestFilter>>> = Rc::new(RefCell::new(None));
         Self {
             next_id: Rc::new(Cell::new(1)),
             started: Rc::new(Cell::new(0)),
             in_flight: Rc::new(Cell::new(0)),
             queued: Rc::new(RefCell::new(Vec::new())),
             done: Arc::new(Mutex::new(Vec::new())),
-            cookie_jar: Rc::new(RefCell::new(cookie_jar)),
+            sse: crate::sse::SseBridge::new(filter.clone(), current_url.clone(), cookie_jar.clone()),
+            cookie_jar,
             current_url: current_url.clone(),
-            filter: Rc::new(RefCell::new(None)),
+            filter,
             http: HttpHandler::default(),
             cache: Rc::new(RefCell::new(None)),
             ws: WsBridge::new(Rc::new(RefCell::new(None)), current_url.clone()),
@@ -231,7 +236,7 @@ impl NetBridge {
     pub fn pump(&self, vm: &mut Vm) -> usize {
         // WebSocket events ride the same pump: sockets the page opened deliver their
         // open/message/close/error callbacks here, on the script thread.
-        let ws_count = self.ws.pump(vm);
+        let ws_count = self.ws.pump(vm) + self.sse.pump(vm);
         let finished: Vec<Finished> = match self.done.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => return 0,
@@ -324,6 +329,7 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
     ws.filter = filter;
     ws.current_url = url;
     crate::ws::install_ws(vm, ws);
+    crate::sse::install_sse(vm, bridge.sse.clone());
     // __nirvanaHttpStart(method, url, headers[[k,v]], body|null, credentials) -> id
     let async_bridge = bridge.clone();
     let start_fn = host_fn(vm, "__nirvanaHttpStart", 5, move |vm, _this, args, _| {
