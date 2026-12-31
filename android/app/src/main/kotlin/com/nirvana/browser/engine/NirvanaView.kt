@@ -643,7 +643,7 @@ class NirvanaView @JvmOverloads constructor(
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                 if (isInputFocused) {
                     requestFocus()
-                    imm?.showSoftInput(this@NirvanaView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                    imm?.showSoftInput(this@NirvanaView, 0) // explicit: the user tapped a field
                 } else {
                     requestFocus()
                     imm?.hideSoftInputFromWindow(windowToken, 0)

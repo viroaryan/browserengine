@@ -560,7 +560,7 @@ class MainActivity : AppCompatActivity() {
             omniboxContainer.visibility = View.VISIBLE
             etUrl.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(etUrl, InputMethodManager.SHOW_IMPLICIT)
+            imm?.showSoftInput(etUrl, 0) // the user asked for it: an explicit request
         }
 
         btnHomeEngine.setOnClickListener {
@@ -1698,7 +1698,7 @@ class MainActivity : AppCompatActivity() {
         findInPageBar.visibility = View.VISIBLE
         etFindQuery.requestFocus()
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.showSoftInput(etFindQuery, InputMethodManager.SHOW_IMPLICIT)
+        imm?.showSoftInput(etFindQuery, 0) // explicit: the user opened find
     }
 
     private fun runFindInPage() {
