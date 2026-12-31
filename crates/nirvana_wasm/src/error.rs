@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// All errors produced by [`crate::Module`], [`crate::Store`], and [`crate::Instance`].
+/// All errors produced by [`crate::Module`], [`crate::Store`], and [`crate::ModuleInstance`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WasmError {
     /// Binary decoding failure (maps to `WebAssembly.CompileError`).

@@ -3,7 +3,7 @@
 //! Controller, and Incremental Tri-Color GC Stress Verification for `priti12`.
 //!
 //! Pure safe Rust (`#![forbid(unsafe_code)]`), zero external dependencies.
-//! Does NOT add any fields to [`crate::heap::Object`] (preserves `size_guard::object_stays_small`).
+//! Does NOT add any fields to `crate::heap::Object` (preserves `size_guard::object_stays_small`).
 //!
 //! ## Architecture
 //! 1. **Generational Nursery, Card Table & Remembered Set (`WriteBarrierAnalyzer`)**:

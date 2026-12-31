@@ -2323,7 +2323,7 @@ impl PushManager {
 // Network-Aware Unified Scheduler & Thread-Safe Wrapper
 // =============================================================================
 
-/// Current device network & power profile used by [`PushSyncScheduler`].
+/// Current device network & power profile the push and sync scheduler runs under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeviceEnvironment {
     pub is_online: bool,

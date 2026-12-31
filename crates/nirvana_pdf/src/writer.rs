@@ -1620,7 +1620,7 @@ pub fn pdf_text_string(s: &str) -> String {
     out
 }
 
-/// True when [`escape_pdf_string`] can write `c` exactly (WinAnsi), not as `?`.
+/// True when `escape_pdf_string` can write `c` exactly (WinAnsi), not as `?`.
 pub fn winansi_encodable(c: char) -> bool {
     matches!(c as u32, 0x20..=0x7E | 0xA0..=0xFF)
         || matches!(c, '\n' | '\r' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{2022}' | '\u{2026}')

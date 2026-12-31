@@ -3,7 +3,7 @@
 //! Typed OM model in `nirvana_css::typed_om_houdini`.
 //!
 //! * `__typedOmTransform("parse", text)`: the components of a `<transform-list>`, each
-//!   an array whose first item names the function (see [`describe`]), or `null` when the
+//!   an array whose first item names the function (see `describe`), or `null` when the
 //!   text is not a transform list.
 //! * `__typedOmTransform("matrix", text)`: the 16 column-major entries of the matrix
 //!   that the transform list `text` stands for, or `null` when it holds a length that

@@ -7,7 +7,7 @@
 //! `kn-IN`, `ml-IN`, `pa-IN`, `en-IN`) alongside major world locales (`en-US`, `en-GB`,
 //! `fr-FR`, `de-DE`, `es-ES`, `pt-BR`, `ja-JP`, `zh-CN`, `ko-KR`, `ar-SA`, `ru-RU`).
 
-/// Digit grouping style for [`Intl.NumberFormat`].
+/// Digit grouping style for `Intl.NumberFormat`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GroupingStyle {
     /// Standard Western `3,3,3` grouping (e.g., `1,234,567`).

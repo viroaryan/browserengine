@@ -2,16 +2,16 @@
 //! run-time half of `using` / `await using` declarations.
 //!
 //! The parser lowers a scope that declares `using` bindings into a `try` statement whose
-//! hidden helpers (`%Dispose…` intrinsics, see [`call_intrinsic`]) keep the scope's
-//! DisposeCapability in a [`DisposeCap`] object. Both the compiled `using` scopes and the
+//! hidden helpers (`%Dispose…` intrinsics, see `call_intrinsic`) keep the scope's
+//! DisposeCapability in a `DisposeCap` object. Both the compiled `using` scopes and the
 //! stacks share one implementation of AddDisposableResource and DisposeResources, so they
 //! dispose in the same order, combine errors into the same `SuppressedError` chains, and
 //! await in the same places.
 //!
-//! DisposeResources may have to await between resources. [`dispose_step`] runs it up to
+//! DisposeResources may have to await between resources. `dispose_step` runs it up to
 //! the next await and leaves the value to await in `pending`; the `using` lowering awaits
 //! it with a real `await`, and `disposeAsync` awaits it with promise reactions
-//! ([`async_step_settled`]).
+//! (`async_step_settled`).
 
 use std::rc::Rc;
 

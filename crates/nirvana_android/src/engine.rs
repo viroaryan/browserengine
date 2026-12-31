@@ -997,7 +997,7 @@ impl NirvanaEngine {
         self.gpu.set_enabled(enabled);
     }
 
-    /// "off", "on: <adapter>", or why the GPU is unavailable.
+    /// "off", "on: `<adapter>`", or why the GPU is unavailable.
     pub fn gpu_status(&self) -> String {
         self.gpu.status()
     }
@@ -1915,7 +1915,7 @@ impl NirvanaEngine {
         }
     }
 
-    /// Tears down the script realms of replaced pages (see [`Self::retire_js_runtime`]).
+    /// Tears down the script realms of replaced pages (see `retire_js_runtime`).
     pub fn drop_retired_js_runtimes(&mut self) {
         self.retired_js_runtimes.clear();
     }

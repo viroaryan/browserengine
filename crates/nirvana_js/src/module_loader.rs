@@ -1,7 +1,7 @@
 //! ECMAScript Module loader (`<script type="module">`, `import`, dynamic `import()`)
 //! with WHATWG Import Maps (`<script type="importmap">`) support.
 //!
-//! All network fetches go through [`NetBridge::fetch_module_sync`], so every imported
+//! All network fetches go through `NetBridge::fetch_module_sync`, so every imported
 //! module obeys the engine's CSP gate, ad blocker, same-origin cookie rules, byte caps,
 //! and per-page module count cap.
 

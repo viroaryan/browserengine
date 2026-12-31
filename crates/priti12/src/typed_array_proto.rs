@@ -3,7 +3,7 @@
 //! Every method follows the spec's step order, because scripts can observe it: argument
 //! conversions run `valueOf`, which may detach or shrink the buffer, and `@@species` lets a
 //! subclass pick the result's constructor. After any such call the view is re-validated,
-//! and element reads and writes go through [`ta_get`] / [`ta_set`], which act like
+//! and element reads and writes go through `ta_get` / `ta_set`, which act like
 //! `TypedArrayGetElement` / `TypedArraySetElement`: an index that is no longer valid
 //! reads `undefined` and drops the write.
 

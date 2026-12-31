@@ -1950,7 +1950,7 @@ impl HtmlDocument {
         self.nodes.len()
     }
 
-    /// Returns `true` if parsing hit [`MAX_HTML_NODES`] safety cap.
+    /// Returns `true` if parsing hit the `MAX_HTML_NODES` safety cap.
     pub fn is_truncated(&self) -> bool {
         self.truncated
     }
@@ -6816,7 +6816,7 @@ pub trait SearchTransport {
     ) -> Result<TransportResponse, String>;
 }
 
-/// Live production transport backed by [`nirvana_net::client::shared`], inheriting
+/// Live production transport backed by [`crate::client::shared`], inheriting
 /// ALPN HTTP/2, connection pooling, redirect handling, `zstd`/`br`/`gzip` decode,
 /// and IPv4-first / dual-stack fallback.
 #[derive(Debug, Clone, Default)]

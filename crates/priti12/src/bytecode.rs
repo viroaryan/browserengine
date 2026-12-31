@@ -404,7 +404,7 @@ pub enum Op {
     /// rethrow the exception.
     IterCloseThrow,
     /// [iterator, exception] -> like IterCloseThrow, but only closes if local `slot`
-    /// ([[Done]]) is false.
+    /// (`[[Done]]`) is false.
     IterCloseThrowIfNotDone(u32),
     /// Pops an async iterator and calls its `return` method, pushing the result; jumps to
     /// the target without pushing when there is no such method.

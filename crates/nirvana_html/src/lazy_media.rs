@@ -225,7 +225,7 @@ fn hydrate_background(dom: &mut DomTree, id: NodeId) -> bool {
 
 /// Picks the candidate from a `srcset` that fits a phone screen best.
 ///
-/// Width descriptors: the smallest image at least [`TARGET_WIDTH_PX`] wide, otherwise the
+/// Width descriptors: the smallest image at least `TARGET_WIDTH_PX` wide, otherwise the
 /// widest. Density descriptors: `2x` (or the nearest density at or below 3x). URLs that
 /// contain commas (common with image CDNs) are kept whole.
 pub fn best_srcset_candidate(srcset: &str) -> Option<String> {

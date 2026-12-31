@@ -1835,8 +1835,8 @@ struct BackdropBlurEntry {
 /// LRU-evicted cache of downsampled backdrop blur surfaces (S-03).
 ///
 /// Keyed by `(layer_id, rect, radius_q8, content_epoch)`. On scroll frames where
-/// the underlying content epoch and region have not changed, [`lookup`] or
-/// [`get_or_compute`] returns the cached surface without any CPU readback.
+/// the underlying content epoch and region have not changed, [`BackdropBlurCache::lookup`] or
+/// [`BackdropBlurCache::get_or_compute_with`] returns the cached surface without any CPU readback.
 #[derive(Debug)]
 pub struct BackdropBlurCache {
     budget_bytes: usize,

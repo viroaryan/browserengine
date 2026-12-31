@@ -167,7 +167,7 @@ pub struct TreeBuilder {
     foster: bool,
     scripting: bool,
     pending_table_text: Vec<char>,
-    /// Set once a <selectedcontent> element exists, enabling the option-cloning hook.
+    /// Set once a `<selectedcontent>` element exists, enabling the option-cloning hook.
     saw_selectedcontent: bool,
     context: Option<NodeId>,
     ignore_lf: bool,

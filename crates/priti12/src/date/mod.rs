@@ -2,7 +2,7 @@
 //! of ECMA-402 §20.4 (formatted by `Intl.DateTimeFormat`) and the Annex B methods.
 //!
 //! - [`time`]: time values, calendar math, local time through a time zone.
-//! - [`format`]: `toString`, `toUTCString`, `toISOString` and friends.
+//! - [`format`](mod@format): `toString`, `toUTCString`, `toISOString` and friends.
 //! - [`parse`]: `Date.parse`: the ISO format exactly, other common forms leniently.
 //! - [`zone_names`]: built-in zone rules and English zone names.
 

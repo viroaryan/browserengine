@@ -732,7 +732,7 @@ impl JsRuntime {
         self.dispatch_window_load();
     }
 
-    /// The first half of [`dispatch_document_ready`]: `readyState` becomes `interactive`,
+    /// The first half of [`Self::dispatch_document_ready`]: `readyState` becomes `interactive`,
     /// `DOMContentLoaded` fires, and microtasks and 0 ms timers run.
     pub fn dispatch_dom_content_loaded(&mut self, budget: Option<&mut ScriptBudget>) {
         if let Some(ref handle) = self.dom_handle {
@@ -749,7 +749,7 @@ impl JsRuntime {
         }
     }
 
-    /// The second half of [`dispatch_document_ready`]: `readyState` becomes `complete` and
+    /// The second half of [`Self::dispatch_document_ready`]: `readyState` becomes `complete` and
     /// the window's `load` fires. An engine calls it once the page has a layout, so a
     /// `load` handler that reads `scrollHeight` or scrolls the page sees real geometry.
     pub fn dispatch_window_load(&mut self) {

@@ -1,4 +1,4 @@
-//! Compression Streams (https://compression.spec.whatwg.org/): `CompressionStream`
+//! Compression Streams (<https://compression.spec.whatwg.org/>): `CompressionStream`
 //! and `DecompressionStream` for `gzip`, `deflate`, `deflate-raw` and `brotli`.
 //!
 //! The codecs are native: DEFLATE, zlib and gzip come from

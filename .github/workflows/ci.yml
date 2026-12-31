@@ -58,6 +58,12 @@ jobs:
       # Release builds wrap on integer overflow and skip debug_assert!; this run keeps
       # both checks on, so arithmetic bugs fail a test instead of silently mis-rendering.
       # No debug info: the test binaries stay small enough for the runner's disk.
+      # Broken intra-doc links and stray HTML in doc comments fail the build too.
+      - name: Rustdoc (no warnings)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
       - name: Debug workspace test suite
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"

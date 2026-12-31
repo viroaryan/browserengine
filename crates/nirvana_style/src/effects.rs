@@ -474,7 +474,7 @@ pub fn parse_transform(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> Vec<Tr
     ops
 }
 
-/// Parses the `translate` property (`none` | x [y [z]]): `Some(vec![])` for `none`,
+/// Parses the `translate` property (`none | x [y [z]]`): `Some(vec![])` for `none`,
 /// `None` when invalid.
 pub fn parse_translate_prop(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> Option<Vec<TransformOp>> {
     let v = value.trim();
@@ -533,7 +533,7 @@ pub fn parse_rotate_prop(value: &str) -> Option<Vec<TransformOp>> {
     Some(vec![op])
 }
 
-/// Parses the `scale` property (`none` | x [y [z]], numbers or percentages).
+/// Parses the `scale` property (`none | x [y [z]]`, numbers or percentages).
 pub fn parse_scale_prop(value: &str) -> Option<Vec<TransformOp>> {
     let v = value.trim();
     if v.eq_ignore_ascii_case("none") {

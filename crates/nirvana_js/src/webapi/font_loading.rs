@@ -1,4 +1,4 @@
-//! CSS Font Loading Level 3 (https://drafts.csswg.org/css-font-loading/): `FontFace`,
+//! CSS Font Loading Level 3 (<https://drafts.csswg.org/css-font-loading/>): `FontFace`,
 //! `FontFaceSet` (`document.fonts`, `self.fonts` in workers) and `FontFaceSetLoadEvent`.
 //!
 //! The CSS side (descriptor grammars and their serialization, the `font` shorthand,

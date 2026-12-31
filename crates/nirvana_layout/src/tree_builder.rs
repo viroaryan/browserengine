@@ -124,7 +124,7 @@ pub fn build_layout_tree(dom: &DomTree, style_tree: &StyleTree) -> Option<Layout
 /// Boxes nest at most this deep, so every recursive layout and paint pass has a bounded
 /// stack. It sits above the HTML parser's own nesting limit (512), so any parsed page lays out
 /// as written; deeper trees that scripts build get their deeper content hoisted (see
-/// [`hoist_deep_content`]) rather than dropped.
+/// `hoist_deep_content`) rather than dropped.
 pub const MAX_LAYOUT_DEPTH: usize = 600;
 
 /// Builds the root of the layout tree using additional asset information (such as image dimensions).

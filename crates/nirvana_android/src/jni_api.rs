@@ -747,7 +747,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHandl
     result.unwrap_or(std::ptr::null_mut())
 }
 
-/// Returns true (1) if an <input> or <textarea> element currently has focus.
+/// Returns true (1) if an `<input>` or `<textarea>` element currently has focus.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeIsInputFocused(
     _env: JNIEnv,

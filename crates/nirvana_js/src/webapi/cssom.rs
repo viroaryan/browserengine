@@ -1,4 +1,4 @@
-//! CSS Object Model (https://drafts.csswg.org/cssom/): `CSSStyleSheet`, `StyleSheetList`
+//! CSS Object Model (<https://drafts.csswg.org/cssom/>): `CSSStyleSheet`, `StyleSheetList`
 //! (`document.styleSheets`), `CSSRuleList`, every `CSSRule` interface, rule
 //! `CSSStyleDeclaration`s and `MediaList`.
 //!

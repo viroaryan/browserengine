@@ -626,7 +626,7 @@ pub struct ContainerInspectionSummary {
     pub drm_system_count: usize,
 }
 
-/// Manages a W3C MSE [`MediaSource`] and its [`SourceBuffer`] handles for a player.
+/// Manages a W3C MSE [`MediaSource`] and its [`SourceBuffer`](nirvana_media::mse::SourceBuffer) handles for a player.
 #[derive(Debug, Clone)]
 pub struct MseSessionManager {
     media_source: MediaSource,

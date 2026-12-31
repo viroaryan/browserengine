@@ -12,7 +12,7 @@
 //!   normalised text (dynamic programming), with an extra cost model for katakana runs.
 //! - Scripts with no dictionary (Hangul, Tai Tham, …) keep their rule-based words.
 //!
-//! [`populate`] mirrors ICU's `DictionaryCache::populateDictionary`: it subdivides one
+//! `populate` mirrors ICU's `DictionaryCache::populateDictionary`: it subdivides one
 //! rule-based word segment and returns the inner boundaries, if the engines found any.
 //!
 //! Word lists are ICU's (Unicode license), generated into `dict/*.dict` by

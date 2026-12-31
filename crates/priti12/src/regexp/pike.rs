@@ -2,7 +2,7 @@
 //! simulation with capture slots) whose running time is linear in the input length
 //! times the program size, whatever the pattern.
 //!
-//! The backtracking interpreter in [`super::exec`] is fast on ordinary patterns but takes
+//! The backtracking interpreter in `super::exec` is fast on ordinary patterns but takes
 //! exponential time on patterns like `(a+)+$` or `(x|x)*y` against input that almost
 //! matches. Here every thread of the NFA advances in lockstep, one input unit at a time,
 //! and two threads that reach the same program state at the same position are merged
