@@ -25,6 +25,8 @@ priti12 = { path = "../crates/priti12" }
 nirvana_wasm = { path = "../crates/nirvana_wasm" }
 nirvana_shader = { path = "../crates/nirvana_shader" }
 nirvana_webgl = { path = "../crates/nirvana_webgl" }
+nirvana_pdf = { path = "../crates/nirvana_pdf" }
+nirvana_ipc = { path = "../crates/nirvana_ipc" }
 
 [[bin]]
 name = "html_parse"
@@ -169,6 +171,20 @@ bench = false
 [[bin]]
 name = "shader_compile"
 path = "fuzz_targets/shader_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf_document"
+path = "fuzz_targets/pdf_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_message"
+path = "fuzz_targets/ipc_message.rs"
 test = false
 doc = false
 bench = false

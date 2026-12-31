@@ -81,6 +81,21 @@ strings in the crates' tests (and their binaries), and the GLSL/WGSL in shader t
 | shader_compile | 15 min | 13,103 |
 | wasm_text | rerun after fixes | |
 
+## Round 5 (31 Dec): PDF viewer and process messages, 1 bug fixed
+
+New targets `pdf_document` and `ipc_message` (22 in all). PDF seeds: the PDFs that
+`nirvana_pdf`'s reader tests build.
+
+| Where | Input | Effect | Fix |
+|---|---|---|---|
+| `nirvana_pdf` stroke dasher | a 358-byte PDF: `[10 10] 0 d` on a path with a 10^120 coordinate | over 2 GB of dash points | strokes needing over 100,000 dashes are drawn solid |
+
+| Target | Run | cov |
+|---|---|---|
+| ipc_message | 10 min, 38M inputs | 1,352, clean |
+| wasm_text (after round 4 fixes) | 15 min, 4.1M inputs | 5,559, clean |
+| page_render | 50 min | 26,581+ |
+
 ## Next
 
 - Hours-long runs on page_render, js_eval and image_decode (the slowest and widest).

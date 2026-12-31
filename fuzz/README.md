@@ -27,6 +27,8 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `wasm_module` | `nirvana_wasm` decode, validate, compile, disassemble, then instantiate and call exports under fuel |
 | `wasm_text` | `nirvana_wasm::parse_wat` + `Module::from_wat` (WebAssembly text format) |
 | `shader_compile` | WebGL GLSL ES translation, GLSL to SPIR-V (`nirvana_shader::compile`), WGSL to SPIR-V |
+| `pdf_document` | the built-in PDF viewer: parse, info, outline, links, text, and a small render of the first pages |
+| `ipc_message` | browser/renderer process messages: frames and every message payload decoder |
 
 ## CI
 

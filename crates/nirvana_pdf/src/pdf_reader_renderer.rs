@@ -5688,7 +5688,23 @@ fn apply_dash_pattern(
         pattern.extend(copy);
     }
     let period: f64 = pattern.iter().sum();
-    if period <= 1e-6 {
+    if !period.is_finite() || period <= 1e-6 {
+        return subpaths.to_vec();
+    }
+    // A tiny dash on a long path would make millions of dashes (a few bytes of PDF can
+    // ask for gigabytes). Past the cap the dashes are too small to see, so stroke solid.
+    let total_len: f64 = subpaths
+        .iter()
+        .map(|(pts, closed)| {
+            let open_len: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+            match (closed, pts.first(), pts.last()) {
+                (true, Some(f), Some(l)) => open_len + l.distance(*f),
+                _ => open_len,
+            }
+        })
+        .sum();
+    let dash_count = total_len / period * pattern.len() as f64;
+    if !dash_count.is_finite() || dash_count > MAX_DASH_SEGMENTS {
         return subpaths.to_vec();
     }
 
@@ -5763,6 +5779,9 @@ fn apply_dash_pattern(
     }
     out
 }
+
+/// Most dash pieces one stroke may be split into before it is drawn solid instead.
+const MAX_DASH_SEGMENTS: f64 = 100_000.0;
 
 /// Built-in 5x7 bitmap font for visible text rendering on rasterized PDF pages.
 fn glyph_5x7_bitmap(ch: char) -> [u8; 7] {
