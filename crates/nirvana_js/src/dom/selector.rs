@@ -332,6 +332,8 @@ fn matches_compound(dom: &DomTree, node_id: NodeId, compound: &str) -> bool {
                     return false;
                 } else if pseudo.eq_ignore_ascii_case("modal") && !dom.is_modal(node_id) {
                     return false;
+                } else if pseudo.eq_ignore_ascii_case("fullscreen") && !dom.is_fullscreen(node_id) {
+                    return false;
                 } else if pseudo.eq_ignore_ascii_case("popover-open") && !dom.is_popover_open(node_id) {
                     return false;
                 } else if pseudo.eq_ignore_ascii_case("disabled") && dom.get_attribute(node_id, "disabled").is_none() {

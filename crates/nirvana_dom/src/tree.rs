@@ -76,6 +76,8 @@ pub enum TopLayerKind {
     Modal,
     /// A popover in its showing state.
     Popover,
+    /// The element shown fullscreen (`requestFullscreen()`).
+    Fullscreen,
 }
 
 #[derive(Debug, Clone)]
@@ -818,6 +820,16 @@ impl DomTree {
     /// `:popover-open`: a popover in its showing state.
     pub fn is_popover_open(&self, id: NodeId) -> bool {
         self.top_layer.iter().any(|&(n, k)| n == id && k == TopLayerKind::Popover)
+    }
+
+    /// `:fullscreen`: the element shown fullscreen.
+    pub fn is_fullscreen(&self, id: NodeId) -> bool {
+        self.fullscreen_element() == Some(id)
+    }
+
+    /// The fullscreen element (`document.fullscreenElement`): the topmost one requested.
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        self.top_layer.iter().rev().find(|&&(_, k)| k == TopLayerKind::Fullscreen).map(|&(n, _)| n)
     }
 
     /// Adds `id` to the top of the top layer (moving it there when it is already in).

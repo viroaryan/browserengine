@@ -587,6 +587,21 @@ impl JsRuntime {
     }
 
     /// URLs the page opened with `window.open` (during a tap) since the last call.
+    /// Whether the page called `window.print()` since the last call.
+    pub fn take_print_request(&self) -> bool {
+        self.dom_handle.as_ref().is_some_and(|h| h.print_request.replace(false))
+    }
+
+    /// Whether the page entered (true) or left (false) fullscreen since the last call.
+    pub fn take_fullscreen_change(&self) -> Option<bool> {
+        self.dom_handle.as_ref().and_then(|h| h.fullscreen_change.take())
+    }
+
+    /// The screen orientation the fullscreen page locked to ("" to unlock) since the last call.
+    pub fn take_orientation_request(&self) -> Option<String> {
+        self.dom_handle.as_ref().and_then(|h| h.orientation_request.borrow_mut().take())
+    }
+
     /// Text the page put on the clipboard since the last call, for the app to copy.
     pub fn take_clipboard_write(&self) -> Option<String> {
         self.dom_handle.as_ref().and_then(|h| h.clipboard_write.borrow_mut().take())

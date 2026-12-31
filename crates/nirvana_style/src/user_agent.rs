@@ -42,6 +42,29 @@ dialog {
     outline: auto 2px rgb(0, 122, 255);
 }
 
+/* The fullscreen element fills the screen (Fullscreen API §5). */
+:not(:root):fullscreen {
+    object-fit: contain;
+    position: fixed !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    box-sizing: border-box !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    transform: none !important;
+}
+iframe:fullscreen {
+    border: none !important;
+    padding: 0 !important;
+}
+
 dialog:modal {
     position: fixed;
     top: 0;
