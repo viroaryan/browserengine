@@ -59,6 +59,9 @@
       return Reflect.ownKeys(o).every(function (k) { return !O.getOwnPropertyDescriptor(o, k).configurable; });
     },
     groupBy: function groupBy(items, fn) {
+      // GroupBy (§7.3.35): RequireObjectCoercible(items) and IsCallable(callback) first.
+      if (items == null) throw new TypeError('Object.groupBy called on null or undefined');
+      if (!isCallable(fn)) throw new TypeError('Object.groupBy callback is not a function');
       var out = O.create(null), i = 0;
       for (var v of items) {
         var k = fn(v, i++);

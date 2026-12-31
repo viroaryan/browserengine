@@ -17,6 +17,34 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 44 (Dec 31 2026): built-in conformance fixes
+
+test262 built-ins 23,791 -> 23,840 (68 failures left); other directories unchanged.
+
+- **Missing built-ins:** `Symbol.prototype[@@toPrimitive]` (collections.rs);
+  `%AsyncIteratorPrototype%[@@asyncDispose]` (iterator_helpers.rs, calls `this.return()`
+  and settles a promise, rejecting instead of throwing); `%AbstractModuleSource%` (a realm
+  intrinsic, `Realm::abstract_module_source`, not a global; `Vm::abstract_module_source()`
+  lets a host expose it, and the test262 runner puts it on `$262`);
+  `%StringIteratorPrototype%` (`Realm::string_iterator_proto`, its own `next` that checks
+  for a string iterator, tag "String Iterator").
+- **Async generator methods** with a `this` that is not an async generator return a
+  rejected promise (AsyncGeneratorValidate) instead of throwing or hanging.
+- **Object.values/entries** re-read each key's descriptor when they reach it
+  (`enumerable_own_values`), so a getter that deletes or hides a later key is honoured;
+  proxies see ownKeys, getOwnPropertyDescriptor and get in spec order.
+- **Small fixes:** `Math.hypot()` is +0 and scales to avoid overflow; `BigInt` is a
+  constructor whose [[Construct]] throws; `BigInt.asIntN/asUintN` use ToIndex;
+  `BigInt.prototype.toString` checks `this` before the radix; `Number.parseFloat/parseInt`
+  are the global functions; `Object.setPrototypeOf(null)` throws; `Object.groupBy` and
+  `Map.groupBy` check the callback before iterating.
+
+Tests: `tests/round44_builtins_test.rs` (8 cases, expected values from Node).
+
+Left in built-ins: arrays with lengths near 2^32 (17, dense arrays only), lone surrogates
+(about 25, strings are UTF-8), `Object.defineProperties` key order through proxies,
+async-generator return with a broken promise, and a few single tests.
+
 ## Round 43 (Dec 31 2026): test262 conformance fixes
 
 test262 language 23,948 -> 23,966 (13 failures left); other directories unchanged.

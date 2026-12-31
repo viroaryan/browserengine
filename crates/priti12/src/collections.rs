@@ -62,6 +62,32 @@ pub fn install(vm: &mut Vm) {
     crate::weak_refs::install(vm, realm);
     crate::date::install(vm, realm);
     install_builtin_iterators(vm, realm);
+    install_abstract_module_source(vm, realm);
+}
+
+/// %AbstractModuleSource% (source phase imports, 28.1.1): the abstract base of module
+/// source objects. Calling or constructing it throws; its prototype's `@@toStringTag`
+/// getter names the [[ModuleSourceClassName]] of a module source, and this engine
+/// makes none (it loads no WebAssembly), so the getter returns undefined.
+fn install_abstract_module_source(vm: &mut Vm, realm: crate::vm::Realm) {
+    let p = vm.heap.alloc(Object::new(Some(realm.object_proto), ObjectKind::Ordinary));
+    let c = make_native(vm, "AbstractModuleSource", 0, abstract_module_source_ctor, true);
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
+    vm.define_hidden_v(p, "constructor", Val::Object(c));
+    let tag = make_native(vm, "get [Symbol.toStringTag]", 0, abstract_module_source_tag, false);
+    vm.heap.get_mut(p).insert_sym(
+        realm.sym_to_string_tag,
+        Property { slot: Slot::Accessor { get: Some(tag), set: None }, enumerable: false, writable: false, configurable: true },
+    );
+    vm.realm.abstract_module_source = c;
+}
+
+fn abstract_module_source_ctor(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Err(vm.type_error_v("AbstractModuleSource is an abstract class and cannot be constructed"))
+}
+
+fn abstract_module_source_tag(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Undefined)
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +118,12 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);
     vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("Symbol")), enumerable: false, writable: false, configurable: true });
+    // §20.4.3.5 Symbol.prototype[@@toPrimitive](hint): thisSymbolValue, whatever the hint.
+    let to_prim = make_native(vm, "[Symbol.toPrimitive]", 1, symbol_value_of, false);
+    vm.heap.get_mut(p).insert_sym(
+        realm.sym_to_primitive,
+        Property { slot: Slot::Data(Val::Object(to_prim)), enumerable: false, writable: false, configurable: true },
+    );
 }
 
 fn install_builtin_iterators(vm: &mut Vm, realm: crate::vm::Realm) {
@@ -495,11 +527,15 @@ fn set_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -
 }
 
 fn map_group_by(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let items = vm.iterate_to_vec_v(&arg(args, 0))?;
+    // GroupBy (§7.3.35): the callback is checked before the items are iterated.
+    if arg(args, 0).is_nullish() {
+        return Err(vm.type_error_v("Map.groupBy called on null or undefined"));
+    }
     let cb = arg(args, 1);
     if !vm.is_callable_v(&cb) {
         return Err(vm.type_error_v("Map.groupBy callback is not a function"));
     }
+    let items = vm.iterate_to_vec_v(&arg(args, 0))?;
     let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(Box::default())));
     for (i, item) in items.into_iter().enumerate() {
         let key = normalize_zero(vm.call_v(&cb, Val::Undefined, &[item.clone(), Val::Number(i as f64)])?);

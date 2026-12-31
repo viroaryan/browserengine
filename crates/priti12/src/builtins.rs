@@ -88,6 +88,12 @@ pub fn install(vm: &mut Vm) {
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
+    let sit = realm.string_iterator_proto;
+    method(vm, sit, "next", 0, string_iterator_next);
+    vm.heap.get_mut(sit).insert_sym(
+        realm.sym_to_string_tag,
+        Property { slot: Slot::Data(Val::str("String Iterator")), enumerable: false, writable: false, configurable: true },
+    );
     let ait = realm.array_iterator_proto;
     method(vm, ait, "next", 0, array_iterator_next);
     if let Some(Property { slot: Slot::Data(Val::Object(f)), .. }) = vm.heap.get_prop(ait, "next") {
@@ -205,22 +211,54 @@ fn object_keys(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
     Ok(vm.new_array_v(keys))
 }
 
+/// EnumerableOwnProperties(O, value / key+value) (§7.3.23): the string keys are listed
+/// once, and each one's descriptor is read again when its turn comes, so a getter that
+/// deletes a later key or makes it non-enumerable leaves it out. A proxy sees
+/// `ownKeys`, then `getOwnPropertyDescriptor` and `get` per key, in that order.
+fn enumerable_own_values(vm: &mut Vm, o: ObjRef, entries: bool) -> Result<Vec<Val>, Val> {
+    let ov = Val::Object(o);
+    let mut out = Vec::new();
+    let push = |vm: &mut Vm, out: &mut Vec<Val>, k: Rc<str>, v: Val| {
+        out.push(if entries { vm.new_array_v(vec![Val::String(k), v]) } else { v });
+    };
+    if vm.heap.get(o).is_module_ns || vm.heap.get(o).deferred_ns {
+        for k in vm.own_string_keys_trapped_v(o, true)? {
+            let v = vm.get_v(&ov, &k)?;
+            push(vm, &mut out, k, v);
+        }
+        return Ok(out);
+    }
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        for k in vm.own_all_keys_v(o)? {
+            let Val::String(k) = k else { continue };
+            let d = vm.get_own_property_descriptor_v(o, &Val::String(k.clone()))?;
+            if d.is_undefined() || !vm.get_v(&d, "enumerable")?.truthy() {
+                continue;
+            }
+            let v = vm.get_v(&ov, &k)?;
+            push(vm, &mut out, k, v);
+        }
+        return Ok(out);
+    }
+    for k in vm.own_keys(o, false) {
+        if !vm.get_own_property(o, &k).is_some_and(|p| p.enumerable) {
+            continue;
+        }
+        let v = vm.get_v(&ov, &k)?;
+        push(vm, &mut out, k, v);
+    }
+    Ok(out)
+}
+
 fn object_values(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    let mut out = Vec::new();
-    for k in vm.own_string_keys_trapped_v(o, true)? {
-        out.push(vm.get_v(&Val::Object(o), &k)?);
-    }
+    let out = enumerable_own_values(vm, o, false)?;
     Ok(vm.new_array_v(out))
 }
 
 fn object_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    let mut out = Vec::new();
-    for k in vm.own_string_keys_trapped_v(o, true)? {
-        let v = vm.get_v(&Val::Object(o), &k)?;
-        out.push(vm.new_array_v(vec![Val::String(k), v]));
-    }
+    let out = enumerable_own_values(vm, o, true)?;
     Ok(vm.new_array_v(out))
 }
 
@@ -363,16 +401,21 @@ fn object_get_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn object_set_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.2.23: RequireObjectCoercible(O), then the prototype's type, then (objects only)
+    // [[SetPrototypeOf]].
     let v = arg(args, 0);
-    if let Val::Object(o) = v {
-        let proto = match arg(args, 1) {
-            Val::Object(p) => Some(p),
-            Val::Null => None,
-            _ => return Err(vm.type_error_v("Object prototype may only be an Object or null")),
-        };
-        if !vm.set_proto_of_v(o, proto)? {
-            return Err(vm.type_error_v("Could not set prototype of object"));
-        }
+    if v.is_nullish() {
+        return Err(vm.type_error_v("Object.setPrototypeOf called on null or undefined"));
+    }
+    let proto = match arg(args, 1) {
+        Val::Object(p) => Some(p),
+        Val::Null => None,
+        _ => return Err(vm.type_error_v("Object prototype may only be an Object or null")),
+    };
+    if let Val::Object(o) = v
+        && !vm.set_proto_of_v(o, proto)?
+    {
+        return Err(vm.type_error_v("Could not set prototype of object"));
     }
     Ok(v)
 }
@@ -2506,6 +2549,15 @@ fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>)
 
 // Compared by address (fast paths), so it must keep a single address.
 #[inline(never)]
+/// %StringIteratorPrototype%.next (§22.1.5.1.1): only for string iterators.
+fn string_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let ok = matches!(&this, Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Iterator(IterState::String { .. })));
+    if !ok {
+        return Err(vm.type_error_v("%StringIteratorPrototype%.next requires a String Iterator"));
+    }
+    iterator_next(vm, this, args, nt)
+}
+
 pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let next = vm.iter_next_v(&this)?;
     let done = next.is_none();
@@ -3159,25 +3211,32 @@ fn generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) ->
     vm.resume_generator_v(g, crate::vm::GenResume::Throw, arg(args, 0))
 }
 
+/// AsyncGeneratorValidate then AsyncGeneratorEnqueue (§27.6.3.2-3): a `this` that is not an
+/// async generator gives a promise rejected with a TypeError, never a thrown error.
+fn async_generator_request(vm: &mut Vm, this: Val, kind: crate::vm::GenResume, value: Val, name: &str) -> R {
+    match this.as_object() {
+        Some(g) if matches!(&vm.heap.get(g).kind, ObjectKind::Generator(gd) if gd.is_async_gen) => {
+            Ok(Val::Object(vm.async_gen_enqueue_v(g, kind, value)))
+        }
+        _ => {
+            let p = vm.new_promise(None);
+            let e = vm.type_error_v(&format!("AsyncGenerator.prototype.{name} called on an object that is not an async generator"));
+            vm.reject_promise_v(p, e);
+            Ok(Val::Object(p))
+        }
+    }
+}
+
 fn async_generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Some(g) = this.as_object() else {
-        return Err(vm.type_error_v("AsyncGenerator.prototype.next called on non-object"));
-    };
-    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Next, arg(args, 0))))
+    async_generator_request(vm, this, crate::vm::GenResume::Next, arg(args, 0), "next")
 }
 
 fn async_generator_return(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Some(g) = this.as_object() else {
-        return Err(vm.type_error_v("AsyncGenerator.prototype.return called on non-object"));
-    };
-    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Return, arg(args, 0))))
+    async_generator_request(vm, this, crate::vm::GenResume::Return, arg(args, 0), "return")
 }
 
 fn async_generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Some(g) = this.as_object() else {
-        return Err(vm.type_error_v("AsyncGenerator.prototype.throw called on non-object"));
-    };
-    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Throw, arg(args, 0))))
+    async_generator_request(vm, this, crate::vm::GenResume::Throw, arg(args, 0), "throw")
 }
 
 fn string_locale_compare(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -3325,7 +3384,8 @@ fn number_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
 
 fn install_bigint(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.bigint_proto;
-    let c = make_native(vm, "BigInt", 1, bigint_ctor, false);
+    // A constructor (IsConstructor(BigInt) is true) whose [[Construct]] always throws.
+    let c = make_native(vm, "BigInt", 1, bigint_ctor, true);
     vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
     vm.define_hidden_v(p, "constructor", Val::Object(c));
     let g = vm.global;
@@ -3368,6 +3428,10 @@ fn this_bigint(vm: &mut Vm, this: &Val) -> Result<Rc<crate::bigint::BigInt>, Val
 }
 
 fn bigint_to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // thisBigIntValue comes first: `BigInt.prototype.toString(1)` is a TypeError.
+    if !matches!(this, Val::SmallBigInt(_)) {
+        this_bigint(vm, &this)?;
+    }
     let radix = if arg(args, 0).is_undefined() {
         10
     } else {
@@ -3395,8 +3459,10 @@ fn bigint_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -
 }
 
 fn bigint_bit_index(vm: &mut Vm, v: &Val) -> Result<usize, Val> {
+    // ToIndex: ToIntegerOrInfinity (NaN is 0, truncate toward zero), then the range.
     let n = vm.to_number_v(v)?;
-    if n.is_nan() || n == 0.0 {
+    let n = if n.is_nan() { 0.0 } else { n.trunc() };
+    if n == 0.0 {
         return Ok(0);
     }
     if n < 0.0 || !n.is_finite() || n > (crate::bigint::MAX_BIGINT_BITS as f64) {
@@ -3930,7 +3996,17 @@ fn math_hypot(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if nums.iter().any(|x| x.is_infinite()) {
         return Ok(Val::Number(f64::INFINITY));
     }
-    Ok(Val::Number(nums.iter().map(|x| x * x).sum::<f64>().sqrt()))
+    if nums.iter().any(|x| x.is_nan()) {
+        return Ok(Val::Number(f64::NAN));
+    }
+    // Scaled by the largest magnitude, so `hypot(1e200, 1e200)` does not overflow and
+    // tiny values do not vanish; no arguments (or all zeros) give +0.
+    let max = nums.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if max == 0.0 {
+        return Ok(Val::Number(0.0));
+    }
+    let sum: f64 = nums.iter().map(|x| (x / max) * (x / max)).fold(0.0, |a, b| a + b);
+    Ok(Val::Number(sum.sqrt() * max))
 }
 
 thread_local! {
@@ -5024,8 +5100,21 @@ fn install_globals(vm: &mut Vm) {
     let eval_fn = make_native(vm, "eval", 1, global_eval, false);
     vm.realm.eval_fn = eval_fn;
     vm.define_hidden_v(g, "eval", Val::Object(eval_fn));
-    method(vm, g, "parseInt", 2, global_parse_int);
-    method(vm, g, "parseFloat", 1, global_parse_float);
+    // `Number.parseInt` and `Number.parseFloat` are these same function objects (§21.1.2).
+    let number_ctor = match vm.heap.get_prop(g, "Number") {
+        Some(Property { slot: Slot::Data(Val::Object(n)), .. }) => Some(n),
+        _ => None,
+    };
+    for (name, len, f) in [("parseInt", 2, global_parse_int as NativeFn), ("parseFloat", 1, global_parse_float as NativeFn)] {
+        let shared = number_ctor.and_then(|n| match vm.heap.get_prop(n, name) {
+            Some(Property { slot: Slot::Data(v @ Val::Object(_)), .. }) => Some(v),
+            _ => None,
+        });
+        match shared {
+            Some(v) => vm.define_hidden_v(g, name, v),
+            None => method(vm, g, name, len, f),
+        }
+    }
     method(vm, g, "isNaN", 1, global_is_nan);
     method(vm, g, "isFinite", 1, global_is_finite);
     method(vm, g, "encodeURI", 1, global_encode_uri);

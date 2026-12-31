@@ -220,6 +220,11 @@ pub fn install(vm: &mut Vm) {
     method(vm, proto, "windows", 1, proto_windows);
     let dispose = make_native(vm, "[Symbol.dispose]", 0, proto_dispose, false);
     vm.define_sym_hidden_v(proto, realm.sym_dispose, Val::Object(dispose));
+    // %AsyncIteratorPrototype%, the prototype of %AsyncGeneratorPrototype%.
+    if let Some(async_proto) = vm.heap.get(realm.async_generator_proto).proto {
+        let dispose = make_native(vm, "[Symbol.asyncDispose]", 0, async_proto_dispose, false);
+        vm.define_sym_hidden_v(async_proto, realm.sym_async_dispose, Val::Object(dispose));
+    }
 
     // %IteratorHelperPrototype%
     let hp = realm.iterator_helper_proto;
@@ -357,6 +362,37 @@ fn proto_dispose(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
         vm.call_v(&m, this, &[])?;
     }
     Ok(Val::Undefined)
+}
+
+/// %AsyncIteratorPrototype%[@@asyncDispose]() (explicit resource management, 27.1.3.1):
+/// calls `this.return()` if there is one and returns a promise that fulfills with
+/// undefined once its result settles. Every abrupt step rejects the promise instead of
+/// throwing.
+fn async_proto_dispose(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let p = vm.new_promise(None);
+    let called = (|| -> Result<Option<Val>, Val> {
+        let m = vm.get_v(&this, "return")?;
+        if m.is_nullish() {
+            return Ok(None);
+        }
+        if !vm.is_callable_v(&m) {
+            return Err(vm.type_error_v("iterator.return is not a function"));
+        }
+        vm.call_v(&m, this.clone(), &[]).map(Some)
+    })()
+    .and_then(|r| r.map(|v| vm.promise_resolve_value(v)).transpose());
+    match called {
+        Err(e) => vm.reject_promise_v(p, e),
+        Ok(None) => vm.resolve_promise_v(p, Val::Undefined)?,
+        Ok(Some(wrapper)) => {
+            let on_ok = vm.alloc_builtin_fn(ObjectKind::PromiseHelper(PromiseHelperKind::ReturnValue(Val::Undefined)), 1);
+            vm.attach_promise_reaction(
+                wrapper,
+                PromiseReaction { on_fulfilled: Some(Val::Object(on_ok)), on_rejected: None, next: Some(Capability::Native(p)), async_resume: None },
+            );
+        }
+    }
+    Ok(Val::Object(p))
 }
 
 // ---------------------------------------------------------------------------

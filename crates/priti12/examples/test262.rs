@@ -824,6 +824,8 @@ fn install_262(vm: &mut Vm) -> Value {
     let Value::Object(host_obj) = host_obj_val else { return host_obj_val };
     let g = vm.global;
     vm.define(host_obj, Rc::from("global"), Value::Object(g));
+    let ams = vm.abstract_module_source();
+    vm.define(host_obj, Rc::from("AbstractModuleSource"), ams);
     vm.define_host_fn(host_obj, "detachArrayBuffer", 1, |vm, _this, args, _nt| {
         let buf = args.first().cloned().unwrap_or(Value::Undefined);
         vm.detach_array_buffer(&buf)?;

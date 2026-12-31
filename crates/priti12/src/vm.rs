@@ -238,6 +238,8 @@ pub struct Realm {
     /// Shared prototype of the built-in iterators (%ArrayIteratorPrototype% and friends):
     /// holds `next`, inherits from %IteratorPrototype%.
     pub builtin_iterator_proto: ObjRef,
+    /// %StringIteratorPrototype% (§22.1.5.1).
+    pub string_iterator_proto: ObjRef,
     /// %RegExpStringIteratorPrototype% (results of `RegExp.prototype[Symbol.matchAll]`).
     pub regexp_string_iterator_proto: ObjRef,
     /// %IteratorHelperPrototype% and %WrapForValidIteratorPrototype%.
@@ -278,6 +280,8 @@ pub struct Realm {
     pub array_values: ObjRef,
     /// %ThrowTypeError% (the `callee` accessor of strict arguments objects).
     pub throw_type_error: ObjRef,
+    /// %AbstractModuleSource% (source phase imports): not a global; hosts expose it.
+    pub abstract_module_source: ObjRef,
     pub generator_proto: ObjRef,
     pub async_generator_proto: ObjRef,
     pub async_function_proto: ObjRef,
@@ -533,6 +537,7 @@ impl Realm {
             self.typed_array_proto,
             self.iterator_proto,
             self.builtin_iterator_proto,
+            self.string_iterator_proto,
             self.regexp_string_iterator_proto,
             self.iterator_helper_proto,
             self.wrap_for_valid_iter_proto,
@@ -553,6 +558,7 @@ impl Realm {
             self.aggregate_error_ctor,
             self.array_values,
             self.throw_type_error,
+            self.abstract_module_source,
             self.generator_proto,
             self.async_generator_proto,
             self.async_function_proto,
@@ -639,6 +645,7 @@ fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
         let async_iterator_proto = sub(object_proto);
         let generator_proto = sub(iterator_proto);
         let builtin_iterator_proto = sub(iterator_proto);
+        let string_iterator_proto = sub(iterator_proto);
         let regexp_string_iterator_proto = sub(iterator_proto);
         let iterator_helper_proto = sub(iterator_proto);
         let wrap_for_valid_iter_proto = sub(iterator_proto);
@@ -696,6 +703,7 @@ fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
             temporal_protos,
             iterator_proto,
             builtin_iterator_proto,
+            string_iterator_proto,
             regexp_string_iterator_proto,
             iterator_helper_proto,
             wrap_for_valid_iter_proto,
@@ -720,6 +728,7 @@ fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
             promise_ctor: function_proto,
             aggregate_error_ctor: function_proto,
             throw_type_error: function_proto,
+            abstract_module_source: function_proto,
             generator_proto,
             async_generator_proto,
             async_function_proto,
@@ -1482,6 +1491,12 @@ impl Vm {
 
     /// CreateRealm + SetDefaultGlobalBindings (§9.3): a new realm with its own intrinsics
     /// and global object, fully populated. The current realm stays current.
+    /// The current realm's %AbstractModuleSource% intrinsic, for hosts that expose it
+    /// (test262's `$262.AbstractModuleSource`).
+    pub fn abstract_module_source(&self) -> Value {
+        Value::Object(self.realm.abstract_module_source)
+    }
+
     pub fn create_realm(&mut self) -> Result<u16, String> {
         if self.realms.len() >= u16::MAX as usize {
             return Err("RangeError: too many realms".into());
@@ -11334,6 +11349,7 @@ impl Vm {
                     self.realm.set_iterator_proto
                 }
             }
+            IterState::String { .. } => self.realm.string_iterator_proto,
             _ => self.realm.builtin_iterator_proto,
         };
         Val::Object(self.heap.alloc(Object::new(Some(proto), ObjectKind::Iterator(state))))
