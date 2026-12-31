@@ -283,16 +283,16 @@ fn corrupt(seed: u64, doc: &str) -> String {
     b.into_iter().collect()
 }
 
-/// Loads, renders, scrolls, resizes and re-renders `html` on its own big-stack thread.
+/// Loads `html` and runs `drive` on it, on its own big-stack thread.
 /// Returns how long it took, or the panic message. A document still running after
 /// `HANG_LIMIT` is reported as a hang and its thread is left behind, so one stuck
 /// document cannot stall the whole run.
-fn exercise(html: String) -> Result<Duration, String> {
+fn exercise(html: String, drive: Drive, seed: u64) -> Result<Duration, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let out = run_document(html);
+            let out = run_document(html, drive, seed);
             let _ = tx.send(out);
         })
         .expect("spawn");
@@ -303,27 +303,103 @@ fn exercise(html: String) -> Result<Duration, String> {
     }
 }
 
-fn run_document(html: String) -> Result<Duration, String> {
+/// What a run does with a loaded document.
+type Drive = fn(&mut NirvanaEngine, &mut Rng);
+
+/// Render, scroll far both ways, resize to tall-narrow and to 1x1.
+fn view(e: &mut NirvanaEngine, _: &mut Rng) {
+    e.render();
+    e.scroll_by(0.0, 5000.0);
+    e.render();
+    e.scroll_by(-300.0, -100000.0);
+    e.resize(200, 1600);
+    e.render();
+    e.resize(1, 1);
+    e.render();
+}
+
+const TYPED: &[&str] = &["a", "hello world", "\u{202e}rtl\u{202c}", "😀👍🏽", "\n", "\t", "<b>x</b>", "'; alert(1); //", "\0", ""];
+const QUERIES: &[&str] = &["e", "Lorem", "こんにちは", "", "\u{301}", "$", "reversed", "ab"];
+
+/// What a person does on a page: taps, typing into whatever got focus, selection, find in
+/// page, drags, timers and animations, zoom, dark mode, desktop mode, script calls.
+fn interact(e: &mut NirvanaEngine, r: &mut Rng) {
+    e.render();
+    let verbose = std::env::var_os("NIRVANA_STRESS_VERBOSE").is_some();
+    for _ in 0..12 + r.below(12) {
+        let (x, y) = (r.below(460) as f32 - 20.0, r.below(900) as f32 - 50.0);
+        let action = r.below(14);
+        let t = Instant::now();
+        match action {
+            0 | 1 => {
+                let _ = e.handle_click(x, y);
+            }
+            2 => e.insert_text(r.pick(TYPED)),
+            3 => e.delete_backward(),
+            4 => e.set_selection(r.below(50) as usize, r.below(5000) as usize),
+            5 => {
+                let _ = e.find_in_page(r.pick(QUERIES), r.below(4) as usize);
+            }
+            6 => {
+                let _ = e.drag_start(x, y, x + 30.0, y + 40.0);
+                let _ = e.drag_move(x - 500.0, y + 2000.0);
+                e.drag_end(x, y, r.chance(50));
+            }
+            7 => {
+                let _ = e.step_timers(r.below(5000));
+            }
+            8 => {
+                let _ = e.advance_animations();
+            }
+            9 => e.set_scale_factor([0.25, 1.0, 2.75, 4.0][r.below(4) as usize]),
+            10 => e.set_prefers_dark(r.chance(50)),
+            11 => e.set_desktop_mode(r.chance(50)),
+            12 => {
+                let _ = e.evaluate_js(r.pick(SCRIPTS));
+            }
+            _ => {
+                e.begin_scroll_gesture(x, y);
+                e.scroll_by(r.below(400) as f32 - 200.0, r.below(4000) as f32 - 1000.0);
+            }
+        }
+        if let Some(_picker) = e.take_select_picker() {
+            let _ = e.choose_select_options(&[0, 1, 99]);
+        }
+        if r.chance(40) {
+            e.render();
+        }
+        if verbose && t.elapsed() > Duration::from_millis(200) {
+            eprintln!("  action {action} at ({x}, {y}) took {:?}", t.elapsed());
+        }
+    }
+    e.blur();
+    let _ = e.export_talkback_tree_json();
+    e.render();
+}
+
+fn run_document(html: String, drive: Drive, seed: u64) -> Result<Duration, String> {
     let started = Instant::now();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut e = NirvanaEngine::new(412, 800);
         e.load_html(&html, None);
-        e.render();
-        e.scroll_by(0.0, 5000.0);
-        e.render();
-        e.scroll_by(-300.0, -100000.0);
-        e.resize(200, 1600);
-        e.render();
-        e.resize(1, 1);
-        e.render();
+        drive(&mut e, &mut Rng(seed ^ 0x5EED));
         let _ = e.pixels().len();
+        // A panic during `resize` is caught inside the engine and swapped for an error
+        // page, so it never reaches `catch_unwind` here; the engine counts it instead.
+        if e.panic_count() > 0 {
+            return Err(format!("caught inside the engine: {}", e.crash_reason().unwrap_or("?")));
+        }
+        Ok(())
     }));
-    result.map(|_| started.elapsed()).map_err(|p| {
-        p.downcast_ref::<String>()
+    match result {
+        Ok(Ok(())) => Ok(started.elapsed()),
+        Ok(Err(msg)) => Err(msg),
+        Err(p) => Err(p
+            .downcast_ref::<String>()
             .cloned()
             .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_else(|| "non-string panic".into())
-    })
+            .unwrap_or_else(|| "non-string panic".into())),
+    }
 }
 
 fn env_u64(name: &str) -> Option<u64> {
@@ -335,7 +411,7 @@ const SLOW_LIMIT: Duration = if cfg!(debug_assertions) { Duration::from_secs(60)
 /// Past this a document counts as hung.
 const HANG_LIMIT: Duration = if cfg!(debug_assertions) { Duration::from_secs(240) } else { Duration::from_secs(40) };
 
-fn run_cases(make: impl Fn(u64) -> String, label: &str) {
+fn run_cases(make: impl Fn(u64) -> String, label: &str, drive: Drive) {
     let seeds: Vec<u64> = match env_u64("NIRVANA_STRESS_SEED") {
         Some(s) => vec![s],
         None => (0..env_u64("NIRVANA_STRESS_CASES").unwrap_or(120)).map(|i| 1000 + i * 31).collect(),
@@ -355,12 +431,13 @@ fn run_cases(make: impl Fn(u64) -> String, label: &str) {
         if let Some(dir) = std::env::var_os("NIRVANA_STRESS_DUMP") {
             let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{label}-{seed}.html")), &doc);
         }
-        match exercise(doc) {
+        match exercise(doc, drive, seed) {
             Ok(t) => {
                 if t > slowest.0 {
                     slowest = (t, seed);
                 }
                 if t > SLOW_LIMIT {
+                    eprintln!("{label} seed {seed}: took {t:?}");
                     failures.push(format!("{label} seed {seed}: took {t:?}"));
                 }
             }
@@ -377,10 +454,15 @@ fn run_cases(make: impl Fn(u64) -> String, label: &str) {
 
 #[test]
 fn random_hostile_documents_render_without_panicking_or_hanging() {
-    run_cases(document, "generated");
+    run_cases(document, "generated", view);
 }
 
 #[test]
 fn corrupted_documents_render_without_panicking_or_hanging() {
-    run_cases(|s| corrupt(s, &document(s)), "corrupted");
+    run_cases(|s| corrupt(s, &document(s)), "corrupted", view);
+}
+
+#[test]
+fn hostile_documents_survive_taps_typing_and_find_in_page() {
+    run_cases(|s| if s % 2 == 0 { document(s) } else { corrupt(s, &document(s)) }, "interacted", interact);
 }

@@ -131,3 +131,22 @@ fn a_backdrop_blur_far_wider_than_its_box_leaves_the_box_average() {
     // Outside the box nothing changes.
     assert_eq!(canvas.pixel_at(4, 4), Rgba::new(255, 0, 0, 255));
 }
+
+#[test]
+fn filters_after_a_box_wide_backdrop_blur_apply_to_the_average() {
+    // A leading blur that only leaves the box's average is painted as that average, and
+    // the rest of the list still runs on it.
+    let mut canvas = Canvas::new(64, 64);
+    let mut list = DisplayList::new();
+    list.push(DisplayCommand::SolidColor { rect: Rect::new(0.0, 0.0, 32.0, 64.0), color: Rgba::new(255, 0, 0, 255) });
+    list.push(DisplayCommand::SolidColor { rect: Rect::new(32.0, 0.0, 32.0, 64.0), color: Rgba::new(0, 0, 255, 255) });
+    list.push(DisplayCommand::BackdropFilter {
+        rect: Rect::new(16.0, 16.0, 32.0, 16.0),
+        radius: nirvana_core::Radii::ZERO,
+        filters: vec![nirvana_style::effects::FilterOp::Blur(1.0e5), nirvana_style::effects::FilterOp::Invert(1.0)],
+        opacity: 1.0,
+    });
+    canvas.render_display_list_with_scale(&list, 0.0, 0.0, 1.0);
+    let p = canvas.pixel_at(30, 20);
+    assert!(p.r.abs_diff(127) <= 2 && p.g == 255 && p.b.abs_diff(127) <= 2 && p.a == 255, "{p:?}");
+}

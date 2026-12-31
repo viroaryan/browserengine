@@ -209,3 +209,20 @@ container queries, counters, scroll snap and others) found 35 crashing seeds, fr
 
 Results on the branch: clippy (all targets, all features) 0; debug tests 3,763 pass,
 0 fail; release default stress run passes, slowest document 3.2 s (limit 8 s).
+
+## Round 17: interaction stress, panics the engine hides
+
+- `brutal_pipeline_stress_test` now fails on a panic that the engine catches itself
+  (`resize` renders under `render_guarded`, which swaps a panic for an error page; the
+  harness never saw those). It checks `panic_count()` after every document.
+- New suite `hostile_documents_survive_taps_typing_and_find_in_page`: on generated and
+  corrupted pages, 12 to 23 random actions each: taps, typing (RTL, emoji, NUL, markup),
+  delete, selection, find in page, drags, timers, animations, zoom (0.25x to 4x), dark
+  mode, desktop mode, script calls, scroll gestures, select pickers, TalkBack tree.
+  `NIRVANA_STRESS_VERBOSE=1` also prints any action over 200 ms.
+- 8,000 pages per suite in release (24,000): 0 panics, caught or not. One page took 17 s
+  with interaction: 200 nested spans, each with `backdrop-filter: blur(1e5px)`. A leading
+  backdrop blur wider than 1.5 box sizes now paints the box's average directly (the
+  filters after it still run on it) instead of blurring a 1024-pixel buffer. A close
+  variant went from 26 s to 0.55 s per frame, the stress page from 0.79 s to 0.10 s.
+  Test in `nirvana_gfx/tests/scroll_rendering_test.rs`.
