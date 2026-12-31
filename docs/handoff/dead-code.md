@@ -234,8 +234,18 @@ Tests: nirvana_js/tests/window_open_test.rs (2).
   (`make_value_accessor`), `selectedIndex`, `selectedOptions`, `options` (with optgroups),
   `option.selected/defaultSelected/index/text/label`, `select.remove`; `type` for
   select/button/input/textarea is the HTML-limited value (`control_type`).
-- Found: the Android app has no picker for `<select>` (tapping one does nothing). Next.
 Tests: nirvana_js/tests/select_test.rs (2).
+
+## Round 15 (Dec 31)
+- The app had no picker for `<select>`: tapping one did nothing. Now `handle_click` notes
+  a tapped (enabled) select, `NirvanaEngine::take_select_picker` gives its options as
+  JSON (labels, optgroup, disabled, selected), and `choose_select_options` applies the
+  pick, firing `input` then `change`. `interaction::{tapped_select, select_picker_json,
+  apply_select_choice}`. JNI `nativeTakeSelectPicker / nativeChooseSelectOptions /
+  nativeCancelSelectPicker`; Kotlin `engine/SelectPicker.kt` (single choice list, or
+  check boxes and OK for `multiple`; disabled options can't be picked), shown from
+  `NirvanaView.onSingleTapUp`. A navigation closes the pending picker.
+Tests: nirvana_android/tests/select_picker_test.rs (2).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
