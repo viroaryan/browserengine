@@ -190,6 +190,9 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedGif, C
                 if have_gce && pending_disposal == 3 {
                     canvas_before.extend_from_slice(canvas);
                 }
+                if fw.saturating_mul(fh) > max_pixels {
+                    return Err(CodecError::new("GIF frame too large"));
+                }
                 let indices = lzw_decode(&data, min_code, fw * fh)?;
                 let rows = row_order(fh, interlaced);
                 for (src_row, &dst_row) in rows.iter().enumerate() {
@@ -287,6 +290,9 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
                 if w == 0 || h == 0 || w.saturating_mul(h) > max_pixels {
                     return Err(CodecError::new("GIF dimensions out of range"));
                 }
+                if fw.saturating_mul(fh) > max_pixels {
+                    return Err(CodecError::new("GIF frame too large"));
+                }
                 let indices = lzw_decode(&data, min_code, fw * fh)?;
                 let mut out = vec![0u8; w * h * 4];
                 let rows = row_order(fh, interlaced);
@@ -341,7 +347,9 @@ fn lzw_decode(data: &[u8], min_code: u8, expected: usize) -> Result<Vec<u8>, Cod
         suffix[i as usize] = i as u8;
         first[i as usize] = i as u8;
     }
-    let mut out = Vec::with_capacity(expected);
+    // `expected` comes from the frame header (up to 65,535 x 65,535): reserve a bounded
+    // amount and let real data grow it.
+    let mut out = Vec::with_capacity(expected.min(1 << 20));
     let mut stack = Vec::with_capacity(4096);
     let mut size = u32::from(min_code) + 1;
     let mut next = eoi + 1;

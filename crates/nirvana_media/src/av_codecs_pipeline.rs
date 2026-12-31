@@ -1067,7 +1067,8 @@ pub fn parse_codec_string(codec: &str) -> MediaCodecResult<ParsedCodecString> {
 }
 
 fn parse_avc_codec_string(parts: &[&str]) -> MediaCodecResult<ParsedCodecString> {
-    if parts.len() != 2 || parts[1].len() != 6 {
+    // Byte slicing below needs ASCII: a page can pass any text in `type="video/mp4; codecs=..."`.
+    if parts.len() != 2 || parts[1].len() != 6 || !parts[1].is_ascii() {
         return Err(MediaCodecError::InvalidCodecString(format!(
             "AVC codec string must be avc1.PPCCLL or avc3.PPCCLL, got '{}'",
             parts.join(".")
@@ -1114,7 +1115,7 @@ fn parse_av1_codec_string(parts: &[&str]) -> MediaCodecResult<ParsedCodecString>
             "AV1 profile {profile} out of range 0..=2"
         )));
     }
-    if parts[2].len() != 3 {
+    if parts[2].len() != 3 || !parts[2].is_ascii() {
         return Err(MediaCodecError::InvalidCodecString(format!(
             "AV1 level+tier field must be 3 chars (e.g. 08M), got '{}'",
             parts[2]

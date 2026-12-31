@@ -21,3 +21,11 @@ fn png_with_bit_depth_zero_is_rejected() {
     let bytes = std::fs::read(format!("{DIR}/png_depth0.png")).unwrap();
     assert!(nirvana_gfx::image::decode_image_with_animation(&bytes).is_err());
 }
+
+#[test]
+fn gif_frame_larger_than_the_pixel_cap_is_rejected() {
+    // A tiny file whose frame header claimed ~2.3 billion pixels made the LZW decoder
+    // reserve that much memory up front.
+    let bytes = std::fs::read(format!("{DIR}/gif_huge_frame.gif")).unwrap();
+    assert!(nirvana_gfx::image::decode_image_with_animation(&bytes).is_err());
+}
