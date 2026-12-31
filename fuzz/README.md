@@ -16,6 +16,7 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `lzma` | `priti12::intl::lzma::unpack` + `decode_raw` (the JS engine's in-house LZMA decoder) |
 | `font_parse` | `nirvana_font` web font unwrapping (WOFF/WOFF2), `Font::from_bytes`, shaping, rasterizing |
 | `media_containers` | `nirvana_media::mse::parse_box_headers` (MP4) + `parse_webm` |
+| `media_codecs` | AV1 OBUs, H.264 NAL/SPS/PPS/avcC, VP9 superframes and headers, Opus, and whole MSE appends (MP4 and WebM) |
 | `media_text` | HLS, DASH, WebVTT, SRT, TTML, codec strings |
 | `net_headers` | Set-Cookie, cookie/HTTP dates, Vary, CSP (1 and 3), HSTS, SRI, Accept-CH, Content-Disposition, Content-Range |
 | `net_binary` | HPACK, Huffman, DNS-over-HTTPS messages, zstd |

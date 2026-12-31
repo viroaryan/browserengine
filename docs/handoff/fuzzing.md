@@ -138,6 +138,21 @@ in 8 minutes, more than 25,916 in 30 minutes without it. `smoke.sh` passes it to
 |---|---|---|---|
 | `nirvana_wasm` WAT parser | `(module (func (type 2)))` with fewer types declared | panic (index past the type list) | unknown type index is a parse error |
 
+## Round 13 (31 Dec): codec bitstreams, more long runs, no new crashes
+
+New target `media_codecs` (28 in all), since `media_containers` stays at cov 930 (it only
+reads box headers and WebM segments).
+
+| Target | Run | cov |
+|---|---|---|
+| media_codecs (new) | ~25 min | 2,487 |
+| dom_script with the word list | ~30 min | 46,074 |
+| font_parse | ~30 min | 3,192 |
+| glyph_raster | ~30 min | 1,045 |
+| css_parse | ~18 min | 6,652 |
+| html_parse | ~18 min | 4,069 |
+| regexp | ~18 min | 3,679 |
+
 ## Found along the way (for the page-load speed work)
 
 `JsRuntime::with_dom` costs ~26 ms in a release build on this machine, before any page
