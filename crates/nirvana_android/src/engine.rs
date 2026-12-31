@@ -252,6 +252,13 @@ pub struct NirvanaEngine {
     cached_doc_extent: (f32, f32),
     display_list_has_overlays: bool,
     last_blit_scroll_px: Option<(i64, i64)>,
+    /// The render scale (bits), canvas colour and font generation (glyph fallback reads
+    /// the font list while painting) the canvas was last painted with, next to
+    /// `last_blit_scroll_px`: together they say which frame of `display_list` it holds.
+    canvas_paint_params: Option<(u32, nirvana_core::color::Rgba, u64)>,
+    /// Frames whose display list matched the one already on the canvas, so nothing was
+    /// rasterized again (see `render_frame`).
+    unchanged_frames: u64,
     /// Scroll frames drawn by shifting the previous frame (see [`Self::shifted_scroll_frames`]).
     shifted_scroll_frames: u64,
     scroll_x: f32,
@@ -567,6 +574,8 @@ impl NirvanaEngine {
             cached_doc_extent: (width as f32, height as f32),
             display_list_has_overlays: false,
             last_blit_scroll_px: None,
+            canvas_paint_params: None,
+            unchanged_frames: 0,
             shifted_scroll_frames: 0,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -1045,6 +1054,7 @@ impl NirvanaEngine {
             self.canvas.render_display_list_with_scale(&list, -self.scroll_x, -self.scroll_y, s);
             self.framebuffer_dirty = false;
             self.last_blit_scroll_px = Some(((self.scroll_x * s).round() as i64, (self.scroll_y * s).round() as i64));
+            self.canvas_paint_params = Some((s.to_bits(), self.canvas_bg, nirvana_font::font_generation()));
             return self.present_canvas_image(s);
         }
         if let Some(ref list) = self.display_list {
@@ -1494,6 +1504,7 @@ impl NirvanaEngine {
     pub fn release_framebuffer(&mut self) {
         self.canvas = Canvas::new(0, 0);
         self.last_blit_scroll_px = None;
+        self.canvas_paint_params = None;
     }
 
     /// Allocates the framebuffer again when it was released and re-rasterizes the document.
@@ -1514,6 +1525,7 @@ impl NirvanaEngine {
             }
             self.framebuffer_dirty = false;
             self.last_blit_scroll_px = Some(((self.scroll_x * s).round() as i64, (self.scroll_y * s).round() as i64));
+            self.canvas_paint_params = Some((s.to_bits(), self.canvas_bg, nirvana_font::font_generation()));
             return;
         }
         self.framebuffer_dirty = false;
@@ -1805,6 +1817,7 @@ impl NirvanaEngine {
         self.scroll_y = 0.0;
         self.display_list = None;
         self.last_blit_scroll_px = None;
+        self.canvas_paint_params = None;
         self.csp_policy = None;
         self.focused_element = None;
         self.script_focus_seen = None;
@@ -2190,6 +2203,7 @@ impl NirvanaEngine {
         self.scroll_y = 0.0;
         self.display_list = None;
         self.last_blit_scroll_px = None;
+        self.canvas_paint_params = None;
 
         let final_url_str = nav.final_url.as_str().to_string();
         let doc_origin = nirvana_net::security::Origin::from_url(&nav.final_url);
@@ -2856,7 +2870,8 @@ impl NirvanaEngine {
             base_color = nirvana_gfx::dark_mode::darken_background(base_color);
         }
         self.canvas_bg = base_color;
-        if self.canvas.width != self.width || self.canvas.height != self.height {
+        let fresh_canvas = self.canvas.width != self.width || self.canvas.height != self.height;
+        if fresh_canvas {
             self.canvas = Canvas::new(self.width, self.height);
         }
         let mut display_list_time_ms = 0.0;
@@ -2885,7 +2900,18 @@ impl NirvanaEngine {
                 )
             });
             let s = self.render_scale();
-            if self.gpu.has_surface() {
+            let scroll_px = ((self.scroll_x * s).round() as i64, (self.scroll_y * s).round() as i64);
+            // The canvas already shows exactly this frame (a frame after scripts that
+            // changed nothing, an observer pass): painting it again would change no pixel.
+            let canvas_current = !fresh_canvas
+                && !self.framebuffer_dirty
+                && !self.gpu.has_surface()
+                && self.last_blit_scroll_px == Some(scroll_px)
+                && self.canvas_paint_params == Some((s.to_bits(), base_color, nirvana_font::font_generation()))
+                && self.display_list.as_deref() == Some(&list);
+            if canvas_current {
+                self.unchanged_frames += 1;
+            } else if self.gpu.has_surface() {
                 // Direct surface presentation happens via `present_surface` without CPU readback.
                 self.framebuffer_dirty = true;
             } else if !self.gpu.paint(&mut self.canvas, &list, -self.scroll_x, -self.scroll_y, s, base_color) {
@@ -2895,15 +2921,14 @@ impl NirvanaEngine {
             } else {
                 self.framebuffer_dirty = false;
             }
-            self.last_blit_scroll_px = Some((
-                (self.scroll_x * s).round() as i64,
-                (self.scroll_y * s).round() as i64,
-            ));
+            self.last_blit_scroll_px = Some(scroll_px);
+            self.canvas_paint_params = Some((s.to_bits(), base_color, nirvana_font::font_generation()));
             Some(list)
         } else {
             self.canvas.clear_with_color(base_color);
             self.display_list_has_overlays = false;
             self.last_blit_scroll_px = None;
+            self.canvas_paint_params = None;
             None
         };
         let raster_time_ms = raster_start.elapsed().as_secs_f32() * 1000.0;
@@ -3713,6 +3738,7 @@ impl NirvanaEngine {
                             );
                         }
                         self.last_blit_scroll_px = Some((new_px_x, new_px_y));
+                        self.canvas_paint_params = Some((s.to_bits(), self.canvas_bg, nirvana_font::font_generation()));
                         self.shifted_scroll_frames += 1;
                         return;
                     }
@@ -3732,7 +3758,14 @@ impl NirvanaEngine {
                 self.framebuffer_dirty = false;
             }
             self.last_blit_scroll_px = Some((new_px_x, new_px_y));
+            self.canvas_paint_params = Some((s.to_bits(), self.canvas_bg, nirvana_font::font_generation()));
         }
+    }
+
+    /// How many frames so far found their display list already on the canvas and painted
+    /// nothing (see `render_frame`).
+    pub fn unchanged_frames(&self) -> u64 {
+        self.unchanged_frames
     }
 
     /// How many scroll frames so far were drawn by shifting the previous frame and

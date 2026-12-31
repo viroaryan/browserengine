@@ -152,6 +152,26 @@ Results: first paint (sum of the six pages) warm 588 -> 412 ms, cold after the s
 warm-up 704 -> 491 ms (both -30%); commit 32 to 38 -> 3 to 10 ms. Time until the
 scripts finish is unchanged in the app (the realm fits in the 60 ms wait).
 
+## Round 6 (Dec 31): a frame that is already on the canvas is not painted again
+
+The frame after a page's scripts (and every observer or `load` pass) rasterized the whole
+viewport again even when the scripts changed nothing: style and layout were reused, the
+display list came out the same, and 5 to 7 ms went to repainting identical pixels.
+
+- `render_frame` now skips the raster when the canvas already holds exactly this frame:
+  same display list (`DisplayList: PartialEq`, fonts compare by face pointer), same scroll
+  pixels (`last_blit_scroll_px`), same render scale, canvas colour and font generation
+  (`canvas_paint_params`, set wherever the canvas is painted and cleared wherever it is
+  dropped), no fresh or dirty canvas, no GPU surface. `unchanged_frames()` counts them.
+- Tests: `tests/unchanged_frame_test.rs` (identical frame, script change, invisible
+  attribute change, scroll, scale, resize, released framebuffer, dark mode, canvas colour).
+
+Results (warm, frame after scripts): wiki raster 5.3 -> 0.6 ms, shop 7.0 -> 1.7 ms, docs
+7.5 -> 0.4 ms (the rest is the list comparison): about 17 ms less per load of those three
+pages. The six-page fully-loaded sum read 1,011 -> 960 ms, part of which is run-to-run noise.
+The display list is still built (3 to 4 ms on those pages); skipping that needs a key for
+everything the list reads (images, form state, selection, element scroll).
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
@@ -163,9 +183,8 @@ scripts finish is unchanged in the app (the realm fits in the 60 ms wait).
   `window.origin`, `performance.timeOrigin` in webapi/mod.rs and dom_prelude.js) and
   would need a reset hook, and the empty-tree DOM swap needs checking. Lazy install of
   rarely used APIs (Typed OM, canvas, geometry) is the smaller option.
-- Raster (after round 2): feed frame after scripts still 19 ms; the frame after scripts
-  re-rasterizes the whole viewport even when scripts changed nothing (wiki, shop, docs:
-  5 to 7 ms each).
+- Raster (after round 2): feed frame after scripts still 17 to 19 ms (its scripts do
+  change the page). The unchanged-frame case is done (round 6).
 - Fonts: fontdue builds every glyph outline when a face loads (`Font::from_bytes`), so
   each new face (bold, mono, a web font) costs a full parse; the system font list takes
   about 570M instructions at start (now in the start-up warm-up).
