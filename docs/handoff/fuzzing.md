@@ -99,7 +99,23 @@ New targets `pdf_document` and `ipc_message` (22 in all). PDF seeds: the PDFs th
 | storage_decode (new, IndexedDB from disk) | 10 min | 569, clean |
 | net_headers (now with download headers) | 5 min, 1M inputs | 2,490, clean |
 
+## Round 7 (31 Dec): page scripts on the DOM, long runs, no new crashes
+
+New target `dom_script` (24 in all): HTML, a NUL byte, then a script run through
+`nirvana_js::JsRuntime` with a page's `ScriptBudget`. It covers the most code of any
+target (cov 44k) but runs only ~3 inputs a second per core under the sanitizer, since
+every input builds a fresh runtime; run it with `-fork=N`. Seeds: the scripts in
+`nirvana_js`'s tests with one shared page.
+
+| Target | Run | Inputs | cov |
+|---|---|---|---|
+| page_render | 50 min | 1.17M | 27,863 |
+| js_eval | 30 min | 92k | 25,916 |
+| image_decode | 30 min | 14k | 5,687 |
+| dom_script | 30 min on 3 cores | | 44k+ |
+
 ## Next
 
 - Hours-long runs on page_render, js_eval and image_decode (the slowest and widest).
-- A faster JS target: the VM start-up per input caps js_eval at ~50-80 inputs a second.
+- A faster JS target: the VM start-up per input caps js_eval at ~50 inputs a second and
+  dom_script at ~3.

@@ -30,6 +30,7 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `pdf_document` | the built-in PDF viewer: parse, info, outline, links, text, and a small render of the first pages |
 | `ipc_message` | browser/renderer process messages: frames and every message payload decoder |
 | `storage_decode` | IndexedDB database metadata, keys and key paths read back from disk |
+| `dom_script` | a page script calling the DOM bindings (`nirvana_js::JsRuntime`) under a page's script budget, then a timer tick |
 
 ## CI
 

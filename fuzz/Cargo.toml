@@ -28,6 +28,7 @@ nirvana_webgl = { path = "../crates/nirvana_webgl" }
 nirvana_pdf = { path = "../crates/nirvana_pdf" }
 nirvana_ipc = { path = "../crates/nirvana_ipc" }
 nirvana_storage = { path = "../crates/nirvana_storage" }
+nirvana_js = { path = "../crates/nirvana_js" }
 
 [[bin]]
 name = "html_parse"
@@ -193,6 +194,13 @@ bench = false
 [[bin]]
 name = "storage_decode"
 path = "fuzz_targets/storage_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dom_script"
+path = "fuzz_targets/dom_script.rs"
 test = false
 doc = false
 bench = false

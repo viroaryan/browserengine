@@ -9,9 +9,10 @@ cargo +nightly fuzz build -O
 status=0
 for target in $(cargo +nightly fuzz list); do
     echo "==> ${target} (${SECS}s)"
-    # js_eval runs whole scripts under the sanitizer; see fuzz_targets/js_eval.rs.
+    # js_eval and dom_script run whole scripts under the sanitizer; see
+    # fuzz_targets/js_eval.rs.
     limit=10
-    if [ "${target}" = "js_eval" ]; then limit=60; fi
+    case "${target}" in js_eval | dom_script) limit=60 ;; esac
     mkdir -p "corpus/${target}"
     if ! cargo +nightly fuzz run -O "${target}" -- \
         -max_total_time="${SECS}" -timeout="${limit}" -rss_limit_mb=2048 -max_len=65536 \
