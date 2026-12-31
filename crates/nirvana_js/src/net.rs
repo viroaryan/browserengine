@@ -428,8 +428,20 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response, kind: &str) -> Valu
         .map(|(_, v)| v.to_ascii_lowercase())
         .unwrap_or_default();
     let texty = ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("javascript") || ctype.contains("xml");
-    let binary = !texty && (std::str::from_utf8(&resp.body).is_err() || !ctype.is_empty());
+    let utf8 = std::str::from_utf8(&resp.body).is_ok();
+    // Bytes that aren't UTF-8 also go as an ArrayBuffer, so a charset override
+    // (`overrideMimeType`) can decode the exact bytes.
+    let binary = (!texty && (!utf8 || !ctype.is_empty())) || !utf8;
     let bin = if binary { priti12::typed_array::new_array_buffer(vm, resp.body.clone()) } else { Value::Null };
+    // The text in the response's declared charset (UTF-8 when none or unsupported), for
+    // XHR's responseText; fetch's text() always reads UTF-8 (`body`).
+    let enc = crate::webapi::text_codec::charset_of(&ctype)
+        .and_then(crate::webapi::text_codec::Encoding::for_label)
+        .unwrap_or(crate::webapi::text_codec::Encoding::Utf8);
+    let charset_text = {
+        let bytes = crate::webapi::text_codec::strip_bom(enc, &resp.body);
+        crate::webapi::text_codec::decode(enc, bytes, false).text
+    };
     plain_object(
         vm,
         &[
@@ -437,6 +449,7 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response, kind: &str) -> Valu
             ("url", js_str(resp.final_url.as_deref().unwrap_or(""))),
             ("headers", headers),
             ("body", js_str(&String::from_utf8_lossy(&resp.body))),
+            ("text", js_str(&charset_text)),
             ("bin", bin),
             ("type", js_str(kind)),
         ],

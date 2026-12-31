@@ -587,6 +587,16 @@ impl JsRuntime {
     }
 
     /// URLs the page opened with `window.open` (during a tap) since the last call.
+    /// Text the page put on the clipboard since the last call, for the app to copy.
+    pub fn take_clipboard_write(&self) -> Option<String> {
+        self.dom_handle.as_ref().and_then(|h| h.clipboard_write.borrow_mut().take())
+    }
+
+    /// The page's `navigator.share()` requests since the last call: (title, text, url).
+    pub fn take_share_requests(&self) -> Vec<(String, String, String)> {
+        self.dom_handle.as_ref().map(|h| std::mem::take(&mut *h.share_requests.borrow_mut())).unwrap_or_default()
+    }
+
     pub fn take_new_tab_requests(&self) -> Vec<String> {
         self.dom_handle.as_ref().map(|h| std::mem::take(&mut *h.pending_new_tabs.borrow_mut())).unwrap_or_default()
     }

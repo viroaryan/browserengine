@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use priti12::{Value, Vm};
 
 pub mod compression;
+pub mod text_codec;
 pub mod cssom;
 pub mod font_loading;
 pub mod geometry;
@@ -16,6 +17,7 @@ pub mod typed_om;
 /// WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`),
 /// CSPRNG `crypto.getRandomValues`, and `Event`/`MouseEvent`/`KeyboardEvent`.
 pub fn install_web_apis(vm: &mut Vm) {
+    text_codec::install(vm);
     let rand_fn = crate::host::host_fn(vm, "__nirvanaCryptoFill", 1, |vm, _this, args, _| {
         let len = crate::host::arg_num(vm, args, 0, 0.0);
         if !len.is_finite() || !(0.0..=65536.0).contains(&len) {
@@ -1047,31 +1049,40 @@ const WEBAPI_SHIM: &str = r#"
             };
         }
         if (typeof g.TextDecoder === 'undefined') {
-            g.TextDecoder = function TextDecoder(label) {
-                this.encoding = String(label || 'utf-8').toLowerCase();
-                this.decode = function(buf) {
-                    if (!buf) return '';
-                    var bytes = buf instanceof Uint8Array ? buf : (ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf));
-                    var out = '';
-                    var i = 0;
-                    while (i < bytes.length) {
-                        var b0 = bytes[i++];
-                        if (b0 < 0x80) {
-                            out += String.fromCharCode(b0);
-                        } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
-                            out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f));
-                        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
-                            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
-                        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
-                            var cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
-                            cp -= 0x10000;
-                            out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
-                        } else {
-                            out += '\uFFFD';
-                        }
-                    }
-                    return out;
-                };
+            // TextDecoder over the native decoder (text_codec.rs): the encoding it names is the
+            // one it decodes, `fatal` throws on bad input, `ignoreBOM` keeps a BOM, and
+            // `{stream: true}` carries a character split across chunks.
+            var encName = g.__nirvanaEncodingName, textDecode = g.__nirvanaTextDecode;
+            g.TextDecoder = function TextDecoder(label, options) {
+                if (!(this instanceof TextDecoder)) throw new TypeError("Failed to construct 'TextDecoder': Please use the 'new' operator.");
+                var name = encName(label === undefined ? 'utf-8' : String(label));
+                if (name === null) throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('" + label + "') is invalid.");
+                options = options || {};
+                Object.defineProperty(this, 'encoding', { value: name, enumerable: true });
+                Object.defineProperty(this, 'fatal', { value: !!options.fatal, enumerable: true });
+                Object.defineProperty(this, 'ignoreBOM', { value: !!options.ignoreBOM, enumerable: true });
+                this._pending = null; this._started = false;
+            };
+            g.TextDecoder.prototype.decode = function (input, options) {
+                var stream = !!(options && options.stream);
+                var bytes;
+                if (input === undefined || input === null) bytes = new Uint8Array(0);
+                else if (input instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && input instanceof SharedArrayBuffer)) bytes = new Uint8Array(input);
+                else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+                else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+                if (this._pending && this._pending.length) {
+                    var joined = new Uint8Array(this._pending.length + bytes.length);
+                    joined.set(this._pending); joined.set(bytes, this._pending.length);
+                    bytes = joined;
+                }
+                // A BOM is dropped once, at the start of the stream.
+                var r = textDecode(this.encoding, bytes, stream, !this.ignoreBOM && !this._started);
+                if (this.fatal && r[2]) { this._pending = null; this._started = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+                var keep = r[1];
+                this._pending = keep ? bytes.slice(bytes.length - keep) : null;
+                if (bytes.length - keep > 0) this._started = true;
+                if (!stream) { this._pending = null; this._started = false; }
+                return r[0];
             };
         }
         if (typeof g.crypto === 'undefined') {

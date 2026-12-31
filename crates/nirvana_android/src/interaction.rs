@@ -599,7 +599,7 @@ pub fn select_picker_json(dom: &DomTree, select: NodeId) -> String {
     out
 }
 
-fn push_json_str(out: &mut String, s: &str) {
+pub(crate) fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {
