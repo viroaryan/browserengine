@@ -20,8 +20,11 @@
 //! discovery count, as they do on a phone after the app starts. The median of the runs
 //! is printed; `--json FILE` also writes every run.
 //!
-//! Usage (see bench/pageload/run.sh, which serves the corpus and builds the example):
-//!   pageload_bench [--runs N] [--warm] [--warm-up] [--json FILE] BASE_URL [page ...]
+//! Usage (see bench/pageload/run.sh, which builds the corpus and the example):
+//!   pageload_bench [--runs N] [--warm] [--warm-up] [--json FILE]
+//!                  (--serve DIR [--latency-ms N] | BASE_URL) [page ...]
+//! `--serve` serves DIR on a loopback port from this process (see `serve`);
+//! `pageload_bench --serve DIR --hold` only serves, printing the base URL.
 //!   pageload_bench --one URL [--warm]   (one run, prints a JSON line; used by the parent)
 //!
 //! `--warm-up` runs the app's start-up warm-up (`warm_up_script_environment`) first, so
@@ -170,6 +173,94 @@ fn run_one(url: &str, warm: bool, warm_up: bool) -> Result<Vec<(&'static str, f6
     ])
 }
 
+/// Serves the files under `root` on a loopback port and returns the base URL.
+///
+/// HTTP/1.1 with keep-alive, one thread per connection, every file read into memory first,
+/// `Cache-Control: no-store`, and an optional delay per response. Written in Rust so the
+/// server is not what the subresource stage measures (a Python server spent about 1 ms
+/// per request under its interpreter lock, 45 ms for one page's 48 images).
+fn serve(root: &std::path::Path, latency: std::time::Duration) -> String {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Write};
+    fn collect(dir: &std::path::Path, root: &std::path::Path, out: &mut HashMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).expect("read corpus").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, root, out);
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                let key = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+                out.insert(key, std::fs::read(&path).expect("read file"));
+            }
+        }
+    }
+    let mut files = HashMap::new();
+    collect(root, root, &mut files);
+    let files = std::sync::Arc::new(files);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let files = files.clone();
+            std::thread::spawn(move || {
+                let _ = stream.set_nodelay(true);
+                let Ok(mut writer) = stream.try_clone() else { return };
+                let mut reader = BufReader::new(stream);
+                loop {
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut close = false;
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if header == "\r\n" || header == "\n" {
+                            break;
+                        }
+                        if header.to_ascii_lowercase().starts_with("connection:") && header.to_ascii_lowercase().contains("close") {
+                            close = true;
+                        }
+                    }
+                    let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+                    let path = path.split(['?', '#']).next().unwrap_or("/");
+                    if !latency.is_zero() {
+                        std::thread::sleep(latency);
+                    }
+                    let (status, ctype, body): (&str, &str, &[u8]) = match files.get(path) {
+                        Some(body) => {
+                            let ctype = match path.rsplit('.').next().unwrap_or("") {
+                                "html" => "text/html; charset=utf-8",
+                                "css" => "text/css",
+                                "js" => "application/javascript",
+                                "jpg" | "jpeg" => "image/jpeg",
+                                "png" => "image/png",
+                                "svg" => "image/svg+xml",
+                                "ttf" => "font/ttf",
+                                "woff2" => "font/woff2",
+                                "json" => "application/json",
+                                _ => "application/octet-stream",
+                            };
+                            ("200 OK", ctype, body)
+                        }
+                        None => ("404 Not Found", "text/plain", b"not found"),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {}\r\n\r\n",
+                        body.len(),
+                        if close { "close" } else { "keep-alive" }
+                    );
+                    if writer.write_all(head.as_bytes()).and_then(|()| writer.write_all(body)).is_err() || close {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
@@ -205,6 +296,8 @@ fn main() {
     let mut warm = false;
     let mut warm_up = false;
     let mut json_out: Option<String> = None;
+    let mut serve_dir: Option<String> = None;
+    let mut latency_ms = 0u64;
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -213,16 +306,29 @@ fn main() {
             "--json" => json_out = it.next(),
             "--warm" => warm = true,
             "--warm-up" => warm_up = true,
+            "--serve" => serve_dir = it.next(),
+            "--latency-ms" => latency_ms = it.next().and_then(|n| n.parse().ok()).expect("--latency-ms N"),
             _ => rest.push(a),
         }
     }
-    let Some(base) = rest.first().cloned() else {
-        eprintln!("usage: pageload_bench [--runs N] [--json FILE] BASE_URL [page ...]");
-        std::process::exit(2);
+    let base = match serve_dir {
+        Some(dir) => serve(std::path::Path::new(&dir), std::time::Duration::from_millis(latency_ms)),
+        None if !rest.is_empty() => rest.remove(0),
+        None => {
+            eprintln!("usage: pageload_bench [--runs N] [--json FILE] (--serve DIR [--latency-ms N] | BASE_URL) [page ...]");
+            std::process::exit(2);
+        }
     };
     let base = base.trim_end_matches('/').to_string();
+    if rest.first().map(String::as_str) == Some("--hold") {
+        // Only serve, for profiling single loads with `--one` (whose stderr shows).
+        println!("{base}");
+        loop {
+            std::thread::park();
+        }
+    }
     let pages: Vec<String> =
-        if rest.len() > 1 { rest[1..].to_vec() } else { PAGES.iter().map(|s| (*s).to_string()).collect() };
+        if rest.is_empty() { PAGES.iter().map(|s| (*s).to_string()).collect() } else { rest };
 
     let exe = std::env::current_exe().expect("current exe");
     let mut all_json = Vec::new();

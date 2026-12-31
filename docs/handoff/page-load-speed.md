@@ -14,11 +14,13 @@ browser thread's.
   article (6.5k nodes), a shop grid (40 products, 190 KB CSS, 210 KB JS), a docs page with
   highlighted code (5.3k nodes), a social feed (70 posts, 40 images) and a dashboard SPA
   that builds its DOM from script (4k nodes).
-- `bench/pageload/serve.py` serves it: HTTP/1.1 keep-alive, `TCP_NODELAY`, a deep accept
-  backlog. Python's stock `http.server` made two fake stalls: a one-second SYN retry when
-  the engine opened 12 connections at once (backlog 5), and about 40 ms per request on a
-  reused connection (Nagle's delay against the client's delayed ACK). Real servers have
-  neither. `PAGELOAD_LATENCY_MS=N` adds a delay per response, like a mobile round trip.
+- The benchmark serves the corpus itself (`pageload_bench --serve DIR`, round 7): HTTP/1.1
+  keep-alive, `TCP_NODELAY`, files held in memory, a thread per connection. The Python
+  server it replaced (`serve.py`, rounds 1 to 6) spent about 1 ms per request under its
+  interpreter lock, so the 48-image news page's subresource wave measured the server
+  (45 ms for the images alone). Python's stock `http.server` was worse still: a
+  one-second SYN retry at backlog 5 and a 40 ms Nagle stall per reused connection.
+  `PAGELOAD_LATENCY_MS=N` adds a delay per response, like a mobile round trip.
 - `crates/nirvana_android/examples/pageload_bench.rs` loads each page the way the app does
   (`create_nav_snapshot` + `fetch_navigation_offline_safe`, then
   `apply_prepared_navigation_progressive` for the first paint, then
@@ -171,6 +173,25 @@ Results (warm, frame after scripts): wiki raster 5.3 -> 0.6 ms, shop 7.0 -> 1.7 
 pages. The six-page fully-loaded sum read 1,011 -> 960 ms, part of which is run-to-run noise.
 The display list is still built (3 to 4 ms on those pages); skipping that needs a key for
 everything the list reads (images, form state, selection, element scroll).
+
+## Round 7 (Dec 31): a page's images decode in parallel
+
+- The subresource wave fetches with up to 12 workers, but every image decode ran under
+  the tab's image memory governor lock (`decode_image_safely_with_governor` held it for
+  the whole `safe_decode_with_animation_bounded`), so the news page's 48 images decoded
+  one after another (20 ms of the wave). New `safe_decode_with_animation_shared` takes the
+  governor's `Mutex` and locks it only to plan and evict (one hold, as before), to record
+  an error and to commit; the decode, orientation and downscale run outside it. The three
+  public functions share one body through a small `GovernorAccess` trait. All six engine
+  call sites (wave, late and background images) go through it.
+- Benchmark server: now in Rust inside `pageload_bench` (see the benchmark notes); the
+  Python one was a third of the measured subresource time on image pages.
+- Tests: `shared_governor_decodes_in_parallel_with_the_same_results` (49 images on six
+  threads, pixels and governor counts equal to the one-thread path) and
+  `shared_governor_still_rejects_bombs`.
+
+Results (warm, median of 7, Rust server for both): subresources news 29 -> 13 ms, shop
+35 -> 20 ms, feed 21 -> 10 ms; first paint of those three pages 192 -> 156 ms (-19%).
 
 ## Next candidates (measured, round 1 baseline, warm)
 

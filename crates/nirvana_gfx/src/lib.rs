@@ -98,6 +98,7 @@ pub use safe_image_decode::{
     DEFAULT_MIN_ANIM_FRAME_DELAY_MS, DEFAULT_MOBILE_GLOBAL_BUDGET_BYTES,
     DEFAULT_SNIFF_SCAN_BYTES, DEFAULT_TAB_HARD_CAP_BYTES, DEFAULT_TAB_SOFT_CAP_BYTES,
     apply_exif_orientation_rgba8, build_corrupt_fallback_image, recover_corrupt_image_bytes,
-    safe_decode_bounded, safe_decode_with_animation_bounded, safe_prepare_animated_frames,
-    select_best_ico_entry, sniff_image_header, sniff_image_header_with_options,
+    safe_decode_bounded, safe_decode_with_animation_bounded, safe_decode_with_animation_shared,
+    safe_prepare_animated_frames, select_best_ico_entry, sniff_image_header,
+    sniff_image_header_with_options,
 };

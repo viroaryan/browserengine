@@ -7641,17 +7641,16 @@ fn decode_image_safely_with_governor(
     viewport_w: u32,
     viewport_h: u32,
 ) -> Option<(nirvana_gfx::image::DecodedImage, Option<AnimatedImage>)> {
-    use nirvana_gfx::safe_image_decode::{safe_decode_with_animation_bounded, SafeDecodeError, SafeDecodeOptions};
+    use nirvana_gfx::safe_image_decode::{safe_decode_with_animation_shared, SafeDecodeError, SafeDecodeOptions};
     let mut opts = SafeDecodeOptions::default();
     opts.display.css_width = 0.0;
     opts.display.css_height = 0.0;
     opts.display.allow_upscale = false;
     opts.display.viewport_width_px = viewport_w.max(512);
     opts.display.viewport_height_px = viewport_h.max(512);
-    let res = {
-        let mut gov = governor.lock().unwrap_or_else(|e| e.into_inner());
-        safe_decode_with_animation_bounded(bytes, &mut gov, &opts)
-    };
+    // The governor is locked only for its bookkeeping, so the page's images decode in
+    // parallel on the subresource workers instead of one at a time.
+    let res = safe_decode_with_animation_shared(bytes, governor, &opts);
     match res {
         Ok(pair) => Some(pair),
         Err(SafeDecodeError::BudgetRejected { .. }) => None,

@@ -5392,6 +5392,28 @@ impl fmt::Display for SafeDecodeError {
 
 impl std::error::Error for SafeDecodeError {}
 
+/// How the decode functions reach the memory governor: borrowed outright, or through a
+/// mutex locked only for each short bookkeeping step.
+trait GovernorAccess {
+    fn with<R>(&mut self, f: impl FnOnce(&mut TabImageMemoryGovernor) -> R) -> R;
+}
+
+struct ExclusiveGovernor<'a>(&'a mut TabImageMemoryGovernor);
+
+impl GovernorAccess for ExclusiveGovernor<'_> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut TabImageMemoryGovernor) -> R) -> R {
+        f(self.0)
+    }
+}
+
+struct SharedGovernor<'a>(&'a std::sync::Mutex<TabImageMemoryGovernor>);
+
+impl GovernorAccess for SharedGovernor<'_> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut TabImageMemoryGovernor) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
 /// Decodes a static image under strict memory governance:
 /// 1. Zero-alloc header sniff (`sniff_image_header_with_options`)
 /// 2. Pre-decode bomb / budget plan (`TabImageMemoryGovernor::plan_decode`)
@@ -5405,39 +5427,49 @@ pub fn safe_decode_bounded(
     governor: &mut TabImageMemoryGovernor,
     options: &SafeDecodeOptions,
 ) -> Result<SafeDecodedStaticResult, SafeDecodeError> {
+    decode_bounded_in(bytes, &mut ExclusiveGovernor(governor), options)
+}
+
+fn decode_bounded_in(
+    bytes: &[u8],
+    governor: &mut impl GovernorAccess,
+    options: &SafeDecodeOptions,
+) -> Result<SafeDecodedStaticResult, SafeDecodeError> {
     let header = sniff_image_header_with_options(bytes, &options.sniff_options)
         .map_err(SafeDecodeError::HeaderError)?;
 
-    let plan = governor.plan_decode(&header, &options.display);
-    if plan.should_reject_before_decode {
-        let reason = plan
-            .rejection_reason
-            .unwrap_or(DecodeRejectionReason::ExceedsAbsolutePixelLimit);
-        governor.record_error(reason.to_string());
+    // Planning and eviction happen under one hold of the governor; the decode itself
+    // does not hold it, so several images decode at once.
+    let (plan, rejection) = governor.with(|governor| {
+        let plan = governor.plan_decode(&header, &options.display);
+        if plan.should_reject_before_decode {
+            let reason = plan
+                .rejection_reason
+                .unwrap_or(DecodeRejectionReason::ExceedsAbsolutePixelLimit);
+            governor.record_error(reason.to_string());
+            return (plan, Some(reason));
+        }
+        if plan.eviction_bytes_needed > 0 {
+            let evict_report = governor.evict_for_bytes(
+                plan.eviction_bytes_needed,
+                Some(options.display.tab_id),
+            );
+            if !evict_report.target_satisfied
+                && governor.live_global_bytes().saturating_add(plan.estimated_output_bytes)
+                    > governor.config().global_budget_bytes
+                && governor.pressure_level() == MemoryPressureLevel::EmergencyEvict
+            {
+                return (plan, Some(DecodeRejectionReason::ExceedsGlobalMemoryBudgetAfterEviction));
+            }
+        }
+        (plan, None)
+    });
+    if let Some(reason) = rejection {
         return Err(SafeDecodeError::BudgetRejected {
             reason,
             header: Box::new(header),
             plan: Box::new(plan),
         });
-    }
-
-    if plan.eviction_bytes_needed > 0 {
-        let evict_report = governor.evict_for_bytes(
-            plan.eviction_bytes_needed,
-            Some(options.display.tab_id),
-        );
-        if !evict_report.target_satisfied
-            && governor.live_global_bytes().saturating_add(plan.estimated_output_bytes)
-                > governor.config().global_budget_bytes
-            && governor.pressure_level() == MemoryPressureLevel::EmergencyEvict
-        {
-            let reason = DecodeRejectionReason::ExceedsGlobalMemoryBudgetAfterEviction;
-            return Err(SafeDecodeError::BudgetRejected {
-                reason,
-                header: Box::new(header),
-                plan: Box::new(plan),
-            });
-        }
     }
 
     let mut was_corrupt_recovered = false;
@@ -5481,7 +5513,7 @@ pub fn safe_decode_bounded(
                         build_corrupt_fallback_image(&swatch, plan.target_width, plan.target_height)
                     } else {
                         let placeholder = DomPlaceholderSwatch::from_header_only(&header);
-                        governor.record_error(first_err.to_string());
+                        governor.with(|g| g.record_error(first_err.to_string()));
                         return Err(SafeDecodeError::CodecFailed {
                             message: first_err.to_string(),
                             header: Some(Box::new(header)),
@@ -5495,7 +5527,7 @@ pub fn safe_decode_bounded(
                     build_corrupt_fallback_image(&swatch, plan.target_width, plan.target_height)
                 } else {
                     let placeholder = DomPlaceholderSwatch::from_header_only(&header);
-                    governor.record_error(first_err.to_string());
+                    governor.with(|g| g.record_error(first_err.to_string()));
                     return Err(SafeDecodeError::CodecFailed {
                         message: first_err.to_string(),
                         header: Some(Box::new(header)),
@@ -5504,7 +5536,7 @@ pub fn safe_decode_bounded(
                 }
             } else {
                 let placeholder = DomPlaceholderSwatch::from_header_only(&header);
-                governor.record_error(first_err.to_string());
+                governor.with(|g| g.record_error(first_err.to_string()));
                 return Err(SafeDecodeError::CodecFailed {
                     message: first_err.to_string(),
                     header: Some(Box::new(header)),
@@ -5568,13 +5600,9 @@ pub fn safe_decode_bounded(
     let raw_bytes = header.estimated_rgba8_bytes;
     let memory_saved_bytes = raw_bytes.saturating_sub(final_img.rgba_pixels.len() as u64);
 
-    governor.commit_decoded_static(
-        &options.display,
-        &header,
-        &final_img,
-        memory_saved_bytes,
-        was_corrupt_recovered,
-    );
+    governor.with(|g| {
+        g.commit_decoded_static(&options.display, &header, &final_img, memory_saved_bytes, was_corrupt_recovered);
+    });
 
     Ok(SafeDecodedStaticResult {
         image: final_img,
@@ -5610,12 +5638,26 @@ pub fn safe_prepare_animated_frames(
     governor: &mut TabImageMemoryGovernor,
     options: &SafeDecodeOptions,
 ) -> Result<SafeAnimatedImageResult, SafeDecodeError> {
+    prepare_animated_frames_in(bytes, &mut ExclusiveGovernor(governor), options)
+}
+
+fn prepare_animated_frames_in(
+    bytes: &[u8],
+    governor: &mut impl GovernorAccess,
+    options: &SafeDecodeOptions,
+) -> Result<SafeAnimatedImageResult, SafeDecodeError> {
     let header = sniff_image_header_with_options(bytes, &options.sniff_options)
         .map_err(SafeDecodeError::HeaderError)?;
 
     let mut anim_display = options.display;
     anim_display.is_animated_requested = true;
-    let plan = governor.plan_decode(&header, &anim_display);
+    let (plan, config) = governor.with(|governor| {
+        let plan = governor.plan_decode(&header, &anim_display);
+        if !plan.should_reject_before_decode && plan.eviction_bytes_needed > 0 {
+            let _ = governor.evict_for_bytes(plan.eviction_bytes_needed, Some(options.display.tab_id));
+        }
+        (plan, *governor.config())
+    });
 
     if plan.should_reject_before_decode {
         let reason = plan
@@ -5628,23 +5670,19 @@ pub fn safe_prepare_animated_frames(
         });
     }
 
-    if plan.eviction_bytes_needed > 0 {
-        let _ = governor.evict_for_bytes(plan.eviction_bytes_needed, Some(options.display.tab_id));
-    }
-
     let decision = plan.animation_plan.unwrap_or(AnimationBudgetDecision {
         allow_animation: true,
-        max_frames_to_keep: governor.config().max_animated_frames,
+        max_frames_to_keep: config.max_animated_frames,
         frame_stride: 1,
-        effective_min_delay_ms: governor.config().min_frame_delay_ms,
+        effective_min_delay_ms: config.min_frame_delay_ms,
         max_frame_bytes: plan.estimated_output_bytes,
-        max_total_animation_bytes: governor.config().max_animated_total_bytes,
+        max_total_animation_bytes: config.max_animated_total_bytes,
         downgrade_to_static: false,
         reason: AnimationCapReason::WithinBudget,
     });
 
     if decision.downgrade_to_static || !header.is_animated {
-        let static_res = safe_decode_bounded(bytes, governor, options)?;
+        let static_res = decode_bounded_in(bytes, governor, options)?;
         let byte_size = static_res.image.rgba_pixels.len();
         let original_count = header.frame_count_hint.unwrap_or(1).max(1) as usize;
         let est_full_total = header
@@ -5796,7 +5834,7 @@ pub fn safe_prepare_animated_frames(
         memory_saved_bytes,
     };
 
-    governor.commit_decoded_animated(&anim_display, &result);
+    governor.with(|g| g.commit_decoded_animated(&anim_display, &result));
     Ok(result)
 }
 
@@ -5807,10 +5845,29 @@ pub fn safe_decode_with_animation_bounded(
     governor: &mut TabImageMemoryGovernor,
     options: &SafeDecodeOptions,
 ) -> Result<(DecodedImage, Option<AnimatedImage>), SafeDecodeError> {
+    decode_with_animation_in(bytes, &mut ExclusiveGovernor(governor), options)
+}
+
+/// [`safe_decode_with_animation_bounded`] against a governor shared between threads: the
+/// lock is held only while planning, evicting and recording, never while decoding, so a
+/// page's images decode in parallel.
+pub fn safe_decode_with_animation_shared(
+    bytes: &[u8],
+    governor: &std::sync::Mutex<TabImageMemoryGovernor>,
+    options: &SafeDecodeOptions,
+) -> Result<(DecodedImage, Option<AnimatedImage>), SafeDecodeError> {
+    decode_with_animation_in(bytes, &mut SharedGovernor(governor), options)
+}
+
+fn decode_with_animation_in(
+    bytes: &[u8],
+    governor: &mut impl GovernorAccess,
+    options: &SafeDecodeOptions,
+) -> Result<(DecodedImage, Option<AnimatedImage>), SafeDecodeError> {
     let header = sniff_image_header_with_options(bytes, &options.sniff_options)
         .map_err(SafeDecodeError::HeaderError)?;
     if header.is_animated && options.display.is_animated_requested {
-        let anim_res = safe_prepare_animated_frames(bytes, governor, options)?;
+        let anim_res = prepare_animated_frames_in(bytes, governor, options)?;
         if anim_res.frames.len() > 1 {
             let still = anim_res.frames[0].image.clone();
             let frames = anim_res
@@ -5833,7 +5890,7 @@ pub fn safe_decode_with_animation_bounded(
             return Ok((first.image, None));
         }
     }
-    let static_res = safe_decode_bounded(bytes, governor, options)?;
+    let static_res = decode_bounded_in(bytes, governor, options)?;
     Ok((static_res.image, None))
 }
 

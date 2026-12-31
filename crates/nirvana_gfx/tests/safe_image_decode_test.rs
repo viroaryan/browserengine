@@ -15,7 +15,8 @@ use nirvana_gfx::safe_image_decode::{
     PngColorType, RgbaDownscaleKernel, SafeDecodeError, SafeDecodeOptions, SniffOptions,
     SniffWarning, TabImageMemoryGovernor, TargetDisplaySpec, apply_exif_orientation_rgba8,
     build_corrupt_fallback_image, recover_corrupt_image_bytes, safe_decode_bounded,
-    safe_decode_with_animation_bounded, safe_prepare_animated_frames, select_best_ico_entry,
+    safe_decode_with_animation_bounded, safe_decode_with_animation_shared,
+    safe_prepare_animated_frames, select_best_ico_entry,
     sniff_image_header, sniff_image_header_with_options,
 };
 use nirvana_gfx::codec;
@@ -1160,4 +1161,66 @@ fn infinite_scroll_feed_simulation_stays_under_mobile_budget_cap() {
     }
     assert!(gov.stats().total_decoded_static == 60);
     assert!(gov.stats().bytes_saved_by_display_downscale > 0);
+}
+
+#[test]
+fn shared_governor_decodes_in_parallel_with_the_same_results() {
+    // A page's images: JPEGs and PNGs of a few sizes, one too big to keep at full size.
+    let mut images = Vec::new();
+    for i in 0..24u32 {
+        let (w, h) = (64 + i * 7, 48 + i * 5);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|k| ((k * 31 + i * 17) % 251) as u8).collect();
+        images.push(make_jpeg_rgb(w, h, &rgb));
+        images.push(make_quadrant_png(32 + i, 32 + i));
+    }
+    images.push(make_quadrant_png(3000, 2000));
+    let mut opts = SafeDecodeOptions::default();
+    opts.display.viewport_width_px = 512;
+    opts.display.viewport_height_px = 640;
+
+    let mut exclusive = TabImageMemoryGovernor::mobile_default();
+    let expected: Vec<_> = images
+        .iter()
+        .map(|b| safe_decode_with_animation_bounded(b, &mut exclusive, &opts).expect("decodes").0)
+        .collect();
+
+    let shared = std::sync::Mutex::new(TabImageMemoryGovernor::mobile_default());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(vec![None; images.len()]);
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(bytes) = images.get(i) else { break };
+                let img = safe_decode_with_animation_shared(bytes, &shared, &opts).expect("decodes").0;
+                results.lock().unwrap()[i] = Some(img);
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    for (i, (got, want)) in results.iter().zip(&expected).enumerate() {
+        let got = got.as_ref().expect("every image decoded");
+        assert_eq!((got.width, got.height), (want.width, want.height), "image {i}");
+        assert_eq!(got.rgba_pixels, want.rgba_pixels, "image {i}");
+    }
+    // The big one was scaled to the viewport, as in the exclusive path.
+    assert!(expected.last().unwrap().width <= 1024);
+    // Every decode went through the governor's bookkeeping.
+    let a = exclusive.stats();
+    let b = shared.into_inner().unwrap().stats();
+    assert_eq!(a.total_sniffed, b.total_sniffed);
+    assert_eq!(a.total_decoded_static, b.total_decoded_static);
+    assert_eq!(b.total_decoded_static, images.len() as u64);
+}
+
+#[test]
+fn shared_governor_still_rejects_bombs() {
+    let bomb_png = make_synthetic_png_header(10_000, 5_100, 8, 6, None);
+    let shared = std::sync::Mutex::new(TabImageMemoryGovernor::mobile_default());
+    let err = safe_decode_with_animation_shared(&bomb_png, &shared, &SafeDecodeOptions::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        SafeDecodeError::BudgetRejected { reason: DecodeRejectionReason::DecompressionBombSuspect, .. }
+    ));
+    assert_eq!(shared.into_inner().unwrap().stats().bombs_blocked_count, 1);
 }
