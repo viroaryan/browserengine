@@ -4,7 +4,9 @@
 // transformed when they are added (as the spec requires), so the engine only ever sees
 // device-space geometry. `__nirvanaCanvasFlush()` hands the engine every canvas that
 // changed since the last frame; the engine rasterises them with tiny-skia and paints the
-// bitmap like an image. Pixel read-back (getImageData) returns transparent pixels.
+// bitmap like an image. Pixel read-back (getImageData, toDataURL, toBlob) rasterises the
+// recorded commands through the engine (`__nirvanaCanvasRead` / `__nirvanaCanvasPng`); a
+// canvas that drew an image from another origin can't be read (it is not origin-clean).
 (function (g) {
   'use strict';
   if (!g.HTMLCanvasElement || g.__nirvanaCanvasInstalled) return;
@@ -66,7 +68,7 @@
     if (!(offset >= 0 && offset <= 1)) throw new g.DOMException('Offset out of range', 'IndexSizeError');
     this._s.push([offset, String(color)]);
   };
-  function CanvasPattern(src) { this._src = src; }
+  function CanvasPattern(src) { this._src = src; this._tainted = !!(src && src.tainted); }
   CanvasPattern.prototype.setTransform = function () {};
   g.CanvasGradient = CanvasGradient;
   g.CanvasPattern = CanvasPattern;
@@ -396,11 +398,11 @@
 
   function imageSource(img) {
     if (!img) return null;
-    if (img.__nirvanaCanvas) return { key: img.__nirvanaCanvas.key, w: img.__nirvanaCanvas.w, h: img.__nirvanaCanvas.h };
+    if (img.__nirvanaCanvas) return { key: img.__nirvanaCanvas.key, w: img.__nirvanaCanvas.w, h: img.__nirvanaCanvas.h, tainted: !!img.__nirvanaCanvas.tainted };
     if (img instanceof g.HTMLImageElement || (img.tagName && /^(IMG|IMAGE)$/i.test(img.tagName))) {
       var src = img.currentSrc || img.src || img.getAttribute('src') || '';
       if (!src) return null;
-      return { key: src, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0 };
+      return { key: src, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0, tainted: crossOrigin(src) };
     }
     if (img.__nirvanaBitmapKey) return { key: img.__nirvanaBitmapKey, w: img.width, h: img.height };
     return null;
@@ -408,6 +410,7 @@
   C.drawImage = function (img) {
     var src = imageSource(img);
     if (!src) return;
+    if (src.tainted) this._rec.tainted = true;
     var a = Array.prototype.slice.call(arguments, 1).map(Number);
     var sx = 0, sy = 0, sw = -1, sh = -1, dx, dy, dw = -1, dh = -1;
     if (a.length >= 8) { sx = a[0]; sy = a[1]; sw = a[2]; sh = a[3]; dx = a[4]; dy = a[5]; dw = a[6]; dh = a[7]; }
@@ -471,8 +474,74 @@
   }
   if (typeof g.ImageData === 'undefined') g.ImageData = ImageData;
   C.createImageData = function (w, h) { return w && w.width ? new g.ImageData(w.width, w.height) : new g.ImageData(Math.abs(w | 0), Math.abs(h | 0)); };
-  C.getImageData = function (x, y, w, h) { return new g.ImageData(Math.max(1, Math.abs(w | 0)), Math.max(1, Math.abs(h | 0))); };
-  C.putImageData = function () {};
+  // ---- Pixel read-back ----
+  function crossOrigin(src) {
+    if (!src || /^(data|blob):/i.test(src)) return false;
+    try {
+      var base = g.document && g.document.baseURI;
+      var u = base ? new g.URL(src, base) : new g.URL(src);
+      var here = g.location && g.location.origin;
+      return !here || here === 'null' || u.origin !== here;
+    } catch (e) { return true; }
+  }
+  function domErr(msg, name) { return new g.DOMException(msg, name); }
+  function readPixels(r) {
+    var read = g.__nirvanaCanvasRead;
+    if (typeof read !== 'function' || !r.ops.length) return null;
+    var buf = read(r.w, r.h, r.ops.join('\n'));
+    return buf ? new Uint8ClampedArray(buf) : null;
+  }
+  C.getImageData = function (sx, sy, sw, sh) {
+    if (arguments.length < 4) throw new TypeError('getImageData needs 4 arguments');
+    sx = Math.floor(+sx); sy = Math.floor(+sy); sw = Math.floor(+sw); sh = Math.floor(+sh);
+    if (!finite(sx, sy, sw, sh)) throw new TypeError('getImageData: non-finite argument');
+    if (sw === 0 || sh === 0) throw domErr('The source width or height is 0.', 'IndexSizeError');
+    var r = this._rec;
+    if (r.tainted) throw domErr('The canvas has been tainted by cross-origin data.', 'SecurityError');
+    if (sw < 0) { sx += sw; sw = -sw; }
+    if (sh < 0) { sy += sh; sh = -sh; }
+    var out = new g.ImageData(sw, sh), px = readPixels(r);
+    if (!px) return out;
+    var W = r.w, H = r.h, dst = out.data;
+    for (var y = 0; y < sh; y++) {
+      var cy = sy + y;
+      if (cy < 0 || cy >= H) continue;
+      var x0 = Math.max(0, -sx), x1 = Math.min(sw, W - sx);
+      if (x1 <= x0) continue;
+      var from = (cy * W + sx + x0) * 4;
+      dst.set(px.subarray(from, from + (x1 - x0) * 4), (y * sw + x0) * 4);
+    }
+    return out;
+  };
+  function toBase64(bytes) {
+    var CH = 0x8000, parts = [];
+    for (var i = 0; i < bytes.length; i += CH) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + CH))));
+    }
+    return g.btoa(parts.join(''));
+  }
+  C.putImageData = function (img, dx, dy, dirtyX, dirtyY, dirtyW, dirtyH) {
+    if (!img || !img.data || !(img.width > 0)) throw new TypeError('putImageData needs an ImageData');
+    dx = +dx; dy = +dy;
+    if (!finite(dx, dy)) return;
+    var w = img.width, h = img.height;
+    var x0 = 0, y0 = 0, x1 = w, y1 = h;
+    if (arguments.length >= 7) {
+      dirtyX = +dirtyX; dirtyY = +dirtyY; dirtyW = +dirtyW; dirtyH = +dirtyH;
+      if (!finite(dirtyX, dirtyY, dirtyW, dirtyH)) return;
+      if (dirtyW < 0) { dirtyX += dirtyW; dirtyW = -dirtyW; }
+      if (dirtyH < 0) { dirtyY += dirtyH; dirtyH = -dirtyH; }
+      x0 = Math.max(0, Math.floor(dirtyX)); y0 = Math.max(0, Math.floor(dirtyY));
+      x1 = Math.min(w, Math.floor(dirtyX + dirtyW)); y1 = Math.min(h, Math.floor(dirtyY + dirtyH));
+    }
+    if (x1 <= x0 || y1 <= y0) return;
+    var cw = x1 - x0, ch = y1 - y0, part = new Uint8ClampedArray(cw * ch * 4), src = img.data;
+    for (var y = 0; y < ch; y++) {
+      var from = ((y0 + y) * w + x0) * 4;
+      part.set(src.subarray(from, from + cw * 4), y * cw * 4);
+    }
+    rec(this, 'D ' + (Math.floor(dx) + x0) + ' ' + (Math.floor(dy) + y0) + ' ' + cw + ' ' + ch + ' ' + toBase64(part));
+  };
   // Hit tests run on the device-space path (the point is in canvas coordinates, untransformed).
   function deviceSegs(ctx, path) {
     if (!(path instanceof Path2D)) return ctx._path;
@@ -564,14 +633,20 @@
   function prop(name, key, valid) {
     Object.defineProperty(C, name, {
       get: function () { return this._st[key]; },
-      set: function (v) { if (!valid || valid(v)) this._st[key] = v; },
+      set: function (v) { if (!valid || valid.call(this, v)) this._st[key] = v; },
       configurable: true, enumerable: true
     });
   }
   function isStyle(v) { return typeof v === 'string' || v instanceof CanvasGradient || v instanceof CanvasPattern; }
   function positive(v) { return typeof v === 'number' ? v > 0 && isFinite(v) : +v > 0; }
-  prop('fillStyle', 'fill', isStyle);
-  prop('strokeStyle', 'stroke', isStyle);
+  function isStyleTaint(v) {
+    if (!isStyle(v)) return false;
+    // A pattern made from another origin's image taints the canvas it paints.
+    if (v instanceof CanvasPattern && v._tainted) this._rec.tainted = true;
+    return true;
+  }
+  prop('fillStyle', 'fill', isStyleTaint);
+  prop('strokeStyle', 'stroke', isStyleTaint);
   prop('globalAlpha', 'alpha', function (v) { return +v >= 0 && +v <= 1; });
   prop('lineWidth', 'lw', positive);
   prop('lineCap', 'cap', function (v) { return /^(butt|round|square)$/.test(v); });
@@ -641,7 +716,34 @@
       }, configurable: true, enumerable: true
     });
   });
-  Object.defineProperty(CP, 'toDataURL', { value: function () { return 'data:,'; }, writable: true, configurable: true });
+  // Only PNG is encoded; other types fall back to it, as the spec allows.
+  function encodePng(el) {
+    var r = el.__nirvanaCanvas;
+    if (r && r.tainted) throw domErr('The canvas has been tainted by cross-origin data.', 'SecurityError');
+    var w = dimAttr(el, 'width', 300), h = dimAttr(el, 'height', 150);
+    if (!w || !h) return null;
+    var png = g.__nirvanaCanvasPng;
+    if (typeof png !== 'function') return null;
+    return png(w, h, r ? r.ops.join('\n') : '');
+  }
+  Object.defineProperty(CP, 'toDataURL', {
+    value: function () {
+      var b64 = encodePng(this);
+      return b64 ? 'data:image/png;base64,' + b64 : 'data:,';
+    }, writable: true, configurable: true
+  });
+  Object.defineProperty(CP, 'toBlob', {
+    value: function (cb) {
+      if (typeof cb !== 'function') throw new TypeError('toBlob needs a callback');
+      var b64 = encodePng(this), blob = null;
+      if (b64 && typeof g.Blob === 'function') {
+        var bin = g.atob(b64), bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        blob = new g.Blob([bytes], { type: 'image/png' });
+      }
+      setTimeout(function () { cb(blob); }, 0);
+    }, writable: true, configurable: true
+  });
   Object.defineProperty(CP, 'transferControlToOffscreen', {
     value: function () { throw new g.DOMException('OffscreenCanvas is not supported', 'NotSupportedError'); },
     writable: true, configurable: true

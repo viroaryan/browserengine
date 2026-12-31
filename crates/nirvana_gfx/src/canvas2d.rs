@@ -19,6 +19,25 @@ const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Renders `ops` onto a transparent `width`×`height` bitmap.
 pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap) -> Option<DecodedImage> {
+    rasterize_pixmap(width, height, ops, images).map(|(p, _)| pixmap_to_decoded_image(&p))
+}
+
+/// The canvas bitmap as straight-alpha RGBA, `width * height * 4` bytes, for
+/// `getImageData`. None for an empty canvas or one too large to hold at full size.
+pub fn canvas2d_pixels(width: u32, height: u32, ops: &str, images: &ImageMap) -> Option<Vec<u8>> {
+    let (pixmap, scale) = rasterize_pixmap(width, height, ops, images)?;
+    if scale != 1.0 {
+        return None;
+    }
+    Some(pixmap_to_decoded_image(&pixmap).rgba_pixels)
+}
+
+/// The canvas bitmap as a PNG file, for `toDataURL` and `toBlob`.
+pub fn canvas2d_png(width: u32, height: u32, ops: &str, images: &ImageMap) -> Option<Vec<u8>> {
+    rasterize_pixmap(width, height, ops, images)?.0.encode_png().ok()
+}
+
+fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Option<(Pixmap, f32)> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -155,10 +174,72 @@ pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap)
                 let Some(img) = images.get(key.trim()) else { continue };
                 draw_image(&mut pixmap, base.pre_concat(m), img, &rect, alpha, blend, clip.as_ref());
             }
+            // putImageData: `D x y w h <base64 straight RGBA>` replaces those pixels as they
+            // are, untouched by the transform, clip, globalAlpha and compositing.
+            Some("D") if scale == 1.0 => {
+                let x = f.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let y = f.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let w = f.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                let h = f.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                let Some(data) = f.next().and_then(decode_base64) else { continue };
+                put_pixels(&mut pixmap, x, y, w, h, &data);
+            }
             _ => {}
         }
     }
-    Some(pixmap_to_decoded_image(&pixmap))
+    Some((pixmap, scale))
+}
+
+fn put_pixels(pixmap: &mut Pixmap, x: i64, y: i64, w: u32, h: u32, data: &[u8]) {
+    if data.len() < w as usize * h as usize * 4 {
+        return;
+    }
+    let (pw, ph) = (pixmap.width() as i64, pixmap.height() as i64);
+    let dst = pixmap.pixels_mut();
+    for row in 0..h as i64 {
+        let dy = y + row;
+        if dy < 0 || dy >= ph {
+            continue;
+        }
+        for col in 0..w as i64 {
+            let dx = x + col;
+            if dx < 0 || dx >= pw {
+                continue;
+            }
+            let i = ((row * w as i64 + col) * 4) as usize;
+            let a = data[i + 3];
+            let pm = |c: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
+            if let Some(px) = PremultipliedColorU8::from_rgba(pm(data[i]), pm(data[i + 1]), pm(data[i + 2]), a) {
+                dst[(dy * pw + dx) as usize] = px;
+            }
+        }
+    }
+}
+
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (k, &c) in chunk.iter().enumerate() {
+            acc |= val(c)? << (18 - 6 * k);
+        }
+        let n = chunk.len().saturating_sub(1);
+        for k in 0..n {
+            out.push((acc >> (16 - 8 * k)) as u8);
+        }
+    }
+    Some(out)
 }
 
 fn num(s: Option<&str>) -> f32 {

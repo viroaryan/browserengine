@@ -518,6 +518,13 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
+    /// Gives canvas read-back (`getImageData`, `toDataURL`, `toBlob`) the embedder's rasteriser.
+    pub fn set_canvas_backend(&self, backend: crate::dom::CanvasBackend) {
+        if let Some(h) = self.dom_handle.as_ref() {
+            *h.canvas_backend.borrow_mut() = Some(Rc::new(backend));
+        }
+    }
+
     /// Consumes the body of a form that script submitted with `method=post`; its URL is
     /// the pending navigation.
     pub fn take_pending_form_post(&self) -> Option<crate::dom::FormPost> {

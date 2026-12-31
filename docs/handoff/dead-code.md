@@ -143,13 +143,28 @@ nirvana_adblock adblock_test `rules_that_rewrite_instead_of_block_are_not_read_a
   close, reset; style Theme.NirvanaBrowser.Settings. Each was grepped across Kotlin and XML
   first; the only references were from other unused files.
 
+## Round 8 (Dec 31)
+- Canvas read-back is real. `getImageData`, `putImageData`, `toDataURL` and `toBlob` were
+  fakes (transparent pixels, no-op, "data:,", null). JS (`canvas_prelude.js`) asks the
+  embedder through `__nirvanaCanvasRead(w,h,ops)` (ArrayBuffer of straight RGBA) and
+  `__nirvanaCanvasPng(w,h,ops)` (base64 PNG); nirvana_js `CanvasBackend` /
+  `JsRuntime::set_canvas_backend`; the engine connects it (`connect_canvas_backend`) to
+  `nirvana_gfx::canvas2d::{canvas2d_pixels, canvas2d_png}`, the same renderer that paints,
+  against the page's decoded images (engine `images` is now `Rc<RefCell<ImageMap>>`).
+  `putImageData` records `D x y w h <base64>`, written as-is (no transform, clip, alpha).
+  Origin-clean: drawing an image from another origin (or a canvas or pattern that did)
+  taints the canvas; read-back then throws SecurityError. Only PNG is encoded (other
+  types fall back to PNG, as the spec allows). Canvases over 16 MP read back transparent.
+  Follow-up: `img.src` returns the attribute as written, not the resolved URL (found here).
+Tests: nirvana_android/tests/canvas_readback_test.rs (5).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
 - CSS multi-column (`nirvana_layout/multicol.rs`; style has no column-* properties).
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
-- JS fakes: select default selectedness, canvas get/putImageData + toDataURL, EventSource
+- JS fakes: select default selectedness, EventSource
   (`nirvana_net/web_security.rs` SSE parser), popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
   text tracks, window.open/confirm/prompt, Selection.modify,

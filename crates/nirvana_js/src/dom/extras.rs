@@ -170,6 +170,30 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaMeasureText", Value::Object(measure));
 
+    // Canvas read-back: `__nirvanaCanvasRead(w, h, ops)` -> ArrayBuffer of straight RGBA
+    // (or null), `__nirvanaCanvasPng(w, h, ops)` -> base64 PNG (or null).
+    for (name, png) in [("__nirvanaCanvasRead", false), ("__nirvanaCanvasPng", true)] {
+        let h = handle.clone();
+        let f = host_fn(vm, name, 3, move |vm, _this, args, _| {
+            let w = arg_num(vm, args, 0, 0.0);
+            let ht = arg_num(vm, args, 1, 0.0);
+            if !(w >= 1.0 && ht >= 1.0 && w <= 65535.0 && ht <= 65535.0) {
+                return Ok(Value::Null);
+            }
+            let ops = arg_str(vm, args, 2)?;
+            let Some(backend) = h.canvas_backend.borrow().clone() else { return Ok(Value::Null) };
+            let (w, ht) = (w as u32, ht as u32);
+            if png {
+                Ok((backend.png)(w, ht, &ops).map_or(Value::Null, |b| js_str(&base64_encode(&b))))
+            } else {
+                Ok((backend.pixels)(w, ht, &ops)
+                    .filter(|p| p.len() == w as usize * ht as usize * 4)
+                    .map_or(Value::Null, |p| priti12::typed_array::new_array_buffer(vm, p)))
+            }
+        });
+        global_set(vm, name, Value::Object(f));
+    }
+
     install_media_natives(vm);
     crate::dom::range::install_natives(vm, &handle);
 
@@ -306,4 +330,17 @@ fn install_media_natives(vm: &mut Vm) {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaMseClose", Value::Object(f));
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }

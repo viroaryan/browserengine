@@ -280,7 +280,8 @@ pub struct NirvanaEngine {
     loader: ResourceLoader,
     current_url: Option<String>,
     page_title: Option<String>,
-    images: ImageMap,
+    /// Decoded images by URL. Shared with the page's canvas read-back (`getImageData`).
+    images: std::rc::Rc<std::cell::RefCell<ImageMap>>,
     /// Multi-frame images (GIF / APNG / animated WebP) on the page, keyed as in `images`.
     /// `advance_animations` walks each one and swaps the current frame's `Arc` into
     /// `images`, so painting stays a plain lookup.
@@ -590,7 +591,7 @@ impl NirvanaEngine {
             loader: ResourceLoader::new(),
             current_url: None,
             page_title: None,
-            images: ImageMap::new(),
+            images: std::rc::Rc::new(std::cell::RefCell::new(ImageMap::new())),
             animated: HashMap::new(),
             css_timeline: nirvana_style::animation::Timeline::new(),
             anim_time_ms: 0.0,
@@ -1686,16 +1687,16 @@ impl NirvanaEngine {
     }
 
     pub fn clear_image_cache(&mut self) {
-        self.images.clear();
+        self.images.borrow_mut().clear();
         self.animated.clear();
         self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
-        self.images.shrink_to_fit();
+        self.images.borrow_mut().shrink_to_fit();
     }
 
     /// Releases excess capacity held by internal collections.
     pub fn shrink_to_fit(&mut self) {
-        self.images.shrink_to_fit();
+        self.images.borrow_mut().shrink_to_fit();
         if let Some(v) = std::rc::Rc::get_mut(&mut self.stylesheets) {
             v.shrink_to_fit();
         }
@@ -1790,7 +1791,7 @@ impl NirvanaEngine {
         self.record_budget_exhaustion();
         self.last_metrics.parse_time_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
         self.page_title = discover_title(&dom);
-        self.images.clear();
+        self.images.borrow_mut().clear();
         self.animated.clear();
         self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
@@ -1856,6 +1857,7 @@ impl NirvanaEngine {
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
+        self.connect_canvas_backend(&js);
         self.run_document_start_scripts(&mut js);
 
         let base_url = self.current_url.clone();
@@ -2073,15 +2075,15 @@ impl NirvanaEngine {
             }
         }
 
-        self.images.clear();
+        self.images.borrow_mut().clear();
         self.animated.clear();
         self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         for (src, canonical, arc_img) in nav.decoded_images {
-            self.images.insert(src, arc_img.clone());
-            self.images.insert(canonical, arc_img);
+            self.images.borrow_mut().insert(src, arc_img.clone());
+            self.images.borrow_mut().insert(canonical, arc_img);
         }
         for (src, canonical, anim) in nav.animated_images {
             if anim.frames.len() > 1 {
@@ -2178,6 +2180,7 @@ impl NirvanaEngine {
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
+        self.connect_canvas_backend(&js);
         self.run_document_start_scripts(&mut js);
 
         let pending = PendingPageScripts {
@@ -2430,12 +2433,13 @@ impl NirvanaEngine {
             done.push((key, w, h, ops));
         }
         for (key, w, h, ops) in done {
-            match nirvana_gfx::canvas2d::rasterize_canvas2d(w, h, &ops, &self.images) {
+            let raster = nirvana_gfx::canvas2d::rasterize_canvas2d(w, h, &ops, &self.images.borrow());
+            match raster {
                 Some(img) => {
-                    self.images.insert(key, std::sync::Arc::new(img));
+                    self.images.borrow_mut().insert(key, std::sync::Arc::new(img));
                 }
                 None => {
-                    self.images.remove(&key);
+                    self.images.borrow_mut().remove(&key);
                 }
             }
         }
@@ -2665,7 +2669,7 @@ impl NirvanaEngine {
             }
         }
         for (node_id, src) in &self.cached_discovered_images {
-            if let Some(img) = self.images.get(src) {
+            if let Some(img) = self.images.borrow().get(src) {
                 // `image-orientation: none` lays the image out as stored: a quarter-turned
                 // photo keeps its stored width and height.
                 let (w, h) = img.natural_size();
@@ -2814,7 +2818,7 @@ impl NirvanaEngine {
                 root,
                 style_tree,
                 &dom,
-                &self.images,
+                &self.images.borrow(),
                 &form_state,
                 nirvana_core::geometry::Size::new(vw, vh),
             );
@@ -3058,7 +3062,7 @@ impl NirvanaEngine {
         let max_bg = self.budget.limits().max_images.min(48);
 
         for raw in style_tree.background_image_urls() {
-            if self.images.contains_key(&raw)
+            if self.images.borrow().contains_key(&raw)
                 || self.failed_bg_urls.contains(&raw)
                 || self.images_in_flight.contains(&raw)
                 || self.failed_dom_image_urls.contains(&raw)
@@ -3205,7 +3209,7 @@ impl NirvanaEngine {
         let mut refused_by_budget = 0usize;
 
         for (_node_id, src) in discovered {
-            if self.images.contains_key(&src)
+            if self.images.borrow().contains_key(&src)
                 || self.failed_dom_image_urls.contains(&src)
                 || self.images_in_flight.contains(&src)
                 || !seen.insert(src.clone())
@@ -3237,8 +3241,9 @@ impl NirvanaEngine {
             }
 
             let canonical = img_url.as_str();
-            if let Some(existing) = self.images.get(&canonical).cloned() {
-                self.images.insert(src.clone(), existing);
+            let existing = self.images.borrow().get(&canonical).cloned();
+            if let Some(existing) = existing {
+                self.images.borrow_mut().insert(src.clone(), existing);
                 continue;
             }
 
@@ -3511,7 +3516,7 @@ impl NirvanaEngine {
                 );
                 let mut newly_loaded_ids: Vec<u64> = Vec::new();
                 for (nid, src) in &self.cached_discovered_images {
-                    if self.images.contains_key(src)
+                    if self.images.borrow().contains_key(src)
                         && self.loaded_image_nodes.insert((*nid, src.clone()))
                     {
                         newly_loaded_ids.push(nid.raw() as u64);
@@ -5376,6 +5381,18 @@ impl NirvanaEngine {
     }
 
     /// Connects the page's Web Animations API to the CSS animation timeline.
+    /// Canvas pixel read-back (`getImageData`, `toDataURL`, `toBlob`) rasterises the
+    /// page's recorded commands with the same renderer that paints them, against the
+    /// page's decoded images.
+    fn connect_canvas_backend(&self, js: &nirvana_js::JsRuntime) {
+        let images = self.images.clone();
+        let png_images = self.images.clone();
+        js.set_canvas_backend(nirvana_js::dom::CanvasBackend {
+            pixels: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_pixels(w, h, ops, &images.borrow())),
+            png: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_png(w, h, ops, &png_images.borrow())),
+        });
+    }
+
     fn connect_animation_host(&self, js: &nirvana_js::JsRuntime, dom: &std::rc::Rc<std::cell::RefCell<DomTree>>) {
         let timeline = self.css_timeline.clone();
         {
@@ -5812,8 +5829,8 @@ impl NirvanaEngine {
         arc: std::sync::Arc<nirvana_gfx::image::DecodedImage>,
         anim: Option<AnimatedImage>,
     ) {
-        self.images.insert(raw.to_string(), arc.clone());
-        self.images.insert(canonical.to_string(), arc);
+        self.images.borrow_mut().insert(raw.to_string(), arc.clone());
+        self.images.borrow_mut().insert(canonical.to_string(), arc);
         if let Some(anim) = anim
             && anim.frames.len() > 1
         {
@@ -5859,7 +5876,7 @@ impl NirvanaEngine {
         }
         let changed = !swaps.is_empty();
         for (key, frame) in swaps {
-            self.images.insert(key, frame);
+            self.images.borrow_mut().insert(key, frame);
         }
         let css_due = if self.css_timeline.is_running() {
             let track = crate::smooth_scroll_sched::CssAnimationTrackSnapshot::new(
@@ -5940,7 +5957,7 @@ impl NirvanaEngine {
                     inputs: self.input_buffers.clone(),
                     scroll_offsets: HashMap::new(),
                 };
-                let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images, &form_state, Size::new(css_w, doc_h));
+                let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images.borrow(), &form_state, Size::new(css_w, doc_h));
                 strip_viewport_clips(&mut list, css_h, doc_h);
                 Some(list)
             }
