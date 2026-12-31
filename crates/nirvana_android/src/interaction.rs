@@ -337,6 +337,104 @@ fn option_value(dom: &DomTree, option: NodeId) -> String {
         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, option).trim().to_string())
 }
 
+/// The `<select>` a tap on `node` opens: the select itself, or the one around a tapped
+/// option or optgroup. None when there is none or it is disabled (its own `disabled`
+/// attribute, or a disabled `<fieldset>` around it).
+pub fn tapped_select(dom: &DomTree, node: NodeId) -> Option<NodeId> {
+    let mut cur = Some(node);
+    let mut select = None;
+    while let Some(id) = cur {
+        if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("select")) {
+            select = Some(id);
+            break;
+        }
+        cur = dom.parent(id);
+    }
+    let select = select?;
+    if dom.get_attribute(select, "disabled").is_some() {
+        return None;
+    }
+    let mut up = dom.parent(select);
+    while let Some(id) = up {
+        if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("fieldset")) && dom.get_attribute(id, "disabled").is_some() {
+            return None;
+        }
+        up = dom.parent(id);
+    }
+    Some(select)
+}
+
+/// What the app's picker shows for a select, as JSON:
+/// `{"multiple":bool,"options":[{"label","group","disabled","selected"}]}`, options in
+/// list order (optgroup children included), labels from `label` or the collapsed text.
+pub fn select_picker_json(dom: &DomTree, select: NodeId) -> String {
+    let options = dom.select_options(select);
+    let chosen = dom.selected_options(select);
+    let mut out = String::from("{\"multiple\":");
+    out.push_str(if dom.get_attribute(select, "multiple").is_some() { "true" } else { "false" });
+    out.push_str(",\"options\":[");
+    for (i, &o) in options.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let label = match dom.get_attribute(o, "label") {
+            Some(l) if !l.is_empty() => l.to_string(),
+            _ => nirvana_js::dom::collect_text_content(dom, o).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+        };
+        let group = dom
+            .parent(o)
+            .filter(|&p| dom.tag_name(p).is_some_and(|t| t.eq_ignore_ascii_case("optgroup")))
+            .and_then(|p| dom.get_attribute(p, "label"))
+            .unwrap_or("");
+        out.push_str("{\"label\":");
+        push_json_str(&mut out, &label);
+        out.push_str(",\"group\":");
+        push_json_str(&mut out, group);
+        out.push_str(if dom.option_disabled(o) { ",\"disabled\":true" } else { ",\"disabled\":false" });
+        out.push_str(if chosen.contains(&o) { ",\"selected\":true}" } else { ",\"selected\":false}" });
+    }
+    out.push_str("]}");
+    out
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Applies the user's pick from the app's picker: `chosen` are option indices in list
+/// order. Disabled options and out-of-range indices are ignored, and a single select
+/// takes only the first index. Returns true when the selection changed (the caller then
+/// fires `input` and `change`, as HTML says for a user pick).
+pub fn apply_select_choice(dom: &mut DomTree, select: NodeId, chosen: &[usize]) -> bool {
+    let options = dom.select_options(select);
+    let multiple = dom.get_attribute(select, "multiple").is_some();
+    let mut want: Vec<NodeId> = chosen
+        .iter()
+        .filter_map(|&i| options.get(i).copied())
+        .filter(|&o| !dom.option_disabled(o))
+        .collect();
+    if !multiple {
+        want.truncate(1);
+        if want.is_empty() {
+            return false;
+        }
+    }
+    let before = dom.selected_options(select);
+    for &o in &options {
+        dom.set_option_selected(o, want.contains(&o));
+    }
+    dom.selected_options(select) != before
+}
+
 /// Toggles an `<input type="checkbox">` or `<input type="radio">` in-place. Returns `true` if toggled.
 pub fn toggle_checkable_input(dom: &mut DomTree, input_id: NodeId) -> bool {
     if !dom.tag_name(input_id).is_some_and(|t| t.eq_ignore_ascii_case("input")) {
