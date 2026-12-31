@@ -1355,3 +1355,17 @@ fn test_crdt_safe_compaction_watermark_and_lww_register() {
     reg_a.merge(reg_b);
     assert_eq!(*reg_a.get(), "new");
 }
+
+#[test]
+fn csprng_from_entropy_uses_fresh_os_randomness() {
+    use nirvana_storage::vault_fts_history::Csprng;
+    // Two generators made back to back must not share a stream (the old seed came from the
+    // clock and process id, so two vaults created in the same instant got the same keys).
+    let mut a = Csprng::try_from_entropy().expect("OS randomness");
+    let mut b = Csprng::from_entropy();
+    let (mut x, mut y) = ([0u8; 32], [0u8; 32]);
+    a.fill_bytes(&mut x);
+    b.fill_bytes(&mut y);
+    assert_ne!(x, y);
+    assert_ne!(x, [0u8; 32]);
+}

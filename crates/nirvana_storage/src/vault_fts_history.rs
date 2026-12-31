@@ -2301,35 +2301,21 @@ impl Csprng {
         }
     }
 
-    /// Creates a CSPRNG seeded from system time, monotonic clock, process ID, and address jitter.
+    /// Creates a CSPRNG seeded from the operating system's random number generator
+    /// (`getrandom`: `getrandom(2)` / `/dev/urandom` on Linux and Android).
+    ///
+    /// The vault derives salts, nonces and keys from this generator, so it never falls back
+    /// to guessable inputs (time, process id, addresses): if the OS cannot supply
+    /// randomness this panics instead of creating weak keys.
     pub fn from_entropy() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+        Self::try_from_entropy().expect("the operating system's random number generator failed")
+    }
 
-        static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
-
-        let mut hasher = Blake2b::new(32).expect("valid length 32");
-        let seq = ENTROPY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        hasher.update(&seq.to_le_bytes());
-
-        if let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) {
-            hasher.update(&dur.as_nanos().to_le_bytes());
-        }
-        let t0 = Instant::now();
-        let pid = std::process::id();
-        hasher.update(&pid.to_le_bytes());
-        let stack_addr = (&seq as *const u64) as usize;
-        hasher.update(&stack_addr.to_le_bytes());
-        let heap_box = Box::new(seq ^ 0xa5a5_5a5a_dead_beef);
-        let heap_addr = (&*heap_box as *const u64) as usize;
-        hasher.update(&heap_addr.to_le_bytes());
-        let elapsed = t0.elapsed().as_nanos();
-        hasher.update(&elapsed.to_le_bytes());
-
-        let seed_vec = hasher.finalize();
+    /// [`Self::from_entropy`] that reports an OS randomness failure instead of panicking.
+    pub fn try_from_entropy() -> Result<Self, getrandom::Error> {
         let mut seed = [0u8; 32];
-        seed.copy_from_slice(&seed_vec);
-        Self::from_seed(seed)
+        getrandom::getrandom(&mut seed)?;
+        Ok(Self::from_seed(seed))
     }
 
     /// Mixes additional entropy into the CSPRNG state.

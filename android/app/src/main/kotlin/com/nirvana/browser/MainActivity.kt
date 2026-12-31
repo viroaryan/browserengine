@@ -40,6 +40,7 @@ import com.nirvana.browser.data.OmniboxRouter
 import com.nirvana.browser.data.SearchEngine
 import com.nirvana.browser.data.ShortcutItem
 import com.nirvana.browser.data.SmartSearchService
+import com.nirvana.browser.engine.HistoryIndex
 import com.nirvana.browser.engine.NirvanaEngine
 import com.nirvana.browser.engine.NirvanaView
 import com.nirvana.browser.notify.SiteRequestPresenter
@@ -203,6 +204,10 @@ class MainActivity : AppCompatActivity() {
 
         prefs = BrowserPrefs(this)
         storage = BrowserStorage(this)
+        if (!HistoryIndex.isSeeded) {
+            val seedStorage = storage
+            suggestExecutor.submit { seedStorage.syncHistoryIndex() }
+        }
 
         initViews()
         setupListeners()
@@ -1252,15 +1257,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         val localMatches = mutableListOf<Triple<Int, String, String>>()
-        for (b in storage.getBookmarks()) {
-            if (b.title.contains(q, true) || b.url.contains(q, true)) {
-                localMatches.add(Triple(R.drawable.ic_star_filled, b.title, b.url))
+        val ranked = HistoryIndex.query(q, 3)
+        if (ranked != null) {
+            for (s in ranked) {
+                val icon = if (s.bookmark) R.drawable.ic_star_filled else R.drawable.ic_history
+                localMatches.add(Triple(icon, s.title.ifBlank { s.url }, s.url))
             }
-        }
-        for (h in storage.getHistory()) {
-            if (h.title.contains(q, true) || h.url.contains(q, true)) {
-                if (localMatches.none { it.third == h.url }) {
-                    localMatches.add(Triple(R.drawable.ic_history, h.title, h.url))
+        } else {
+            // No engine index (library missing): plain substring search of the stored lists.
+            for (b in storage.getBookmarks()) {
+                if (b.title.contains(q, true) || b.url.contains(q, true)) {
+                    localMatches.add(Triple(R.drawable.ic_star_filled, b.title, b.url))
+                }
+            }
+            for (h in storage.getHistory()) {
+                if (h.title.contains(q, true) || h.url.contains(q, true)) {
+                    if (localMatches.none { it.third == h.url }) {
+                        localMatches.add(Triple(R.drawable.ic_history, h.title, h.url))
+                    }
                 }
             }
         }

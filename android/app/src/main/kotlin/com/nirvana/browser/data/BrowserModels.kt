@@ -2,6 +2,7 @@ package com.nirvana.browser.data
 
 import android.content.Context
 import android.net.Uri
+import com.nirvana.browser.engine.HistoryIndex
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -227,7 +228,7 @@ class BrowserStorage(context: Context) {
                 BookmarkItem("DuckDuckGo", "https://html.duckduckgo.com/html/"),
                 BookmarkItem("Example Domain", "https://example.com")
             )
-            saveBookmarks(defaults)
+            writeBookmarks(defaults)
             return defaults
         }
         val out = mutableListOf<BookmarkItem>()
@@ -247,7 +248,13 @@ class BrowserStorage(context: Context) {
         return out
     }
 
+    /** Saves an edited bookmark list and re-syncs the omnibox index with it. */
     fun saveBookmarks(list: List<BookmarkItem>) {
+        writeBookmarks(list)
+        syncHistoryIndex()
+    }
+
+    private fun writeBookmarks(list: List<BookmarkItem>) {
         val arr = JSONArray()
         for (item in list) {
             arr.put(JSONObject().apply {
@@ -268,13 +275,15 @@ class BrowserStorage(context: Context) {
         val list = getBookmarks()
         val existingIdx = list.indexOfFirst { it.url.equals(url, ignoreCase = true) }
         return if (existingIdx >= 0) {
-            list.removeAt(existingIdx)
-            saveBookmarks(list)
+            val removed = list.removeAt(existingIdx)
+            writeBookmarks(list)
+            HistoryIndex.setBookmark(removed.url, removed.title, false)
             false
         } else {
             val cleanTitle = title.ifBlank { Uri.parse(url).host ?: url }
             list.add(0, BookmarkItem(cleanTitle, url))
-            saveBookmarks(list)
+            writeBookmarks(list)
+            HistoryIndex.setBookmark(url, cleanTitle, true)
             true
         }
     }
@@ -305,10 +314,17 @@ class BrowserStorage(context: Context) {
         val displayTitle = title.ifBlank { Uri.parse(url).host ?: url }
         list.add(0, HistoryItem(displayTitle, url))
         val trimmed = if (list.size > 300) list.subList(0, 300) else list
-        saveHistory(trimmed)
+        writeHistory(trimmed)
+        HistoryIndex.recordVisit(url, displayTitle)
     }
 
+    /** Saves an edited history list and re-syncs the omnibox index with it. */
     fun saveHistory(list: List<HistoryItem>) {
+        writeHistory(list)
+        syncHistoryIndex()
+    }
+
+    private fun writeHistory(list: List<HistoryItem>) {
         val arr = JSONArray()
         for (item in list) {
             arr.put(JSONObject().apply {
@@ -322,6 +338,15 @@ class BrowserStorage(context: Context) {
 
     fun clearHistory() {
         prefs.edit().putString("history", "[]").apply()
+        HistoryIndex.clearHistory()
+    }
+
+    /** Loads the stored history and bookmarks into the engine's omnibox index. */
+    fun syncHistoryIndex() {
+        HistoryIndex.rebuild(
+            getHistory().map { Triple(it.url, it.title, it.visitedAt) },
+            getBookmarks().map { Triple(it.url, it.title, it.createdAt) }
+        )
     }
 
     fun getShortcuts(): MutableList<ShortcutItem> {

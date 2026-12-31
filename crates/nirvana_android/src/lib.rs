@@ -24,6 +24,8 @@ pub mod jni_api;
 pub mod loading_metrics;
 pub mod media_a11y_bridge;
 mod mse_jni;
+pub mod omnibox_history;
+mod omnibox_jni;
 mod platform_codec;
 pub mod platform_services_hub;
 pub mod runtime_health_guard;
