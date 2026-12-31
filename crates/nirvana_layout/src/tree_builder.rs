@@ -730,6 +730,7 @@ fn build_box(
                 .and_then(|id| style_tree.get_style(id))
                 .is_some_and(|cs| cs.float_mode != nirvana_style::values::FloatMode::None)
         };
+        let keeps_newlines = style_tree.get_style(node_id).is_some_and(|s| s.white_space.preserves_newlines());
         for child in raw_children {
             if child.is_out_of_flow() {
                 coalesced.push(child);
@@ -739,12 +740,17 @@ fn build_box(
                 && !inline_run.is_empty()
                 && run_text_len(&inline_run) < 60
                 && !inline_run.iter().any(|c| clears_floats(c, style_tree))
+                && !has_forced_break(&inline_run, keeps_newlines)
             {
                 // A float met after a short run of inline content (one line, e.g. an icon
                 // or two) belongs on that same line (CSS 2.1 §9.5.1 rule 6). Placing it
                 // first and keeping the run whole lets the inline content before and after
                 // it share the line beside the float, as in a browser.
                 coalesced.push(child);
+            } else if is_float(&child) && !inline_run.is_empty() {
+                // After a line break the float belongs to a later line: it stays in the run
+                // and is placed on the line where it occurs.
+                inline_run.push(child);
             } else {
                 if !inline_run.is_empty() && !only_collapsible_space(&inline_run) {
                     let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
@@ -1077,6 +1083,17 @@ fn run_text_len(run: &[LayoutBox]) -> usize {
         b.text_content.as_deref().map_or(0, |t| t.trim().len()) + b.children.iter().map(walk).sum::<usize>()
     }
     run.iter().map(walk).sum()
+}
+
+/// Whether a run of inline content holds a forced line break: a `<br>`, or a newline that
+/// `white-space` keeps.
+fn has_forced_break(run: &[LayoutBox], keeps_newlines: bool) -> bool {
+    fn walk(b: &LayoutBox, nl: bool) -> bool {
+        b.is_line_break
+            || (nl && b.text_content.as_deref().is_some_and(|t| t.contains('\n')))
+            || b.children.iter().any(|c| walk(c, nl))
+    }
+    run.iter().any(|b| walk(b, keeps_newlines))
 }
 
 /// Whether an inline-level box is (or holds) a `<br>` that clears floats: content after it
