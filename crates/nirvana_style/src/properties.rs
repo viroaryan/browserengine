@@ -11,8 +11,77 @@ use crate::values::{
 };
 use nirvana_core::color::Rgba;
 
+/// One table for the properties whose computed value is plain fields: for each property,
+/// the [`ComputedValues`] fields it owns. `initial`, `inherit`, `unset` and `revert`
+/// copy exactly those fields from the initial or the parent style, so a property listed
+/// here can never silently ignore a CSS-wide keyword again (22 did before this table).
+macro_rules! css_wide_fields {
+    ($( $name:literal $(| $alt:literal)* => [$($field:ident),+ $(,)?] ),+ $(,)?) => {
+        /// Copies the fields of `prop` from `src`; `false` if `prop` isn't in the table.
+        fn copy_listed_fields(prop: &str, computed: &mut ComputedValues, src: &ComputedValues) -> bool {
+            match prop {
+                $( $name $(| $alt)* => { $( computed.$field = src.$field.clone(); )+ true } )+
+                _ => false,
+            }
+        }
+
+        /// Every property name in the table (for tests and tooling).
+        pub const CSS_WIDE_TABLE_PROPERTIES: &[&str] = &[$( $name $(, $alt)* ),+];
+    };
+}
+
+css_wide_fields! {
+    "align-content" => [align_content_center, align_content_end, align_content_start,
+                        align_content_space_between, align_content_space_around],
+    "align-items" | "-webkit-box-align" | "box-align" =>
+        [align_center, align_end, align_start, align_items_baseline, align_items_safe],
+    "justify-content" => [justify_center, justify_end, justify_space_between,
+                          justify_space_around, justify_space_evenly, justify_content_safe],
+    "-webkit-box-pack" | "box-pack" => [justify_center, justify_end, justify_space_between,
+                                        justify_space_around, justify_space_evenly],
+    "justify-items" => [justify_items_center, justify_items_end],
+    "place-items" => [align_center, align_end, align_start, align_items_baseline,
+                      justify_items_center, justify_items_end],
+    "place-content" => [align_content_center, align_content_end, align_content_start,
+                        align_content_space_between, align_content_space_around,
+                        justify_center, justify_end, justify_space_between,
+                        justify_space_around, justify_space_evenly],
+    "flex-direction" => [flex_direction_column, flex_reverse],
+    "-webkit-box-direction" | "box-direction" => [flex_reverse],
+    "flex-wrap" => [flex_wrap, flex_wrap_balance, flex_wrap_reverse],
+    "flex-flow" => [flex_direction_column, flex_reverse, flex_wrap, flex_wrap_balance, flex_wrap_reverse],
+    "order" | "-webkit-box-ordinal-group" | "box-ordinal-group" => [flex_order],
+    "-webkit-box-flex" | "box-flex" => [webkit_box_flex],
+    "filter" | "-webkit-filter" => [filters, blur_radius],
+    "backdrop-filter" | "-webkit-backdrop-filter" => [backdrop_filters, backdrop_blur_radius],
+    "clip-path" | "-webkit-clip-path" => [clip_path, offscreen_hidden],
+    "aspect-ratio" => [aspect_ratio],
+    "grid-auto-flow" => [grid_auto_flow_column, grid_auto_flow_dense],
+    "grid-area" => [grid_area],
+    "grid-column-start" => [grid_col_start, grid_col_start_name],
+    "grid-column-end" => [grid_col_end, grid_col_end_name, grid_col_span],
+    "grid-row-start" => [grid_row_start, grid_row_start_name],
+    "grid-row-end" => [grid_row_end, grid_row_end_name, grid_row_span],
+    "isolation" => [isolation_isolate],
+    "perspective" => [perspective],
+    "writing-mode" => [vertical_writing_mode],
+    "backface-visibility" | "-webkit-backface-visibility" => [backface_hidden],
+    "container-type" => [container_type],
+    "container-name" => [container_names],
+    "container" => [container_type, container_names],
+    "will-change" => [will_change_stacking, will_change_backdrop_root],
+    "fill" => [svg_fill],
+    "stroke" => [svg_stroke],
+    "stop-color" => [svg_stop_color],
+}
+
 /// Returns `true` if `prop` is an inherited CSS property per W3C specs.
 pub fn is_inherited_property(prop: &str) -> bool {
+    // The CSSOM property database is the source of truth for standard longhands; the
+    // list below adds aliases, shorthands and engine-internal names it doesn't hold.
+    if let Some(lh) = nirvana_css::cssom::properties::longhand(prop) {
+        return lh.inherited;
+    }
     matches!(
         prop,
         "color"
@@ -106,12 +175,17 @@ pub fn apply_css_wide_keyword(
     keyword: &str,
     parent: Option<&ComputedValues>,
 ) -> Option<bool> {
-    let low = keyword.trim().to_ascii_lowercase();
-    let use_inherit = match low.as_str() {
-        "inherit" => true,
-        "initial" => false,
-        "unset" | "revert" => is_inherited_property(prop),
-        _ => return None,
+    // Called for every keyword-valued declaration, and almost none of them are CSS-wide,
+    // so this test must not allocate.
+    let kw = keyword.trim();
+    let use_inherit = if kw.eq_ignore_ascii_case("inherit") {
+        true
+    } else if kw.eq_ignore_ascii_case("initial") {
+        false
+    } else if kw.eq_ignore_ascii_case("unset") || kw.eq_ignore_ascii_case("revert") {
+        is_inherited_property(prop)
+    } else {
+        return None;
     };
 
     let def = ComputedValues::default();
@@ -450,6 +524,7 @@ pub fn apply_css_wide_keyword(
             computed.content_none = src.content_none;
         }
         "all" => return None, // Handled in full by `apply_declaration`
+        _ if copy_listed_fields(prop, computed, src) => {}
         _ => {
             // Unlisted property with a CSS-wide keyword: consume cleanly as no-op
             let _ = (

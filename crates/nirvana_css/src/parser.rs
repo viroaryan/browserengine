@@ -1572,6 +1572,12 @@ impl CssParser {
                 push("aspect-ratio", PropertyValue::Number(nums[0] / nums[1]), decls);
             } else if nums.len() == 1 {
                 push("aspect-ratio", PropertyValue::Number(nums[0]), decls);
+            } else if let [PropertyValue::Keyword(k)] = values.as_slice()
+                && matches!(k.to_ascii_lowercase().as_str(), "auto" | "initial" | "inherit" | "unset" | "revert")
+            {
+                // `auto` and the CSS-wide keywords reach the style system, which resets
+                // or inherits the ratio; dropping them kept a ratio from an earlier rule.
+                push("aspect-ratio", PropertyValue::Keyword(k.clone()), decls);
             }
             return;
         }

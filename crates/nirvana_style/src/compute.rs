@@ -3323,11 +3323,11 @@ fn apply_declaration(
         name if nirvana_css::parser::is_radius_property(name) => {
             apply_radius_decl(computed, name, &decl.value, elem_fs);
         }
-        "aspect-ratio" => {
-            if let PropertyValue::Number(r) = decl.value && r.is_finite() && r > 0.0 {
-                computed.aspect_ratio = r.clamp(0.1, 10.0);
-            }
-        }
+        "aspect-ratio" => match decl.value {
+            PropertyValue::Number(r) if r.is_finite() && r > 0.0 => computed.aspect_ratio = r.clamp(0.1, 10.0),
+            PropertyValue::Keyword(ref k) if k.eq_ignore_ascii_case("auto") => computed.aspect_ratio = 0.0,
+            _ => {}
+        },
         "width" => {
             let fit = matches!(&decl.value, PropertyValue::Keyword(k)
                 if matches!(k.to_ascii_lowercase().as_str(), "fit-content" | "max-content"));
