@@ -296,7 +296,7 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
             "enabled" => is_form_control(dom, node_id) && !is_disabled(dom, node_id),
             "checked" => {
                 if is_checkable(dom, node_id) {
-                    dom.get_attribute(node_id, "checked").is_some()
+                    dom.checkedness(node_id)
                 } else if dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option")) {
                     dom.get_attribute(node_id, "selected").is_some()
                 } else {
@@ -641,20 +641,8 @@ fn is_read_write(dom: &DomTree, node_id: Id<Node>) -> bool {
 }
 
 fn current_value_is_empty(dom: &DomTree, node_id: Id<Node>) -> bool {
-    if tag_is(dom, node_id, &["textarea"]) {
-        let mut child = dom.get_node(node_id).and_then(|n| n.first_child);
-        while let Some(c) = child {
-            if dom
-                .get_node(c)
-                .is_some_and(|n| matches!(&n.data, nirvana_dom::NodeData::Text(t) if !t.is_empty()))
-            {
-                return false;
-            }
-            child = dom.get_node(c).and_then(|n| n.next_sibling);
-        }
-        return true;
-    }
-    dom.get_attribute(node_id, "value").is_none_or(str::is_empty)
+    // The control's current value (its dirty value, else the attribute / textarea text).
+    dom.control_value(node_id).is_none_or(|v| v.is_empty())
 }
 
 /// Only text-entry controls (and editable regions) show a focus ring after a tap or click.

@@ -136,7 +136,10 @@ fn test_dom_input_value_property() {
     let dom_ref = dom.borrow();
     for node in dom_ref.nodes() {
         if dom_ref.get_attribute(node, "id") == Some("username") {
-            assert_eq!(dom_ref.get_attribute(node, "value"), Some("root"));
+            // Setting `.value` changes the control's value, not its `value` attribute
+            // (which stays the default, HTML §4.10.5.4).
+            assert_eq!(dom_ref.get_attribute(node, "value"), Some("admin"));
+            assert_eq!(dom_ref.control_value(node).as_deref(), Some("root"));
         }
     }
 }

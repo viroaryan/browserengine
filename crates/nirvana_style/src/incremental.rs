@@ -309,7 +309,7 @@ impl PseudoStateFlags {
             flags.insert(Self::ENABLED);
         }
 
-        if dom.get_attribute(node, "checked").is_some()
+        if (tag.eq_ignore_ascii_case("input") && dom.checkedness(node))
             || (tag.eq_ignore_ascii_case("option") && dom.get_attribute(node, "selected").is_some())
         {
             flags.insert(Self::CHECKED);

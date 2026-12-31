@@ -40,14 +40,37 @@ Deleted (never ran; the live pipeline already does this):
   js `dom_binding` (re-export shim), net `quic_h3` (no AEAD/header protection/TLS 1.3/UDP,
   so it could never talk to a server; real HTTP/3 should use rustls::quic).
 
+## Round 2 (Dec 31)
+Fakes made real:
+- `input.value` / `textarea.value` / `.checked` were the `value` / `checked` attributes, so
+  `defaultValue`, `defaultChecked`, `getAttribute('value')` and reset could not work. Now
+  `DomTree` keeps the dirty value and checkedness (`control_value`, `set_control_value`,
+  `checkedness`, `set_checkedness`, `reset_control_state`); JS accessors, typing
+  (engine.rs insert/delete), form submission and checkbox/radio toggles (interaction.rs),
+  painting (gfx builder.rs), `:checked` and `:placeholder-shown` use it. Inputs in
+  default/default-on modes (hidden, submit, button, checkbox, radio) still set the attribute,
+  as the spec says. Checking a radio by script unchecks its group.
+- Constraint validation (dom_prelude.js): `validity` (valueMissing incl. radio groups,
+  typeMismatch email/url, patternMismatch with `v` flag, tooLong/tooShort for edited values,
+  range under/overflow, step, badInput, customError), `validationMessage`, `willValidate`
+  (barred controls), `checkValidity`/`reportValidity` firing `invalid`, `setCustomValidity`;
+  `requestSubmit` validates unless `novalidate`/`formnovalidate`. Was: always valid.
+- Selection API on input/textarea: `selectionStart/End/Direction` (get/set),
+  `select()`, `setSelectionRange()`, `setRangeText()` with all modes, `select` event,
+  InvalidStateError on types without selection. Was: no-ops reading `value.length`.
+- `form.reset()`: cancelable `reset` event, then each control's dirty state is cleared
+  (`__nirvanaResetControl`). Was: no-op.
+Tests: nirvana_js/tests/form_validation_test.rs (9).
+Known gap: `<select>` selectedness is still the `selected` attribute (no default vs current).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
 - CSS multi-column (`nirvana_layout/multicol.rs`; style has no column-* properties).
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
-- JS fakes: form POST submit, constraint validation (`nirvana_html/forms_custom_elements.rs`),
-  input selection API, canvas get/putImageData + toDataURL, EventSource
+- JS fakes: form POST submit, ElementInternals validity, native `focus()`/`blur()` (no-ops in
+  nirvana_js/src/dom/element.rs), select default selectedness, canvas get/putImageData + toDataURL, EventSource
   (`nirvana_net/web_security.rs` SSE parser), popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), form.reset, execCommand
   (`nirvana_dom/rich_edit_selection.rs`), pointer capture, visualViewport,
@@ -67,3 +90,32 @@ Decide per subsystem (large, test-only today):
   sw `push_sync`, style `web_animations`, font `shaper`.
 - priti12 (JS engine thread's crate): `ssa_regalloc`, `runtime_polish`, `es_conformance`,
   `jit_ic_spec`, `intl/cldr_extra`, `gc_stress`.
+
+## Hub subsystems: wiring plan (Aryan chose "wire for real", Dec 31)
+Audit of the code behind `platform_services_hub.rs` (real logic unless noted):
+- storage `vault_fts_history`: hand-written SHA/HMAC/HKDF/PBKDF2/BLAKE2b/(X)ChaCha20-Poly1305 with
+  RFC vectors. FLAW: `Csprng::from_entropy` (~:2305) seeds from clock/PID/addresses, no OS
+  randomness, and vault creation uses it; the Argon2id-style KDF has no RFC 9106 vectors.
+  Fix both before any vault use. Search (BM25F, frecency) and CRDT sync look real.
+  Live today: Kotlin `BrowserStorage` (SharedPreferences JSON) + linear `contains()` omnibox.
+- adblock `privacy_shield` + ipc `extensions_mv3`: real filter compiler, removeparam,
+  redirect surrogates, DNR evaluate, MV3 manifest parser. CNAME uncloaking only has in-memory
+  resolvers (use net `doh.rs`). No extension JS runtime. `cosmetic_rules.rs`
+  `ExtendedAdBlockEngine` duplicates removeparam/CNAME and is also unused.
+- pdf `pdf_reader_renderer`: real parser/xref/filters/text. FAKES: DCTDecode passed raw and
+  drawn as pixels (~:1905, :6781); text drawn with a 5x7 bitmap font (~:5327).
+- net `webrtc_transport`: STUN/ICE/SDP/SRTP/SCTP real; FAKE DTLS (premaster sent in clear
+  ~:5242, unencrypted app data ~:4902, XorShift RNG ~:112). Not shippable until DTLS is real.
+- media `av_codecs_pipeline`: bitstream parsers/resampler/jitter real; FAKE decoders
+  (flat-colour video ~:6564, Opus = sine ~:6999, AAC/FLAC/Vorbis = silence) and encoders.
+  Back with Android MediaCodec over JNI.
+- dom `rich_edit_selection` (RichEditor::exec_command_by_name) and html
+  `forms_custom_elements` (FormValidator, FormDataSet): real, work on DomTree.
+- gpu `texture_atlas_glyphs`: real CPU allocators + LRU; live `renderer.rs` Atlas is one
+  shelf wiped when full.
+- engine.rs `web_platform` bridge: stored, never called; `browser_ux` only for 2 DevTools calls.
+
+Order: 1 execCommand + ElementInternals + POST forms; 2 omnibox history search (Rust index via
+JNI, Kotlin store stays source of truth); 3 privacy shield after should_block, behind a pref;
+4 GPU multi-page atlas; 5 PDF viewer after JPEG + font fixes; 6 MV3 DNR, then content scripts;
+7 vault after OS CSPRNG + KDF validation; 8 WebCodecs on MediaCodec; WebRTC last (real DTLS).

@@ -678,6 +678,18 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         });
         m.push(("getBoundingClientRect", f));
     }
+    {
+        // `form.reset()` per control: clears the dirty value and checkedness flags.
+        let h = handle.clone();
+        let f = host_fn(vm, "__nirvanaResetControl", 0, move |vm, this, _args, _| {
+            if let Some(id) = node_id(vm, &this) {
+                h.dom.borrow_mut().reset_control_state(id);
+                mark(&h);
+            }
+            Ok(Value::Undefined)
+        });
+        m.push(("__nirvanaResetControl", f));
+    }
     let noop = host_fn(vm, "focus", 0, |_, _, _, _| Ok(Value::Undefined));
     m.push(("focus", noop));
     m.push(("blur", noop));
@@ -743,8 +755,9 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         })
     };
     a.push(("outerHTML", Some(get_oh), None));
+    let (get_value, set_value) = make_value_accessor(vm, handle.clone());
+    a.push(("value", Some(get_value), Some(set_value)));
     for (prop, attr) in [
-        ("value", "value"),
         ("id", "id"),
         ("className", "class"),
         ("href", "href"),
@@ -759,18 +772,24 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let h = handle.clone();
         host_fn(vm, "get checked", 0, move |vm, this, _args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Bool(false)) };
-            Ok(Value::Bool(h.dom.borrow().get_attribute(id, "checked").is_some()))
+            Ok(Value::Bool(h.dom.borrow().checkedness(id)))
         })
     };
     let set_checked = {
         let h = handle.clone();
         host_fn(vm, "set checked", 1, move |vm, this, args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
+            // Checkedness, not the `checked` attribute: that stays `defaultChecked`.
+            let on = arg(args, 0).truthy();
             let mut dom = h.dom.borrow_mut();
-            if arg(args, 0).truthy() {
-                let _ = dom.set_attribute(id, "checked", "");
-            } else {
-                let _ = dom.remove_attribute(id, "checked");
+            dom.set_checkedness(id, on);
+            // Checking a radio button unchecks the others of its group (HTML §4.10.5.1.18).
+            if on && is_radio(&dom, id) {
+                for other in radio_group(&dom, id) {
+                    if other != id {
+                        dom.set_checkedness(other, false);
+                    }
+                }
             }
             drop(dom);
             mark(&h);
@@ -965,6 +984,89 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         lazy_dataset,
         adopted: std::cell::Cell::new(false),
     }
+}
+
+/// Whether `.value` on this element is the control's own state ("value" mode inputs and
+/// `<textarea>`), not a reflection of the `value` attribute (HTML §4.10.5.4).
+fn has_value_mode(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
+    match dom.tag_name(id) {
+        Some(t) if t.eq_ignore_ascii_case("textarea") => true,
+        Some(t) if t.eq_ignore_ascii_case("input") => {
+            let ty = dom.get_attribute(id, "type").unwrap_or("text").trim().to_ascii_lowercase();
+            !matches!(
+                ty.as_str(),
+                "hidden" | "submit" | "image" | "reset" | "button" | "checkbox" | "radio" | "file"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn is_radio(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
+    dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        && dom.get_attribute(id, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("radio"))
+}
+
+/// The other radio buttons in `id`'s group: same `name`, same form owner (the nearest
+/// `<form>` ancestor, or none) and same tree.
+pub(crate) fn radio_group(dom: &nirvana_dom::DomTree, id: NodeId) -> Vec<NodeId> {
+    let Some(name) = dom.get_attribute(id, "name").filter(|n| !n.is_empty()).map(str::to_string) else {
+        return Vec::new();
+    };
+    let form_of = |n: NodeId| {
+        let mut cur = dom.parent(n);
+        while let Some(p) = cur {
+            if dom.tag_name(p).is_some_and(|t| t.eq_ignore_ascii_case("form")) {
+                return Some(p);
+            }
+            cur = dom.parent(p);
+        }
+        None
+    };
+    let owner = form_of(id);
+    let mut top = id;
+    while let Some(p) = dom.parent(top) {
+        top = p;
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![top];
+    while let Some(n) = stack.pop() {
+        if is_radio(dom, n) && dom.get_attribute(n, "name") == Some(name.as_str()) && form_of(n) == owner {
+            out.push(n);
+        }
+        stack.extend(dom.children(n));
+    }
+    out
+}
+
+fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
+    let h = handle.clone();
+    let getter = host_fn(vm, "value", 0, move |vm, this, _args, _| {
+        let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
+        let dom = h.dom.borrow();
+        if has_value_mode(&dom, id) {
+            return Ok(js_str(&dom.control_value(id).unwrap_or_default()));
+        }
+        Ok(js_str(dom.get_attribute(id, "value").unwrap_or("")))
+    });
+    let setter = host_fn(vm, "value", 1, move |vm, this, args, _| {
+        let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
+        let val = arg_str(vm, args, 0)?;
+        {
+            let mut dom = handle.dom.borrow_mut();
+            if has_value_mode(&dom, id) {
+                // Line breaks in a single-line input are stripped (value sanitization).
+                let is_textarea = dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
+                let v = if is_textarea { val.replace("\r\n", "\n").replace('\r', "\n") } else { val.replace(['\r', '\n'], "") };
+                dom.set_control_value(id, &v);
+            } else {
+                let _ = dom.set_attribute(id, "value", &val);
+            }
+        }
+        mark(&handle);
+        Ok(Value::Undefined)
+    });
+    (getter, setter)
 }
 
 fn make_attr_accessor(vm: &mut Vm, handle: DomHandle, attr: &'static str) -> (ObjRef, ObjRef) {

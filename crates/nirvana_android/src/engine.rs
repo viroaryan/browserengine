@@ -4381,10 +4381,10 @@ impl NirvanaEngine {
         cursor_idx += text.chars().count();
 
         if let Some(ref s_dom) = self.shared_dom {
-            let _ = s_dom.borrow_mut().set_attribute(node_id, "value", &curr_text);
+            s_dom.borrow_mut().set_control_value(node_id, &curr_text);
         }
         if let Some(ref mut dom) = self.dom {
-            let _ = dom.set_attribute(node_id, "value", &curr_text);
+            dom.set_control_value(node_id, &curr_text);
         }
 
         self.input_buffers.insert(node_id, (curr_text, cursor_idx, None));
@@ -4421,10 +4421,10 @@ impl NirvanaEngine {
         cursor_idx -= 1;
 
         if let Some(ref s_dom) = self.shared_dom {
-            let _ = s_dom.borrow_mut().set_attribute(node_id, "value", &curr_text);
+            s_dom.borrow_mut().set_control_value(node_id, &curr_text);
         }
         if let Some(ref mut dom) = self.dom {
-            let _ = dom.set_attribute(node_id, "value", &curr_text);
+            dom.set_control_value(node_id, &curr_text);
         }
 
         self.input_buffers.insert(node_id, (curr_text, cursor_idx, None));
@@ -4456,8 +4456,11 @@ impl NirvanaEngine {
     }
 
     fn get_input_state(&self, node_id: NodeId) -> (String, usize, Option<(usize, usize)>) {
-        if let Some(state) = self.input_buffers.get(&node_id) {
+        let live = self.dom.as_ref().and_then(|d| d.dirty_control_value(node_id));
+        if let Some(state) = self.input_buffers.get(&node_id).filter(|st| live.is_none_or(|v| v == st.0)) {
             state.clone()
+        } else if let Some(val) = live {
+            (val.to_string(), val.chars().count(), None)
         } else if let Some(ref dom) = self.dom {
             if let Some(val) = dom.get_attribute(node_id, "value") {
                 (val.to_string(), val.chars().count(), None)

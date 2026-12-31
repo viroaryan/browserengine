@@ -1770,8 +1770,15 @@ fn paint_box_self(
 
             let (raw_text, cursor_idx, selection_opt) = if is_select {
                 (layout_box.text_content.clone().unwrap_or_default(), 0, None)
-            } else if let Some(state) = form_state.inputs.get(&id) {
+            } else if let Some(state) = form_state
+                .inputs
+                .get(&id)
+                // A value that script set since the last keystroke wins over the edit buffer.
+                .filter(|st| dom.dirty_control_value(id).is_none_or(|v| v == st.0))
+            {
                 (state.0.clone(), state.1, state.2)
+            } else if let Some(val) = dom.dirty_control_value(id) {
+                (val.to_string(), val.chars().count(), None)
             } else if let Some(val) = dom.get_attribute(id, "value") {
                 (val.to_string(), val.chars().count(), None)
             } else {

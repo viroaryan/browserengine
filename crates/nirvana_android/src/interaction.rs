@@ -198,7 +198,7 @@ fn collect_form_controls(
                         .to_ascii_lowercase();
                     match itype.as_str() {
                         "checkbox" | "radio" => {
-                            if dom.get_attribute(child, "checked").is_some() {
+                            if dom.checkedness(child) {
                                 let v = dom.get_attribute(child, "value").unwrap_or("on");
                                 out.push((name.to_string(), v.to_string()));
                             }
@@ -211,18 +211,20 @@ fn collect_form_controls(
                         }
                         "button" | "reset" | "file" => {}
                         _ => {
-                            let val = input_buffers
-                                .get(&child)
-                                .map(|b| b.0.clone())
+                            let val = dom
+                                .dirty_control_value(child)
+                                .map(String::from)
+                                .or_else(|| input_buffers.get(&child).map(|b| b.0.clone()))
                                 .or_else(|| dom.get_attribute(child, "value").map(String::from))
                                 .unwrap_or_default();
                             out.push((name.to_string(), val));
                         }
                     }
                 } else if tag.eq_ignore_ascii_case("textarea") {
-                    let val = input_buffers
-                        .get(&child)
-                        .map(|b| b.0.clone())
+                    let val = dom
+                        .dirty_control_value(child)
+                        .map(String::from)
+                        .or_else(|| input_buffers.get(&child).map(|b| b.0.clone()))
                         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, child));
                     out.push((name.to_string(), val));
                 } else if tag.eq_ignore_ascii_case("select") {
@@ -268,11 +270,9 @@ pub fn toggle_checkable_input(dom: &mut DomTree, input_id: NodeId) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     if itype == "checkbox" {
-        if dom.get_attribute(input_id, "checked").is_some() {
-            let _ = dom.remove_attribute(input_id, "checked");
-        } else {
-            let _ = dom.set_attribute(input_id, "checked", "");
-        }
+        // Checkedness, not the `checked` attribute (which stays the default).
+        let on = !dom.checkedness(input_id);
+        dom.set_checkedness(input_id, on);
         return true;
     }
     if itype == "radio" {
@@ -289,10 +289,10 @@ pub fn toggle_checkable_input(dom: &mut DomTree, input_id: NodeId) -> bool {
                 })
                 .collect();
             for p in peers {
-                let _ = dom.remove_attribute(p, "checked");
+                dom.set_checkedness(p, false);
             }
         }
-        let _ = dom.set_attribute(input_id, "checked", "");
+        dom.set_checkedness(input_id, true);
         return true;
     }
     false

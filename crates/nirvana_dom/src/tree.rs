@@ -78,6 +78,12 @@ pub struct DomTree {
     /// element: `(text, source)`. It stands in for the element's own text while that
     /// text still equals `source`; once the element's text changes, the new text wins.
     sheet_overrides: HashMap<NodeId, (String, String)>,
+    /// Form control state that is not markup (HTML §4.10.5.4, §4.10.18.1): the current
+    /// value of an `<input>` in "value" mode or a `<textarea>` once script or the user
+    /// changed it (its "dirty value flag" is set), and the checkedness of a checkbox or
+    /// radio button once it changed. The `value` / `checked` attributes stay the defaults.
+    control_values: HashMap<NodeId, String>,
+    control_checked: HashMap<NodeId, bool>,
 }
 
 /// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
@@ -135,6 +141,8 @@ impl DomTree {
             char_kinds: HashMap::new(),
             element_names: HashMap::new(),
             sheet_overrides: HashMap::new(),
+            control_values: HashMap::new(),
+            control_checked: HashMap::new(),
         }
     }
 
@@ -578,6 +586,64 @@ impl DomTree {
         match &node.data {
             NodeData::Element(data) => data.get_attribute(name),
             _ => None,
+        }
+    }
+
+    /// The value a form control holds now: the dirty value if it has one, else its
+    /// default (the `value` attribute, or a `<textarea>`'s text). `None` for non-elements.
+    pub fn control_value(&self, id: NodeId) -> Option<String> {
+        if let Some(v) = self.control_values.get(&id) {
+            return Some(v.clone());
+        }
+        let node = self.arena.get(id)?;
+        let NodeData::Element(data) = &node.data else { return None };
+        if data.tag_name == "textarea" {
+            let mut text = String::new();
+            for child in self.children(id) {
+                if let Some(Node { data: NodeData::Text(t), .. }) = self.arena.get(child) {
+                    text.push_str(t);
+                }
+            }
+            return Some(text);
+        }
+        Some(data.get_attribute("value").unwrap_or("").to_string())
+    }
+
+    /// The dirty value of a form control, if script or the user has set one.
+    pub fn dirty_control_value(&self, id: NodeId) -> Option<&str> {
+        self.control_values.get(&id).map(String::as_str)
+    }
+
+    /// Sets a form control's current value (sets its dirty value flag).
+    pub fn set_control_value(&mut self, id: NodeId, value: &str) {
+        if self.control_values.get(&id).map(String::as_str) != Some(value) {
+            self.control_values.insert(id, value.to_string());
+            self.touch();
+        }
+    }
+
+    /// Whether a checkbox or radio button is checked now (its attribute until it changed).
+    pub fn checkedness(&self, id: NodeId) -> bool {
+        self.control_checked
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| self.get_attribute(id, "checked").is_some())
+    }
+
+    /// Sets a checkbox's or radio button's checkedness (sets its dirty checkedness flag).
+    pub fn set_checkedness(&mut self, id: NodeId, checked: bool) {
+        if self.control_checked.insert(id, checked) != Some(checked) {
+            self.touch();
+        }
+    }
+
+    /// HTML "reset algorithm" state part: drops the dirty value and checkedness, so the
+    /// control shows its defaults again.
+    pub fn reset_control_state(&mut self, id: NodeId) {
+        let a = self.control_values.remove(&id).is_some();
+        let b = self.control_checked.remove(&id).is_some();
+        if a || b {
+            self.touch();
         }
     }
 

@@ -1344,25 +1344,250 @@
   });
   getter(HP, 'defaultValue', function () { return this.getAttribute('value') || ''; }, function (v) { this.setAttribute('value', v); });
   getter(HP, 'defaultChecked', function () { return this.hasAttribute('checked'); });
-  getter(HP, 'validity', function () { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; });
-  getter(HP, 'validationMessage', function () { return ''; });
-  getter(HP, 'willValidate', function () { return true; });
   getter(HP, 'labels', function () { return this.id ? doc.querySelectorAll('label[for="' + this.id + '"]') : []; });
   // A textarea's default value is its text content (the native `value` accessor falls back to it).
   protosOf(['textarea']).forEach(function (P) {
     getter(P, 'defaultValue', function () { return this.textContent; }, function (v) { this.textContent = v; });
   });
-  protosOf(['input', 'textarea']).forEach(function (P) {
-    getter(P, 'selectionStart', function () { return String(this.value || '').length; });
-    getter(P, 'selectionEnd', function () { return String(this.value || '').length; });
-    getter(P, 'selectionDirection', function () { return 'none'; });
-    def(P, 'select', function () {});
-    def(P, 'setSelectionRange', function () {});
-    def(P, 'setRangeText', function () {});
+  // ---- Constraint validation (HTML §4.10.20) ----
+  var customMsg = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function ctlTag(el) { return el && el.tagName ? el.tagName.toLowerCase() : ''; }
+  function ctlType(el) { return String(el.getAttribute('type') || 'text').toLowerCase(); }
+  // "Barred from constraint validation": not a submittable control, disabled, readonly
+  // text input, hidden/reset/button inputs, plain buttons, or inside a <datalist>.
+  function willValidate(el) {
+    var tag = ctlTag(el);
+    if (!/^(input|select|textarea|button|object|output|fieldset)$/.test(tag)) return false;
+    if (tag === 'object' || tag === 'output' || tag === 'fieldset') return false;
+    if (el.hasAttribute('disabled') || (el.closest && el.closest('fieldset[disabled]') && !inFirstLegend(el))) return false;
+    if (el.closest && el.closest('datalist')) return false;
+    if (tag === 'button') return !/^(button|reset)$/i.test(el.getAttribute('type') || 'submit');
+    if (tag === 'input') {
+      var t = ctlType(el);
+      if (/^(hidden|reset|button|image)$/.test(t)) return false;
+      if (el.hasAttribute('readonly') && !/^(checkbox|radio|file|color|range|submit)$/.test(t)) return false;
+    }
+    if (tag === 'textarea' && el.hasAttribute('readonly')) return false;
+    return true;
+  }
+  function inFirstLegend(el) {
+    var fs = el.closest('fieldset[disabled]');
+    if (!fs) return false;
+    var legend = null;
+    for (var c = fs.firstElementChild; c; c = c.nextElementSibling) if (ctlTag(c) === 'legend') { legend = c; break; }
+    return !!(legend && legend.contains(el));
+  }
+  function ctlValue(el) {
+    var tag = ctlTag(el);
+    if (tag === 'select') {
+      var o = el.querySelectorAll('option');
+      for (var i = 0; i < o.length; i++) if (o[i].hasAttribute('selected') || o[i].selected) return o[i].getAttribute('value') !== null ? o[i].getAttribute('value') : o[i].textContent;
+      return o.length && !el.hasAttribute('multiple') ? (o[0].getAttribute('value') !== null ? o[0].getAttribute('value') : o[0].textContent) : '';
+    }
+    var v = el.value;
+    return v == null ? '' : String(v);
+  }
+  function numAttr(el, n) { var a = el.getAttribute(n); if (a === null || a.trim() === '') return NaN; return +a; }
+  var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  function radioGroupChecked(el) {
+    var name = el.getAttribute('name');
+    if (!name) return !!el.checked;
+    var scope = (el.form || (el.closest && el.closest('form'))) || doc;
+    var all = scope.querySelectorAll('input[type=radio]');
+    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('name') === name && all[i].checked) return true;
+    return false;
+  }
+  function radioGroupRequired(el) {
+    var name = el.getAttribute('name');
+    if (!name) return el.hasAttribute('required');
+    var scope = (el.form || (el.closest && el.closest('form'))) || doc;
+    var all = scope.querySelectorAll('input[type=radio]');
+    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('name') === name && all[i].hasAttribute('required')) return true;
+    return false;
+  }
+  function computeValidity(el) {
+    var s = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
+      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
+    if (!willValidate(el)) { s.valid = true; return s; }
+    var tag = ctlTag(el), t = tag === 'input' ? ctlType(el) : tag, v = ctlValue(el);
+    var msg = customMsg && customMsg.get(el);
+    if (msg) s.customError = true;
+    var req = el.hasAttribute('required');
+    if (t === 'checkbox') s.valueMissing = req && !el.checked;
+    else if (t === 'radio') s.valueMissing = radioGroupRequired(el) && !radioGroupChecked(el);
+    else if (t === 'file') s.valueMissing = req && !(el.files && el.files.length);
+    else if (tag !== 'button' && t !== 'range' && t !== 'color') s.valueMissing = req && v === '';
+    if (v !== '' && tag === 'input') {
+      if (t === 'email') {
+        var parts = el.hasAttribute('multiple') ? v.split(',').map(function (p) { return p.trim(); }) : [v];
+        s.typeMismatch = parts.some(function (p) { return !EMAIL.test(p); });
+      } else if (t === 'url') {
+        try { var u = new g.URL(v); s.typeMismatch = !u.protocol; } catch (e) { s.typeMismatch = true; }
+      }
+      var pat = el.getAttribute('pattern');
+      if (pat !== null && /^(text|search|url|tel|email|password)$/.test(t)) {
+        try {
+          var re;
+          try { re = new RegExp('^(?:' + pat + ')$', 'v'); } catch (e1) { re = new RegExp('^(?:' + pat + ')$', 'u'); }
+          var vals = t === 'email' && el.hasAttribute('multiple') ? v.split(',').map(function (p) { return p.trim(); }) : [v];
+          s.patternMismatch = vals.some(function (p) { return !re.test(p); });
+        } catch (e) { /* an invalid pattern is ignored */ }
+      }
+      if (t === 'number' || t === 'range') {
+        var n = +v, mn = numAttr(el, 'min'), mx = numAttr(el, 'max');
+        if (!isFinite(n) || !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(v.trim())) s.badInput = true;
+        else {
+          if (!isNaN(mn) && n < mn) s.rangeUnderflow = true;
+          if (!isNaN(mx) && n > mx) s.rangeOverflow = true;
+          var stepA = el.getAttribute('step');
+          if (stepA === null || String(stepA).toLowerCase() !== 'any') {
+            var step = stepA === null || !(+stepA > 0) ? 1 : +stepA;
+            var base = !isNaN(mn) ? mn : (el.getAttribute('value') !== null && isFinite(+el.getAttribute('value')) ? +el.getAttribute('value') : 0);
+            var q = (n - base) / step;
+            if (Math.abs(q - Math.round(q)) > 1e-7) s.stepMismatch = true;
+          }
+        }
+      }
+    }
+    // tooLong/tooShort only apply to values the user edited (the "dirty value flag"); the
+    // engine has no such flag, so they apply when the value differs from the default.
+    if ((tag === 'textarea' || (tag === 'input' && /^(text|search|url|tel|email|password)$/.test(t))) && v !== '') {
+      var dirty = tag === 'textarea' ? v !== el.textContent : v !== (el.getAttribute('value') || '');
+      var len = Array.from(v).length, maxl = numAttr(el, 'maxlength'), minl = numAttr(el, 'minlength');
+      if (dirty && maxl >= 0 && len > maxl) s.tooLong = true;
+      if (dirty && minl >= 0 && len < minl) s.tooShort = true;
+    }
+    s.valid = !(s.valueMissing || s.typeMismatch || s.patternMismatch || s.tooLong || s.tooShort ||
+      s.rangeUnderflow || s.rangeOverflow || s.stepMismatch || s.badInput || s.customError);
+    return s;
+  }
+  function ValidityState() { throw new TypeError('Illegal constructor'); }
+  g.ValidityState = ValidityState;
+  function validityObject(el) {
+    var s = computeValidity(el), o = Object.create(ValidityState.prototype);
+    for (var k in s) Object.defineProperty(o, k, { value: s[k], enumerable: true });
+    return o;
+  }
+  function validationMessage(el) {
+    var s = computeValidity(el);
+    if (s.valid) return '';
+    if (s.customError) return customMsg.get(el);
+    if (s.valueMissing) {
+      var t = ctlTag(el) === 'input' ? ctlType(el) : ctlTag(el);
+      if (t === 'checkbox') return 'Please check this box if you want to proceed.';
+      if (t === 'radio') return 'Please select one of these options.';
+      if (t === 'select') return 'Please select an item in the list.';
+      if (t === 'file') return 'Please select a file.';
+      return 'Please fill out this field.';
+    }
+    if (s.typeMismatch) return ctlType(el) === 'email' ? 'Please enter an email address.' : 'Please enter a URL.';
+    if (s.patternMismatch) return el.getAttribute('title') ? 'Please match the requested format: ' + el.getAttribute('title') : 'Please match the requested format.';
+    if (s.tooLong) return 'Please shorten this text to ' + el.getAttribute('maxlength') + ' characters or less.';
+    if (s.tooShort) return 'Please lengthen this text to ' + el.getAttribute('minlength') + ' characters or more.';
+    if (s.rangeUnderflow) return 'Value must be greater than or equal to ' + el.getAttribute('min') + '.';
+    if (s.rangeOverflow) return 'Value must be less than or equal to ' + el.getAttribute('max') + '.';
+    if (s.stepMismatch) return 'Please enter a valid value.';
+    return 'Please enter a number.';
+  }
+  function checkOne(el) {
+    if (computeValidity(el).valid) return true;
+    el.dispatchEvent(new g.Event('invalid', { cancelable: true }));
+    return false;
+  }
+  function formControls(form) {
+    var out = [], els = form.elements;
+    for (var i = 0; i < els.length; i++) out.push(els[i]);
+    return out;
+  }
+  function checkForm(form, report) {
+    var ok = true, first = null;
+    formControls(form).forEach(function (el) {
+      if (!checkOne(el)) { ok = false; if (!first) first = el; }
+    });
+    if (report && first && typeof first.focus === 'function') first.focus();
+    return ok;
+  }
+  getter(HP, 'validity', function () { return validityObject(this); });
+  getter(HP, 'validationMessage', function () { return validationMessage(this); });
+  getter(HP, 'willValidate', function () { return willValidate(this); });
+  def(HP, 'checkValidity', function () { return ctlTag(this) === 'form' ? checkForm(this, false) : checkOne(this); });
+  def(HP, 'reportValidity', function () {
+    if (ctlTag(this) === 'form') return checkForm(this, true);
+    var ok = checkOne(this);
+    if (!ok && typeof this.focus === 'function') this.focus();
+    return ok;
   });
-  def(HP, 'checkValidity', function () { return true; });
-  def(HP, 'reportValidity', function () { return true; });
-  def(HP, 'setCustomValidity', function () {});
+  def(HP, 'setCustomValidity', function (m) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'setCustomValidity': 1 argument required, but only 0 present.");
+    if (customMsg) { m = String(m); if (m) customMsg.set(this, m); else customMsg['delete'](this); }
+  });
+
+  // ---- Text selection on <input> / <textarea> (HTML §4.10.5.2.10) ----
+  var selState = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function selApplies(el) {
+    if (ctlTag(el) === 'textarea') return true;
+    return /^(text|search|url|tel|password)$/.test(ctlType(el));
+  }
+  function selOf(el) {
+    var v = ctlValue(el), st = selState && selState.get(el);
+    // Changing the value by script puts the caret at the end (the selection resets).
+    if (!st || st.v !== v) { st = { v: v, s: v.length, e: v.length, d: 'none' }; if (selState) selState.set(el, st); }
+    return st;
+  }
+  function setSel(el, s, e, d) {
+    var st = selOf(el), len = st.v.length;
+    s = Math.max(0, Math.min(len, s >>> 0)); e = Math.max(0, Math.min(len, e >>> 0));
+    if (s > e) s = e;
+    st.s = s; st.e = e; st.d = d === 'forward' || d === 'backward' ? d : 'none';
+  }
+  function needSel(el, what) {
+    if (!selApplies(el)) throw new g.DOMException("Failed to execute '" + what + "': The input element's type ('" + ctlType(el) + "') does not support selection.", 'InvalidStateError');
+  }
+  function fireSelect(el) {
+    setTimeout(function () { el.dispatchEvent(new g.Event('select', { bubbles: true })); }, 0);
+  }
+  protosOf(['input', 'textarea']).forEach(function (P) {
+    getter(P, 'selectionStart', function () { return selApplies(this) ? selOf(this).s : null; },
+      function (v) { needSel(this, 'selectionStart'); var st = selOf(this); setSel(this, v, Math.max(+v, st.e), st.d); });
+    getter(P, 'selectionEnd', function () { return selApplies(this) ? selOf(this).e : null; },
+      function (v) { needSel(this, 'selectionEnd'); var st = selOf(this); setSel(this, st.s, v, st.d); });
+    getter(P, 'selectionDirection', function () { return selApplies(this) ? selOf(this).d : null; },
+      function (v) { needSel(this, 'selectionDirection'); var st = selOf(this); setSel(this, st.s, st.e, v); });
+    def(P, 'select', function () {
+      if (!selApplies(this)) return;
+      setSel(this, 0, selOf(this).v.length, 'none');
+      fireSelect(this);
+    });
+    def(P, 'setSelectionRange', function (s, e, d) {
+      needSel(this, 'setSelectionRange');
+      setSel(this, +s, e === undefined ? +s : +e, d);
+      fireSelect(this);
+    });
+    def(P, 'setRangeText', function (rep, start, end, mode) {
+      needSel(this, 'setRangeText');
+      var st = selOf(this), v = st.v;
+      rep = String(rep);
+      if (arguments.length < 3) { start = st.s; end = st.e; }
+      else {
+        start = Math.min(start >>> 0, v.length); end = Math.min(end >>> 0, v.length);
+        if (start > end) throw new g.DOMException("Failed to execute 'setRangeText': The provided start value (" + start + ') is larger than the provided end value (' + end + ').', 'IndexSizeError');
+      }
+      var oldS = st.s, oldE = st.e, nv = v.slice(0, start) + rep + v.slice(end);
+      this.value = nv;
+      var newEnd = start + rep.length, delta = rep.length - (end - start), s, e;
+      mode = String(mode || 'preserve');
+      if (mode === 'select') { s = start; e = newEnd; }
+      else if (mode === 'start') { s = e = start; }
+      else if (mode === 'end') { s = e = newEnd; }
+      else {
+        s = oldS > end ? oldS + delta : (oldS > start ? start : oldS);
+        e = oldE > end ? oldE + delta : (oldE > start ? newEnd : oldE);
+      }
+      var ns = { v: ctlValue(this), s: s, e: e, d: 'none' };
+      if (selState) selState.set(this, ns);
+      fireSelect(this);
+    });
+  });
   def(tagProtos.input, 'showPicker', function () {});
   var FormP = tagProtos.form, SelP = tagProtos.select, DlgP = tagProtos.dialog;
   getter(FormP, 'elements', function () {
@@ -1438,10 +1663,21 @@
     if (submitter != null && submitter.form !== this && !(submitter.closest && submitter.closest('form') === this)) {
       throw new g.DOMException("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not owned by this form element.", 'NotFoundError');
     }
+    // Interactive validation first, unless the form or the submitter opts out.
+    var skip = this.hasAttribute('novalidate') || (submitter && submitter.hasAttribute && submitter.hasAttribute('formnovalidate'));
+    if (!skip && !checkForm(this, true)) return;
     var ev = new g.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter || null });
     if (this.dispatchEvent(ev) !== false && !ev.defaultPrevented) submitForm(this, submitter || null);
   });
-  def(FormP, 'reset', function () {});
+  // HTML "reset a form": a cancelable `reset` event, then every control goes back to its
+  // default value / checkedness and its selection resets.
+  def(FormP, 'reset', function () {
+    if (!this.dispatchEvent(new g.Event('reset', { bubbles: true, cancelable: true }))) return;
+    formControls(this).forEach(function (el) {
+      if (typeof el.__nirvanaResetControl === 'function') el.__nirvanaResetControl();
+      if (selState) selState['delete'](el);
+    });
+  });
   getter(SelP, 'options', function () { return this.querySelectorAll('option'); });
   getter(SelP, 'length', function () { return this.querySelectorAll('option').length; });
   getter(SelP, 'selectedIndex', function () {
