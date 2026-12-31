@@ -17,6 +17,39 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 42 (Dec 31 2026): proper tail calls
+
+ES2015 requires proper tail calls in strict mode code: a call whose result the function
+returns unchanged must not keep the caller's frame. Without them, 34 test262 `tco-*`
+tests (100,000-deep tail recursion) hit "Maximum call stack size exceeded"
+(`MAX_FRAMES` is 10,000).
+
+- **Where it happens:** the interpreter's `Op::Call` fast path (plain closures), and
+  `exec_direct_eval` when the callee named `eval` is not `%eval%`. No new opcode and no
+  compiler change: a call is in tail position when the next op is `Return`, or a `Jump`
+  to a `Return` (`Vm::returns_next`). The compiler only emits that shape when the result
+  goes straight back: `return` inside a `finally`, an iterator loop or a `using` scope
+  emits cleanup first (`needs_exit_cleanup`), and async generators emit `Await`.
+- **When:** the calling code is strict and its frame is a function frame with nothing
+  left to do on return (`Vm::tail_call_ok`): called from bytecode (not `stop`), not a
+  constructor (`construct`, class constructors), not a generator or async body, no active
+  `try` handler (a `catch` body of a try without `finally` qualifies, as the spec says),
+  no shared derived-constructor `this` cell.
+- **How:** `drop_frame_for_tail_call` pops the frame, restores its saved realm, removes
+  its locals and operand values below the new call's callee/`this`/arguments, and the new
+  frame is pushed where the dropped frame's caller left it. Errors raised after the drop
+  return without `tri!` writing the old frame's ip (`tri!` now checks the frame exists).
+- **Visible effect:** error stack traces in strict code omit frames that made a tail call
+  (as in Safari, the one browser engine that implements this). Sloppy-mode code and
+  calls that are not in tail position are unchanged.
+
+Numbers: test262 language 23,914 -> 23,948 (all tail-call tests pass; JIT on and off);
+built-ins, intl402, annexB unchanged. Realworld callgrind slightly lower (babel 9.51G ->
+9.45G, acorn 5.95G -> 5.92G).
+
+Tests: `tests/round42_tail_calls_test.rs` (12 cases; the `deep_` ones follow the spec,
+the rest match Node).
+
 ## Round 41 (Dec 31 2026): built-ins that allocated on every use
 
 Allocation counts (callgrind) on babel, acorn and typescript pointed at a few built-ins

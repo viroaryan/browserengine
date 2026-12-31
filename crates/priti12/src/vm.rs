@@ -1378,6 +1378,51 @@ impl Vm {
         }
     }
 
+    /// Whether the op at `ip` returns the value on top of the stack unchanged: a `Return`,
+    /// or a `Jump` to one (the branches of `return c ? f() : g()` and `a && f()`).
+    #[inline]
+    fn returns_next(ops: &[Op], ip: usize) -> bool {
+        match ops.get(ip) {
+            Some(Op::Return) => true,
+            Some(Op::Jump(t)) => matches!(ops.get(*t as usize), Some(Op::Return)),
+            _ => false,
+        }
+    }
+
+    /// Whether frame `fi` (the top one) can be dropped before a call in tail position: a
+    /// function's frame (not script, eval or module code) called from bytecode, not a
+    /// constructor, generator or async body, with no `try` handler active and no `this`
+    /// shared with arrows. Returning from it would do nothing but hand on the value.
+    #[inline]
+    fn tail_call_ok(&self, fi: usize) -> bool {
+        let f = &self.frames[fi];
+        f.callee.is_some()
+            && !f.stop
+            && f.construct.is_none()
+            && f.generator.is_none()
+            && f.handlers.is_empty()
+            && f.this_cell.is_none()
+            && !f.code.is_derived_constructor
+            && !f.code.is_class_constructor
+    }
+
+    /// Drops frame `fi` for a tail call whose callee, `this` and arguments start at stack
+    /// index `call_at`: the frame's own values below them go, the call's values move down
+    /// to where the frame's caller left them, and the frame's realm is restored.
+    #[cold]
+    fn drop_frame_for_tail_call(&mut self, fi: usize, call_at: usize) {
+        let frame = &mut self.frames[fi];
+        let saved_realm = frame.saved_realm;
+        let pop_to = Self::frame_pop_to(frame);
+        let args = std::mem::take(&mut frame.args);
+        self.frames.truncate(fi);
+        self.restore_realm(saved_realm);
+        self.stack.drain(pop_to..call_at);
+        if args.capacity() > 0 {
+            self.recycle_args(args);
+        }
+    }
+
     /// Where the operand stack goes back to when frame `f` leaves.
     #[inline]
     fn frame_pop_to(f: &Frame) -> usize {
@@ -4464,7 +4509,10 @@ impl Vm {
                 match $e {
                     Ok(v) => v,
                     Err(e) => {
-                        self.frames[fi].ip = ip;
+                        // A tail call (`drop_frame_for_tail_call`) may have dropped frame `fi`.
+                        if let Some(f) = self.frames.get_mut(fi) {
+                            f.ip = ip;
+                        }
                         return Err(e);
                     }
                 }
@@ -5291,7 +5339,18 @@ impl Vm {
                             };
                             self.frames[fi].ip = ip;
                             let (arrow_nt, arrow_cell) = self.split_arrow_env(arrow_env);
-                            tri!(self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt));
+                            // A call whose result this strict function returns as it is
+                            // (ES 15.10 PrepareForTailCall) replaces this frame instead of
+                            // stacking a new one, so tail recursion runs in constant space.
+                            // Frame `fi` is gone after this, so errors skip `tri!` (which
+                            // records the ip in it) and unwind from the caller.
+                            let tail = code.strict && Self::returns_next(ops, ip) && self.tail_call_ok(fi);
+                            if tail {
+                                self.drop_frame_for_tail_call(fi, at - 2);
+                                self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt)?;
+                            } else {
+                                tri!(self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt));
+                            }
                             if arrow_cell.is_some()
                                 && let Some(fr) = self.frames.last_mut()
                             {
@@ -6989,6 +7048,17 @@ impl Vm {
             self.push_frame(eval_code, f_ctx, f_this, Vec::new(), None, f_home, f_nt, None, None, false)?;
             if let Some(f) = self.frames.last_mut() {
                 f.this_cell = f_cell;
+            }
+            return Ok(ColdAction::SwitchFrame);
+        }
+        // `return eval(x)` in strict code where `eval` is some other function: a tail call
+        // like any other (the frame goes first; a native result goes to the caller).
+        let tail = code.strict && Self::returns_next(&code.code, self.frames[fi].ip) && self.tail_call_ok(fi);
+        if tail {
+            let top = self.stack.len();
+            self.drop_frame_for_tail_call(fi, top);
+            if let Some(v) = self.prepare_call(callee, this, args, false)? {
+                self.stack.push(v);
             }
             return Ok(ColdAction::SwitchFrame);
         }
