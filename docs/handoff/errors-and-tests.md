@@ -247,3 +247,19 @@ Ranked crates by code lines per test: `nirvana_workers` (580), `nirvana_sw` (549
   "WebSocket" or "EventSource" would have been built from it in the receiver's origin.
   HTML §2.7.3 keeps only the seven built-in names; both sides now do that (records also
   come from disk and IPC). `clone_error_names_test.rs`.
+
+## Round 19: accessibility crate and form values
+
+- **Form value microsyntaxes** (`nirvana_a11y/src/forms.rs`): date, month, week, time
+  and datetime-local fields read their numbers with Rust's `parse`, which takes a `+`,
+  so `2024-+1-01` and `+1:00` were valid. Now ASCII digits only (HTML §2.3.4.1).
+  Number and range fields took `+5`, `1.`, `inf` and `NaN` as numbers; they now need a
+  valid floating-point number (§2.3.4.3) or report bad input.
+  New `form_value_formats_test.rs` (6 tests, 2 failed before).
+- **Accessible names of deep content** (`nirvana_a11y/src/aria.rs`): name-from-content
+  recursed once per nested element, so a button over 20,000 nested elements overflowed
+  the stack (a crash on any page that script nests that deep, as TalkBack asks for
+  names). Names now stop gathering 128 levels down. The AX tree builder and the TalkBack
+  export already handled 20,000 levels; a test keeps it so. `accname_edge_test.rs`
+  (6 tests: labelledby cycles, several ids, hidden references, blank aria-label,
+  wrapping labels, title fallback, depth).

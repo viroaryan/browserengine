@@ -2143,6 +2143,9 @@ pub fn compute_accname_full(dom: &DomTree, node: NodeId) -> AccNameResult {
     }
 }
 
+/// How many nested elements a name is gathered through.
+const MAX_NAME_DEPTH: usize = 128;
+
 /// Core recursive AccName 1.2 Step 2 implementation.
 ///
 /// - `in_labelledby`: true when traversing a node referenced by `aria-labelledby` or `aria-describedby`.
@@ -2154,8 +2157,10 @@ fn compute_name_step(
     in_labelledby: bool,
     in_content_traversal: bool,
 ) -> (String, NameSource) {
-    // Cycle guard
-    if visited.contains(&node) {
+    // Cycle guard. `visited` holds the nodes on the current path, so its size is also the
+    // depth: past `MAX_NAME_DEPTH` stop, as a page can nest elements deeper than the stack
+    // allows (a name that deep is never read out anyway).
+    if visited.contains(&node) || visited.len() >= MAX_NAME_DEPTH {
         return (String::new(), NameSource::None);
     }
 

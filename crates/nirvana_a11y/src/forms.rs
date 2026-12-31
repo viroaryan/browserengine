@@ -495,8 +495,8 @@ impl FormControl {
                     state.value_missing = true;
                 }
                 if !self.value.trim().is_empty() {
-                    match self.value.trim().parse::<f64>() {
-                        Ok(val) if val.is_finite() => {
+                    match parse_valid_float(self.value.trim()) {
+                        Some(val) => {
                             let min_v = self.min.as_deref().and_then(parse_finite_f64);
                             let max_v = self.max.as_deref().and_then(parse_finite_f64);
                             self.check_numeric_range_and_step(val, min_v, max_v, 0.0, 1.0, state);
@@ -519,8 +519,8 @@ impl FormControl {
                         min_v + (max_v - min_v) * 0.5
                     }
                 } else {
-                    match self.value.trim().parse::<f64>() {
-                        Ok(v) if v.is_finite() => v,
+                    match parse_valid_float(self.value.trim()) {
+                        Some(v) => v,
                         _ => {
                             state.bad_input = true;
                             return;
@@ -710,6 +710,50 @@ impl FormControl {
     }
 }
 
+/// A valid floating-point number (HTML §2.3.4.3): an optional `-`, digits and/or a `.`
+/// with digits after it, then an optional exponent. Rust's own parse also takes `+5`,
+/// `1.`, `inf` and `NaN`, which a number field must report as bad input.
+fn parse_valid_float(s: &str) -> Option<f64> {
+    let b = s.as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'-'));
+    let int_start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut mantissa_digits = i - int_start;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac_start {
+            return None;
+        }
+        mantissa_digits += i - frac_start;
+    }
+    if mantissa_digits == 0 {
+        return None;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return None;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 fn parse_finite_f64(s: &str) -> Option<f64> {
     let v = s.trim().parse::<f64>().ok()?;
     if v.is_finite() { Some(v) } else { None }
@@ -886,6 +930,14 @@ pub const fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// Parses a run of ASCII digits (HTML §2.3.4.1); unlike `str::parse` it takes no sign.
+fn digits<T: std::str::FromStr>(s: &str) -> Option<T> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Parses an HTML5 date string `YYYY-MM-DD` (4+ digit year).
 pub fn parse_html_date(s: &str) -> Option<(i32, u32, u32)> {
     let mut parts = s.split('-');
@@ -895,9 +947,9 @@ pub fn parse_html_date(s: &str) -> Option<(i32, u32, u32)> {
     if parts.next().is_some() || y_s.len() < 4 || m_s.len() != 2 || d_s.len() != 2 {
         return None;
     }
-    let year: i32 = y_s.parse().ok()?;
-    let month: u32 = m_s.parse().ok()?;
-    let day: u32 = d_s.parse().ok()?;
+    let year: i32 = digits(y_s)?;
+    let month: u32 = digits(m_s)?;
+    let day: u32 = digits(d_s)?;
     if year < 1 || !(1..=12).contains(&month) {
         return None;
     }
@@ -925,8 +977,8 @@ pub fn parse_html_month(s: &str) -> Option<i64> {
     if y_s.len() < 4 || m_s.len() != 2 {
         return None;
     }
-    let year: i64 = y_s.parse().ok()?;
-    let month: i64 = m_s.parse().ok()?;
+    let year: i64 = digits(y_s)?;
+    let month: i64 = digits(m_s)?;
     if year < 1 || !(1..=12).contains(&month) {
         return None;
     }
@@ -952,8 +1004,8 @@ pub fn parse_html_week(s: &str) -> Option<(i32, u32)> {
     if y_s.len() < 4 || w_s.len() != 2 {
         return None;
     }
-    let year: i32 = y_s.parse().ok()?;
-    let week: u32 = w_s.parse().ok()?;
+    let year: i32 = digits(y_s)?;
+    let week: u32 = digits(w_s)?;
     if year < 1 || week < 1 || week > iso_weeks_in_year(year) {
         return None;
     }
@@ -977,8 +1029,8 @@ pub fn parse_html_time(s: &str) -> Option<f64> {
     if parts.next().is_some() || h_s.len() != 2 || m_s.len() != 2 {
         return None;
     }
-    let hour: u32 = h_s.parse().ok()?;
-    let minute: u32 = m_s.parse().ok()?;
+    let hour: u32 = digits(h_s)?;
+    let minute: u32 = digits(m_s)?;
     if hour > 23 || minute > 59 {
         return None;
     }
@@ -991,7 +1043,7 @@ pub fn parse_html_time(s: &str) -> Option<f64> {
         if whole_s.len() != 2 {
             return None;
         }
-        let whole: u32 = whole_s.parse().ok()?;
+        let whole: u32 = digits(whole_s)?;
         if whole > 59 {
             return None;
         }
