@@ -1205,6 +1205,8 @@ fn styled_edges_command(
     if w.iter().all(|v| *v <= 0.0) {
         return None;
     }
+    // Rings sit on whole device pixels, like the background under them.
+    let rect = snap_rect(rect);
     let sides: [BorderSide; 4] = std::array::from_fn(|i| {
         let c = colors[i];
         let (color, line) = match styles[i] {
@@ -2234,6 +2236,16 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
 }
 
 /// The border, padding and content boxes of a box from its border box and edges.
+/// `r` with each edge rounded to the nearest device pixel (an empty rect stays as is).
+fn snap_rect(r: Rect) -> Rect {
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return r;
+    }
+    let (x0, y0) = (r.x().round(), r.y().round());
+    let (x1, y1) = (r.right().round(), r.bottom().round());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
 fn box_geometry_from_border(
     border_box: Rect,
     radius: nirvana_core::Radii,
@@ -2248,6 +2260,10 @@ fn box_geometry_from_border(
             (r.height() - e[0] - e[2]).max(0.0),
         )
     };
+    // Box decorations sit on whole device pixels, as in other engines: each edge rounds
+    // to the nearest pixel, so a box at x = 122.5 and one sized to end there draw the
+    // same border instead of two different anti-aliased halves.
+    let border_box = snap_rect(border_box);
     let borders = [b.top, b.right, b.bottom, b.left];
     let paddings = [p.top, p.right, p.bottom, p.left];
     let padding = shrink(border_box, borders);

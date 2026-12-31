@@ -249,6 +249,14 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 })
                 .collect();
             let total_grow: f32 = grows.iter().sum();
+            // Growing items share the free space under their min and max sizes by the
+            // same freeze loop as shrinking ones (CSS Flexbox §9.7).
+            if total_grow > 0.0
+                && explicit_container_h > 0.0
+                && resolve_column_flex(lbox, &ordered_indices, explicit_container_h, row_gap, container_w, style_tree)
+            {
+                return;
+            }
             let mut shift = 0.0f32;
             if total_grow > 0.0 {
                 let share = free * total_grow.min(1.0);
@@ -730,9 +738,12 @@ fn resolve_flexible_lengths(items: &mut [FlexItem], line: &[usize], avail: f32) 
             }
         }
     }
+    // Browsers keep layout sizes in 1/64 px units, so a size that the float division
+    // leaves at 113.99999 is 114: snap the same way, or borders and dotted patterns
+    // land a hair off from a box sized by hand.
     for &k in line {
         let it = &mut items[k];
-        it.target = it.target.max(0.0);
+        it.target = ((it.target.max(0.0)) * 64.0).round() / 64.0;
     }
 }
 
@@ -980,7 +991,10 @@ fn resolve_column_flex(
         let chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
         let to_border = |v: f32| if cs.box_sizing_border_box { v.max(chrome) } else { v.max(0.0) + chrome };
         let specified = resolve_optional_length(&cs.height, avail).map(to_border);
-        let base = resolve_optional_length(&cs.flex_basis, avail).map(to_border).unwrap_or(bb_h);
+        // `flex-basis: auto` takes the item's fixed `height` (§9.2 3B); otherwise the
+        // laid-out height (which min-height may already have raised) stands in. A
+        // percentage height against an indefinite column is treated as auto.
+        let base = resolve_optional_length(&cs.flex_basis, avail).map(to_border).or(specified.filter(|_| matches!(cs.height, Length::Px(_)))).unwrap_or(bb_h);
         let max = resolve_optional_length(&cs.max_height, avail).map(to_border).unwrap_or(f32::INFINITY);
         // The item's content height: its laid-out height when that was auto, otherwise
         // what its children take up (stacked, for a column flex container whose
@@ -1375,7 +1389,10 @@ pub(crate) fn estimate_flex_item_natural_width(
         return (sum + h_chrome).min(max_w);
     }
 
-    let all_inline = lbox.children_flow_inline();
+    // A column flex container's items stack, even inline-level ones (they are
+    // blockified as flex items), so its width is its widest item's.
+    let is_flex = matches!(lbox.display_mode, Display::Flex | Display::InlineFlex);
+    let all_inline = !is_flex && lbox.children_flow_inline();
     let inner_w = if all_inline {
         // Collapsible spaces at the start and end of a line, and runs of them, take no
         // room (CSS Text §4.1.2), so `<span> <b>x</b> </span>` is only as wide as `x`.
@@ -1427,7 +1444,7 @@ pub(crate) fn estimate_flex_item_natural_width(
                 .is_some_and(|cs| cs.float_mode != nirvana_style::values::FloatMode::None);
             if floated {
                 floats += w;
-            } else if matches!(c.box_type, crate::box_type::BoxType::AnonymousBlock) || c.is_inline_level() {
+            } else if !is_flex && (matches!(c.box_type, crate::box_type::BoxType::AnonymousBlock) || c.is_inline_level()) {
                 line += w;
             } else {
                 widest_line = widest_line.max(line);

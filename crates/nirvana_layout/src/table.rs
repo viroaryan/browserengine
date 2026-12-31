@@ -1003,7 +1003,10 @@ pub(crate) fn measure_subtree_intrinsic(
 
     let is_flex_row = matches!(lbox.display_mode, Display::Flex | Display::InlineFlex)
         && style.is_none_or(|s| !s.flex_direction_column && !s.is_grid);
-    let all_inline = lbox.children_flow_inline();
+    // A flex container's children are flex items, never inline content: in a column
+    // they stack, whatever their own display was.
+    let is_flex = matches!(lbox.display_mode, Display::Flex | Display::InlineFlex);
+    let all_inline = !is_flex && lbox.children_flow_inline();
 
     if is_flex_row || all_inline {
         let mut min_w = 0.0f32;

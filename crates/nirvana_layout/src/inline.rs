@@ -375,7 +375,9 @@ pub(crate) fn flow_inline_box(
             && cursor.cursor_x > cursor.origin_x
             && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
-            cursor.new_line(height);
+            // The line ends at its own tallest item; the box that wraps starts the next.
+            let step = cursor.strut_h;
+            cursor.new_line(step);
         }
         cursor.fit_first(total_w, total_h);
 
@@ -500,7 +502,10 @@ pub(crate) fn flow_inline_box(
             && cursor.cursor_x > cursor.origin_x
             && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
-            cursor.new_line(total_h);
+            // The line ends at its own tallest item, not at the height of the box that
+            // wraps onto the next one.
+            let step = cursor.strut_h;
+            cursor.new_line(step);
         }
         cursor.fit_first(total_w, total_h);
 
