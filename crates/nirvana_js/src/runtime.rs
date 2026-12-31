@@ -518,6 +518,50 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
+    /// Whether the page listens for touch or pointer moves, so a drag on it must reach
+    /// script. Pages that don't get native scrolling with no script run per move.
+    pub fn wants_drag_events(&self) -> bool {
+        self.dom_handle.as_ref().is_some_and(|h| {
+            h.events.listens_for_any(&["touchstart", "touchmove", "touchend", "pointermove", "pointerup"])
+        })
+    }
+
+    /// A finger went down: the pointer is active (pointer id 1) and nothing captures it.
+    pub fn begin_pointer(&self) {
+        if let Some(h) = self.dom_handle.as_ref() {
+            h.pointer_down.set(true);
+            h.pointer_capture.set(None);
+            h.pending_pointer_capture.set(None);
+        }
+    }
+
+    /// Pointer Events "process pending pointer capture": fires `lostpointercapture` /
+    /// `gotpointercapture` when the capture changed, and returns the element that now
+    /// captures the pointer (pointer events go to it instead of the hit element).
+    pub fn pointer_capture_target(&mut self) -> Option<NodeId> {
+        let h = self.dom_handle.clone()?;
+        let (old, new) = (h.pointer_capture.get(), h.pending_pointer_capture.get());
+        if old != new {
+            h.pointer_capture.set(new);
+            if let Some(o) = old {
+                let _ = self.dispatch_event(o, "lostpointercapture");
+            }
+            if let Some(n) = new {
+                let _ = self.dispatch_event(n, "gotpointercapture");
+            }
+        }
+        h.pointer_capture.get()
+    }
+
+    /// The finger lifted or the gesture was cancelled: capture is released implicitly
+    /// (`lostpointercapture`) and the pointer is no longer active.
+    pub fn end_pointer(&mut self) {
+        let Some(h) = self.dom_handle.clone() else { return };
+        h.pending_pointer_capture.set(None);
+        let _ = self.pointer_capture_target();
+        h.pointer_down.set(false);
+    }
+
     /// URLs the page opened with `window.open` (during a tap) since the last call.
     pub fn take_new_tab_requests(&self) -> Vec<String> {
         self.dom_handle.as_ref().map(|h| std::mem::take(&mut *h.pending_new_tabs.borrow_mut())).unwrap_or_default()

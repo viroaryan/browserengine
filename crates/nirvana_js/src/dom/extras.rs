@@ -268,6 +268,47 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaTopLayerList", Value::Object(tl_list));
 
+    // Pointer capture (Pointer Events §10.1). The engine has one pointer, id 1, a finger.
+    // __nirvanaPointerCapture(el, id, op): op 0 set, 1 release, 2 has. Set and release
+    // return 0, or 1 for NotFoundError (no such active pointer), 2 for InvalidStateError.
+    let h = handle.clone();
+    let cap = host_fn(vm, "__nirvanaPointerCapture", 3, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Number(2.0)) };
+        let pid = match arg(args, 1) {
+            Value::Number(n) => n,
+            _ => f64::NAN,
+        };
+        let op = match arg(args, 2) {
+            Value::Number(n) => n as i32,
+            _ => 2,
+        };
+        let known = pid == 1.0;
+        Ok(match op {
+            0 => {
+                if !known || !h.pointer_down.get() {
+                    Value::Number(1.0)
+                } else if !h.dom.borrow().is_inclusive_ancestor(h.dom.borrow().root_id(), id) {
+                    Value::Number(2.0)
+                } else {
+                    h.pending_pointer_capture.set(Some(id));
+                    Value::Number(0.0)
+                }
+            }
+            1 => {
+                if !known {
+                    Value::Number(1.0)
+                } else {
+                    if h.pending_pointer_capture.get() == Some(id) {
+                        h.pending_pointer_capture.set(None);
+                    }
+                    Value::Number(0.0)
+                }
+            }
+            _ => Value::Bool(known && h.pending_pointer_capture.get() == Some(id)),
+        })
+    });
+    global_set(vm, "__nirvanaPointerCapture", Value::Object(cap));
+
     // __nirvanaUserActivation() -> [isActive, hasBeenActive]
     let h = handle.clone();
     let activation = host_fn(vm, "__nirvanaUserActivation", 0, move |vm, _this, _args, _| {

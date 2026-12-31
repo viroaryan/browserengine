@@ -408,6 +408,31 @@ class NirvanaEngine internal constructor(
     }
 
     /** URLs the page opened with `window.open` during a tap, to open in new tabs. */
+    /**
+     * A finger that went down at (downX, downY) started dragging, now at (x, y), in
+     * physical pixels. 0: the page ignores drags; 1: it follows them but the view scrolls;
+     * 2: the page takes the gesture and the view must not scroll.
+     */
+    @Synchronized
+    fun dragStart(downX: Float, downY: Float, x: Float, y: Float): Int {
+        if (nativePtr == 0L) return 0
+        return nativeDragStart(nativePtr, downX, downY, x, y)
+    }
+
+    /** The dragging finger moved; true when the page owns the gesture. */
+    @Synchronized
+    fun dragMove(x: Float, y: Float): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeDragMove(nativePtr, x, y)
+    }
+
+    /** The dragging finger lifted, or the gesture was cancelled. */
+    @Synchronized
+    fun dragEnd(x: Float, y: Float, cancelled: Boolean) {
+        if (nativePtr == 0L) return
+        nativeDragEnd(nativePtr, x, y, cancelled)
+    }
+
     /** The picker for a `<select>` the user just tapped, as JSON, or null (see [SelectPicker]). */
     @Synchronized
     fun takeSelectPicker(): String? {
@@ -690,6 +715,9 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
     private external fun nativeTakeNewTabRequests(enginePtr: Long): String?
     private external fun nativeTakeSelectPicker(enginePtr: Long): String?
+    private external fun nativeDragStart(enginePtr: Long, downX: Float, downY: Float, x: Float, y: Float): Int
+    private external fun nativeDragMove(enginePtr: Long, x: Float, y: Float): Boolean
+    private external fun nativeDragEnd(enginePtr: Long, x: Float, y: Float, cancelled: Boolean)
     private external fun nativeChooseSelectOptions(enginePtr: Long, chosen: String): Boolean
     private external fun nativeCancelSelectPicker(enginePtr: Long)
     /** Recommended loop delay (ms) from the VSync smooth-scroll/animation coalescer. */

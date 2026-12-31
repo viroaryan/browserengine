@@ -376,6 +376,7 @@ pub fn apply_css_wide_keyword(
         }
         "accent-color" => computed.accent_color = src.accent_color,
         "caret-color" => computed.caret_color = src.caret_color,
+        "touch-action" => computed.touch_action = src.touch_action,
         "outline-color" => {
             computed.outline_color = src.outline_color;
             computed.outline_color_auto = src.outline_color_auto;

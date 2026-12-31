@@ -726,9 +726,16 @@
     var p = scrollArgs(a, b, [i[0], i[1]]);
     scrollElementTo(this, p[0], p[1]);
   });
-  def(EP, 'setPointerCapture', function () {});
-  def(EP, 'releasePointerCapture', function () {});
-  def(EP, 'hasPointerCapture', function () { return false; });
+  function pointerCapture(el, id, op) {
+    if (typeof g.__nirvanaPointerCapture !== 'function') return op === 2 ? false : 0;
+    var r = g.__nirvanaPointerCapture(el, Number(id), op);
+    if (r === 1) throw new g.DOMException('No active pointer with the given id is found.', 'NotFoundError');
+    if (r === 2 && op !== 2) throw new g.DOMException('The element is not in a document.', 'InvalidStateError');
+    return r;
+  }
+  def(EP, 'setPointerCapture', function (id) { pointerCapture(this, id, 0); });
+  def(EP, 'releasePointerCapture', function (id) { pointerCapture(this, id, 1); });
+  def(EP, 'hasPointerCapture', function (id) { return pointerCapture(this, id, 2) === true; });
   def(EP, 'requestFullscreen', function () { return Promise.reject(new TypeError('Fullscreen is not available')); });
   def(EP, 'checkVisibility', function () { var r = this.getBoundingClientRect(); return !!(r && (r.width || r.height)); });
   // Web Animations: the engine does not interpolate frames, so an animation jumps to its

@@ -163,6 +163,12 @@ pub struct DomHandle {
     pub has_been_active: Rc<Cell<bool>>,
     /// URLs `window.open` asked to open in a new tab, for the embedder.
     pub pending_new_tabs: Rc<RefCell<Vec<String>>>,
+    /// Pointer Events §10: whether the (one, touch) pointer is down, the element that
+    /// has captured it, and the one `setPointerCapture` / `releasePointerCapture` asked
+    /// for, which takes over at the next pointer event.
+    pub pointer_down: Rc<Cell<bool>>,
+    pub pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
+    pub pending_pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     /// Set by the embedder; without it alert/confirm/prompt answer as if no one is there.
     pub dialog_handler: Rc<RefCell<Option<DialogHandler>>>,
     /// Pending scroll action triggered by `window.scrollTo(...)` or `el.scrollIntoView()`.
@@ -236,6 +242,9 @@ impl DomHandle {
             user_activation: Rc::new(Cell::new(None)),
             has_been_active: Rc::new(Cell::new(false)),
             pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
+            pointer_down: Rc::new(Cell::new(false)),
+            pointer_capture: Rc::new(Cell::new(None)),
+            pending_pointer_capture: Rc::new(Cell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),

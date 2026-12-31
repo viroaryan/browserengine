@@ -31,6 +31,9 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val PAGE_DRAG_NONE = 0
+        private const val PAGE_DRAG_IGNORED = 1
+        private const val PAGE_DRAG_TRACKING = 2
         private const val RENDER_SCALE = 1.0f
 
         // The Vulkan swapchain re-uploaded the whole CPU frame as a new texture every
@@ -411,6 +414,11 @@ class NirvanaView @JvmOverloads constructor(
     private var cachedMaxScrollY: Float = 0f
     // Chrome-style dominant-axis gesture lock: 0 = undecided, 1 = vertical, 2 = horizontal
     private var gestureAxisLock: Int = 0
+    /** Whether the page follows the current drag: [PAGE_DRAG_NONE] (not asked yet),
+     *  [PAGE_DRAG_IGNORED] (it doesn't listen) or [PAGE_DRAG_TRACKING]. */
+    private var pageDrag: Int = PAGE_DRAG_NONE
+    /** The page cancelled the drag's touch events or its touch-action forbids panning. */
+    private var pageOwnsGesture = false
     private var gestureAccumX: Float = 0f
     private var gestureAccumY: Float = 0f
 
@@ -561,6 +569,8 @@ class NirvanaView @JvmOverloads constructor(
                 gestureAxisLock = 0
                 gestureAccumX = 0f
                 gestureAccumY = 0f
+                pageDrag = PAGE_DRAG_NONE
+                pageOwnsGesture = false
                 // Queue scroll-target hit-testing onto the render thread so touch-down never
                 // blocks the Android UI thread if a JS timer currently holds engineLock.
                 synchronized(scrollTargetLock) {
@@ -577,6 +587,28 @@ class NirvanaView @JvmOverloads constructor(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
+                // The page sees the drag (touch and pointer events) when it listens for
+                // one or its touch-action keeps the view from panning this way.
+                if (pageDrag != PAGE_DRAG_IGNORED && (pageDrag != PAGE_DRAG_NONE || e1 != null)) {
+                    val owns = synchronized(engineLock) {
+                        val eng = _engine ?: return@synchronized false
+                        if (pageDrag == PAGE_DRAG_NONE) {
+                            val start = eng.dragStart(e1!!.x * RENDER_SCALE, e1.y * RENDER_SCALE, e2.x * RENDER_SCALE, e2.y * RENDER_SCALE)
+                            pageDrag = if (start == 0) PAGE_DRAG_IGNORED else PAGE_DRAG_TRACKING
+                            if (start != 0) drawFrameLocked(eng)
+                            start == 2
+                        } else {
+                            val r = eng.dragMove(e2.x * RENDER_SCALE, e2.y * RENDER_SCALE)
+                            drawFrameLocked(eng)
+                            r
+                        }
+                    }
+                    pageOwnsGesture = owns
+                    if (owns) {
+                        nudgeLoop()
+                        return true
+                    }
+                }
                 val s = viewToLogicalScale()
                 var dx = distanceX / s
                 var dy = distanceY / s
@@ -611,6 +643,8 @@ class NirvanaView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
+                // The page took this drag (a slider, a canvas, a carousel): no fling.
+                if (pageOwnsGesture) return true
                 // Enforce dominant-axis lock on flings so vertical reading flings never drift sideways.
                 scroller.abortAnimation()
                 flingLastX = 0
@@ -924,6 +958,18 @@ class NirvanaView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val handled = gestureDetector.onTouchEvent(event)
+        val action = event.actionMasked
+        if (pageDrag == PAGE_DRAG_TRACKING && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            pageDrag = PAGE_DRAG_NONE
+            synchronized(engineLock) {
+                val eng = _engine
+                if (eng != null) {
+                    eng.dragEnd(event.x * RENDER_SCALE, event.y * RENDER_SCALE, action == MotionEvent.ACTION_CANCEL)
+                    drawFrameLocked(eng)
+                }
+            }
+            nudgeLoop()
+        }
         return handled || super.onTouchEvent(event)
     }
 
