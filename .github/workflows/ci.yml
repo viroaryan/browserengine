@@ -116,3 +116,11 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+
+      - name: Android lint
+        working-directory: android
+        continue-on-error: true
+        run: |
+          ./gradlew :app:lintDebug --no-daemon || status=$?
+          cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
+          exit ${status:-0}

@@ -63,6 +63,7 @@ android {
         // AGP's lint-vital step crashes parsing this SDK's version ("37.2"); lint still
         // runs on demand with `gradlew lint`.
         checkReleaseBuilds = false
+        textReport = true
     }
 
     buildFeatures {
