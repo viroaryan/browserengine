@@ -2266,6 +2266,33 @@ fn apply_decl_with_vars(
     )
 }
 
+thread_local! {
+    /// Declarations parsed from text that `var()` substitution (or a `currentColor` swap)
+    /// produced. Pages reuse a few custom properties on thousands of elements, so the same
+    /// text comes back again and again; parsing it once per thread saves most of that work.
+    static SUBSTITUTED_DECLS: std::cell::RefCell<HashMap<Box<str>, std::rc::Rc<[Declaration]>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Most texts a thread keeps parsed in [`SUBSTITUTED_DECLS`] before it starts over.
+const SUBSTITUTED_DECLS_CAP: usize = 4096;
+
+/// `nirvana_css::parse_inline_declarations(css)`, served from a per-thread cache.
+fn parse_substituted_declarations(css: &str) -> std::rc::Rc<[Declaration]> {
+    SUBSTITUTED_DECLS.with(|cache| {
+        if let Some(hit) = cache.borrow().get(css) {
+            return hit.clone();
+        }
+        let parsed: std::rc::Rc<[Declaration]> = nirvana_css::parse_inline_declarations(css).into();
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= SUBSTITUTED_DECLS_CAP {
+            cache.clear();
+        }
+        cache.insert(css.into(), parsed.clone());
+        parsed
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_decl_with_vars_inner(
     computed: &mut ComputedValues,
@@ -2317,8 +2344,8 @@ fn apply_decl_with_vars_inner(
     {
         let css = format!("{}: {}", decl.name, text);
         let mut any = false;
-        for d in nirvana_css::parse_inline_declarations(&css) {
-            let d = Declaration { important: decl.important, ..d };
+        for d in parse_substituted_declarations(&css).iter() {
+            let d = Declaration { important: decl.important, ..d.clone() };
             any |= apply_decl_with_vars_inner(
                 computed,
                 &d,
@@ -2383,11 +2410,11 @@ fn apply_decl_with_vars_inner(
             if let PropertyValue::Keyword(ref rk) = resolved
                 && decl.name != "content"
             {
-                let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {rk}", target_name));
+                let parsed = parse_substituted_declarations(&format!("{}: {rk}", target_name));
                 if !parsed.is_empty() {
                     let mut dirty = false;
-                    for mut d in parsed {
-                        d.important = decl.important;
+                    for d in parsed.iter() {
+                        let d = Declaration { important: decl.important, ..d.clone() };
                         let unchanged = matches!(&d.value, PropertyValue::Keyword(s) if s == rk);
                         if unchanged {
                             dirty |= apply_declaration(computed, &d, parent_font_size, parent_style);
@@ -2419,10 +2446,10 @@ fn apply_decl_with_vars_inner(
         let Some(text) = expand_vars_to_css(&decl.name, low, local_vars, root_vars, depth + 1) else {
             return false;
         };
-        let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {text}", decl.name));
+        let parsed = parse_substituted_declarations(&format!("{}: {text}", decl.name));
         let mut dirty = false;
-        for mut d in parsed {
-            d.important = decl.important;
+        for d in parsed.iter() {
+            let d = Declaration { important: decl.important, ..d.clone() };
             dirty |= apply_declaration(computed, &d, parent_font_size, parent_style);
         }
         return dirty;
@@ -5470,4 +5497,35 @@ pub fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
         _ => return None,
     };
     Some(if rtl { end } else { start })
+}
+
+#[cfg(test)]
+mod substituted_declaration_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_parse_matches_a_fresh_parse_and_survives_a_full_cache() {
+        let texts = [
+            "box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2)",
+            "border: 1px solid #ccc",
+            "margin: calc(4px + 1em) auto",
+            "color: color-mix(in srgb, red 40%, blue)",
+            "font: italic 700 14px/1.4 serif",
+        ];
+        for round in 0..3 {
+            for t in texts {
+                let cached = parse_substituted_declarations(t);
+                assert_eq!(&cached[..], &nirvana_css::parse_inline_declarations(t)[..], "{t} (round {round})");
+            }
+        }
+        // Fill the cache past its cap; every answer stays right after it starts over.
+        for i in 0..SUBSTITUTED_DECLS_CAP + 10 {
+            let t = format!("width: {i}px");
+            assert_eq!(&parse_substituted_declarations(&t)[..], &nirvana_css::parse_inline_declarations(&t)[..]);
+        }
+        assert!(SUBSTITUTED_DECLS.with(|c| c.borrow().len()) <= SUBSTITUTED_DECLS_CAP);
+        for t in texts {
+            assert_eq!(&parse_substituted_declarations(t)[..], &nirvana_css::parse_inline_declarations(t)[..]);
+        }
+    }
 }
