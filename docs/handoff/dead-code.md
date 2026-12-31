@@ -101,18 +101,32 @@ Found: a tapped `method=post` form is submitted as a GET with the fields in the 
 - GET submissions now honour the submitter's `formaction` (was ignored).
 Tests: nirvana_android/tests/form_post_test.rs (4, one with a local HTTP server).
 
+## Round 5 (Dec 31)
+- Omnibox history and bookmark suggestions come from `FtsHistoryIndex` (BM25F over title and
+  URL, plus frecency), which only tests used before. Rust: `nirvana_android/omnibox_history.rs`
+  (process-wide index; rebuild/record_visit/set_bookmark/clear_history/query) and
+  `omnibox_jni.rs` (`HistoryIndex.native*`). Kotlin: `engine/HistoryIndex.kt` (no-op and
+  `query` = null when the library is missing). `BrowserStorage` stays the source of truth:
+  `syncHistoryIndex()` seeds the index at start (MainActivity, on suggestExecutor), and
+  recordHistory / toggleBookmark / saveBookmarks / saveHistory / clearHistory keep it current.
+  `scheduleOmniboxSuggestions` uses it, substring search only as fallback.
+  Limit: visit counts live only in the in-memory index, so frecency resets per app start
+  (the stored list keeps one row per URL). Persisting counts is a follow-up.
+- Vault `Csprng::from_entropy` now seeds from the OS (`getrandom`); `try_from_entropy` returns
+  the error. The Argon2id-style KDF still lacks RFC 9106 vectors, so the vault stays unwired.
+Tests: nirvana_android/tests/omnibox_history_test.rs (2) + lib test (JSON escaping),
+nirvana_storage vault_fts_history_test `csprng_from_entropy_uses_fresh_os_randomness`.
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
 - CSS multi-column (`nirvana_layout/multicol.rs`; style has no column-* properties).
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
-- JS fakes: form POST submit, ElementInternals validity, native `focus()`/`blur()` (no-ops in
-  nirvana_js/src/dom/element.rs), select default selectedness, canvas get/putImageData + toDataURL, EventSource
+- JS fakes: select default selectedness, canvas get/putImageData + toDataURL, EventSource
   (`nirvana_net/web_security.rs` SSE parser), popovers / dialog top layer
-  (`nirvana_style/top_layer_ui.rs`), form.reset, execCommand
-  (`nirvana_dom/rich_edit_selection.rs`), pointer capture, visualViewport,
-  ElementInternals, text tracks, window.open/confirm/prompt, Selection.modify,
+  (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
+  text tracks, window.open/confirm/prompt, Selection.modify,
   XHR upload events, CanvasPattern.setTransform.
 - Animated AVIF frame table (`nirvana_gfx/avif_decode.rs`), then delete the rest of it.
 
@@ -132,9 +146,8 @@ Decide per subsystem (large, test-only today):
 ## Hub subsystems: wiring plan (Aryan chose "wire for real", Dec 31)
 Audit of the code behind `platform_services_hub.rs` (real logic unless noted):
 - storage `vault_fts_history`: hand-written SHA/HMAC/HKDF/PBKDF2/BLAKE2b/(X)ChaCha20-Poly1305 with
-  RFC vectors. FLAW: `Csprng::from_entropy` (~:2305) seeds from clock/PID/addresses, no OS
-  randomness, and vault creation uses it; the Argon2id-style KDF has no RFC 9106 vectors.
-  Fix both before any vault use. Search (BM25F, frecency) and CRDT sync look real.
+  RFC vectors. `Csprng::from_entropy` uses OS randomness since round 5 (it seeded from
+  clock/PID/addresses); the Argon2id-style KDF has no RFC 9106 vectors: fix before any vault use. Search (BM25F, frecency) and CRDT sync look real.
   Live today: Kotlin `BrowserStorage` (SharedPreferences JSON) + linear `contains()` omnibox.
 - adblock `privacy_shield` + ipc `extensions_mv3`: real filter compiler, removeparam,
   redirect surrogates, DNR evaluate, MV3 manifest parser. CNAME uncloaking only has in-memory
