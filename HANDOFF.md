@@ -4,6 +4,7 @@
 
 Other threads write their notes in `docs/handoff/<area>.md` (JS engine, languages, dead code, errors and tests, page-load speed). This file is the browser rendering thread's.
 
+- **Round 58** (browser rendering): tables built from `display: table-*` elements follow CSS 2.1 §17.2.1. Stray content in a row gets an anonymous cell, and stray content in a table or row group gets an anonymous row. `table-caption`, `table-column` and `table-column-group` are recognised (a column makes no box but its width sizes the column). Table columns now measure text in its own font and `white-space` (they used a default 14px face), so `nowrap` text sets a column's minimum. Reftests 5,863 → 5,900; lists 729 → 738. The wide-table tests that overflow the page stay failing on purpose: the phone layout fits wide tables to the screen (`mobile_viewport` `contain_wide_tables`).
 - **Round 57 merged** (browser rendering): documents served as XHTML are parsed as XML (`crates/nirvana_html/src/xml_parser.rs`, `parse_xhtml_document`), plus the layout fixes that this exposed:
   - Column flex containers are as wide as their widest item; growing columns honour `min-height`/`max-height`; `flex-basis: auto` takes only a fixed `height`.
   - A wrapped atomic inline starts its line where the line above ends.
