@@ -621,6 +621,34 @@ Tests: fullscreen_test.rs (+2).
   `pathname` / `search` setters do nothing. `web_observers_nav.rs` (5.4k lines, test only)
   has a session history model.
 - Test: `nirvana_android/tests/element_click_activation_test.rs` (5).
+
+## Round 37: real session history and location setters (Dec 31)
+- `history` was a fallback object in `webapi/mod.rs`: `pushState` bumped `length` and
+  stored the state, but the URL never changed, there was no `popstate`, and
+  `back` / `forward` / `go` did nothing. `location.hash` / `pathname` / `search` / `host` /
+  `port` / `protocol` could not be set and `port` was missing.
+- Now (`dom_prelude.js`, last IIFE): a per-document entry list (50 max) with `pushState` /
+  `replaceState` (state structured-cloned, other origins throw `SecurityError`; an opaque
+  origin may change only its query and fragment), `go` / `back` / `forward` (queued, fire
+  `popstate`, and `hashchange` when only the fragment differs), `scrollRestoration`.
+  Location setters go through `__nirvanaLocationSet`: a fragment-only change is a
+  fragment navigation (new entry, URL changes in place, the engine scrolls to the target,
+  `hashchange` follows); anything else navigates. `assign` / `replace` take the same path
+  (`replace` keeps the entry count).
+- Natives (`dom/extras.rs`): `__nirvanaSetDocumentUrl` (sets the document URL and records
+  `url_change`), `__nirvanaNavigate`. Engine: `take_url_change` (keeps `current_url` in
+  step for relative URLs and fragment links), `history_step(delta)`; a tapped fragment
+  link now also makes an entry. JNI `nativeTakeUrlChange`, `nativeHistoryStep`.
+- App: the address bar and tab URL follow `onUrlChangeListener`; Back and Forward step
+  through the page's own entries before leaving the page.
+- `URL` re-serialized the query through `URLSearchParams` on every read (`?a` became
+  `?a=`, `%20` became `+`). The query now stays as written until `searchParams` changes
+  it, which writes it back.
+- `nirvana_js/tests/webapi_test.rs` pushed `/search` on about:blank, which browsers refuse
+  (opaque origin); it now pushes a state only.
+- Not yet: `history.back()` before the first entry does not leave the page (the app's
+  Back button does); the whole `URL` class is still a regex parser, not `nirvana_url`.
+- Test: `nirvana_android/tests/session_history_test.rs` (5).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

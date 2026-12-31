@@ -318,6 +318,8 @@ pub struct NirvanaEngine {
     gpu: crate::gpu_paint::GpuPainter,
     loader: ResourceLoader,
     current_url: Option<String>,
+    /// A URL the page moved to in place, waiting for the app (`take_url_change`).
+    url_change: Option<String>,
     page_title: Option<String>,
     /// Decoded images by URL. Shared with the page's canvas read-back (`getImageData`).
     images: std::rc::Rc<std::cell::RefCell<ImageMap>>,
@@ -642,6 +644,7 @@ impl NirvanaEngine {
             gpu: crate::gpu_paint::GpuPainter::from_env(),
             loader: ResourceLoader::new(),
             current_url: None,
+            url_change: None,
             page_title: None,
             images: std::rc::Rc::new(std::cell::RefCell::new(ImageMap::new())),
             animated: HashMap::new(),
@@ -1823,6 +1826,7 @@ impl NirvanaEngine {
     /// the cap is dropped and recorded as a `budget_exhausted` reason, and the kept prefix
     /// still renders.
     pub fn load_html(&mut self, html: &str, css: Option<&str>) {
+        self.url_change = None;
         self.budget = ResourceBudget::new(BudgetLimits::for_profile(self.sandbox_profile));
         self.last_budget_report = None;
 
@@ -2083,6 +2087,7 @@ impl NirvanaEngine {
 
     /// Navigates to a given URL string, resolving redirects, stylesheets, images, and scripts.
     pub fn navigate(&mut self, url_str: &str) -> Result<(), String> {
+        self.url_change = None;
         self.loading_progress.start_navigation(url_str, 0.0);
         self.web_vitals.reset(0.0, self.width as f32, self.height as f32);
         self.diag_ring.log_navigation_phase(
@@ -4366,6 +4371,24 @@ impl NirvanaEngine {
                             handled_href_internally = true;
                             self.scroll_to(self.scroll_x, target_y);
                         }
+                        // The fragment becomes a session history entry: the URL changes in
+                        // place and `hashchange` fires, as in browsers.
+                        let abs = self
+                            .current_url
+                            .as_deref()
+                            .and_then(|c| Url::parse(c).ok())
+                            .and_then(|b| b.join(trimmed).ok())
+                            .map(|u| u.as_str());
+                        if let (Some(abs), Some(js)) = (abs, self.js_runtime.as_mut()) {
+                            let mut call =
+                                String::from("typeof __nirvanaFragmentNavigate === 'function' && __nirvanaFragmentNavigate(");
+                            crate::interaction::push_json_str(&mut call, &abs);
+                            call.push(')');
+                            let _ = js.eval(&call);
+                            // The engine has scrolled to the target already.
+                            let _ = js.take_pending_navigation();
+                        }
+                        self.sync_document_url();
                     }
                 }
 
@@ -6024,6 +6047,37 @@ impl NirvanaEngine {
         self.js_runtime.as_ref().is_some_and(|js| js.take_close_request())
     }
 
+    /// Takes a URL change the page made in place (`history.pushState` / `replaceState`, a
+    /// fragment, in-page back or forward) into `current_url`, so relative URLs, cookies
+    /// and fragment links resolve against it.
+    fn sync_document_url(&mut self) {
+        if let Some(url) = self.js_runtime.as_ref().and_then(|js| js.take_url_change()) {
+            self.current_url = Some(url.clone());
+            self.url_change = Some(url);
+        }
+    }
+
+    /// The URL the page moved to in place since the last call, for the address bar and
+    /// the tab (no load happened).
+    pub fn take_url_change(&mut self) -> Option<String> {
+        self.sync_document_url();
+        self.url_change.take()
+    }
+
+    /// Moves `delta` entries through this document's session history (`pushState`
+    /// entries and fragments), running `popstate` / `hashchange`. False when there is no
+    /// such entry, so the app goes back or forward a page instead.
+    pub fn history_step(&mut self, delta: i32) -> bool {
+        if self.js_runtime.is_none() || delta == 0 {
+            return false;
+        }
+        let moved = self
+            .evaluate_js(&format!("typeof __nirvanaHistoryStep === 'function' && __nirvanaHistoryStep({delta})"))
+            .is_ok_and(|r| r == "true");
+        self.sync_document_url();
+        moved
+    }
+
     /// Whether the page called `window.print()` (after a tap) since the last call, so the
     /// app can open its print / save-as-PDF sheet.
     pub fn take_print_request(&self) -> bool {
@@ -6428,6 +6482,7 @@ impl NirvanaEngine {
     /// open. A same-document `#fragment` scrolls instead, and `javascript:` URLs are
     /// dropped, so both return `None`.
     pub fn take_script_navigation(&mut self) -> Option<String> {
+        self.sync_document_url();
         let raw = self.take_js_navigation()?;
         let trimmed = raw.trim();
         if trimmed.len() >= 11 && trimmed.as_bytes()[..11].eq_ignore_ascii_case(b"javascript:") {

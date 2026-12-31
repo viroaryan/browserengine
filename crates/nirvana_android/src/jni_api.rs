@@ -975,6 +975,41 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeC
     jboolean::from(result.unwrap_or(false))
 }
 
+/// The URL the page moved to in place (`history.pushState`, a fragment) since the last
+/// call, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeUrlChange(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(url) = with_engine_mut(engine_ptr, |engine| engine.take_url_change()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(url) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Moves `delta` entries through the page's own session history; false when there is
+/// none, so the app moves a whole page instead.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHistoryStep(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    delta: jint,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.history_step(delta)).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
 /// Whether the page called `window.print()` since the last call.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakePrintRequest(

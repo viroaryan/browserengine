@@ -4118,4 +4118,131 @@
     },
     writable: false, configurable: false, enumerable: false
   });
+
+  // ---- Session history (HTML §7.4): history.pushState / replaceState / go and fragment
+  // navigation change the document's URL in place, keep a stack of entries for this
+  // document, and fire popstate / hashchange when moving between them. ----
+  (function () {
+    if (typeof g.__nirvanaSetDocumentUrl !== 'function' || !g.location) return;
+    var MAX_ENTRIES = 50;
+    var entries = [{ url: String(g.location.href), state: null }], index = 0, restoration = 'auto';
+    function securityError(method, url) {
+      return new g.DOMException("Failed to execute '" + method + "' on 'History': A history state object with URL '" +
+        url + "' cannot be created in a document with origin '" + g.location.origin + "' and URL '" + g.location.href + "'.", 'SecurityError');
+    }
+    function sameDocumentTarget(url, method) {
+      var cur = new g.URL(String(g.location.href));
+      if (url === undefined || url === null) return cur.href;
+      var u;
+      try { u = new g.URL(String(url), cur.href); } catch (e) { throw securityError(method, String(url)); }
+      // Same origin only; a document with an opaque origin (file:, data:) may change only
+      // its query and fragment.
+      var opaque = cur.origin === 'null' || !cur.origin;
+      if (u.protocol !== cur.protocol) throw securityError(method, u.href);
+      if (opaque ? (u.href.split(/[?#]/)[0] !== cur.href.split(/[?#]/)[0]) : u.origin !== cur.origin) throw securityError(method, u.href);
+      return u.href;
+    }
+    function cloneState(s) {
+      if (s === undefined || s === null) return null;
+      return typeof g.structuredClone === 'function' ? g.structuredClone(s) : s;
+    }
+    function addEntry(url, state) {
+      entries.splice(index + 1);
+      entries.push({ url: url, state: state });
+      index = entries.length - 1;
+      if (entries.length > MAX_ENTRIES) { entries.shift(); index--; }
+    }
+    function noHash(u) { var i = u.indexOf('#'); return i < 0 ? u : u.slice(0, i); }
+    function scrollToFragment(url) {
+      // The engine scrolls to the fragment's target and sets :target, as for a tapped link.
+      if (url.indexOf('#') >= 0 && typeof g.__nirvanaNavigate === 'function') g.__nirvanaNavigate(url);
+    }
+    function fireHashChange(oldURL, newURL) {
+      g.setTimeout(function () {
+        g.dispatchEvent(new g.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: newURL }));
+      }, 0);
+    }
+    function traverse(target) {
+      if (target < 0 || target >= entries.length || target === index) return;
+      var oldURL = entries[index].url, e = entries[target];
+      index = target;
+      g.__nirvanaSetDocumentUrl(e.url);
+      g.dispatchEvent(new g.PopStateEvent('popstate', { state: e.state }));
+      if (noHash(oldURL) === noHash(e.url) && oldURL !== e.url) {
+        scrollToFragment(e.url);
+        g.dispatchEvent(new g.HashChangeEvent('hashchange', { oldURL: oldURL, newURL: e.url }));
+      }
+    }
+    function History() { throw new TypeError('Illegal constructor'); }
+    var HSP = History.prototype;
+    function acc(name, get, set) { Object.defineProperty(HSP, name, { get: get, set: set, configurable: true, enumerable: true }); }
+    acc('length', function () { return entries.length; });
+    acc('state', function () { return entries[index].state; });
+    acc('scrollRestoration', function () { return restoration; }, function (v) { if (v === 'auto' || v === 'manual') restoration = v; });
+    HSP.pushState = function pushState(state, unused, url) {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'pushState' on 'History': 2 arguments required.");
+      var href = sameDocumentTarget(url, 'pushState');
+      addEntry(href, cloneState(state));
+      g.__nirvanaSetDocumentUrl(href);
+    };
+    HSP.replaceState = function replaceState(state, unused, url) {
+      if (arguments.length < 2) throw new TypeError("Failed to execute 'replaceState' on 'History': 2 arguments required.");
+      var href = sameDocumentTarget(url, 'replaceState');
+      entries[index] = { url: href, state: cloneState(state) };
+      g.__nirvanaSetDocumentUrl(href);
+    };
+    HSP.go = function go(delta) {
+      var d = Math.trunc(Number(delta) || 0);
+      if (d === 0) { g.location.reload(); return; }
+      var target = index + d;
+      g.setTimeout(function () { traverse(target); }, 0);
+    };
+    HSP.back = function back() { this.go(-1); };
+    HSP.forward = function forward() { this.go(1); };
+    History.prototype.constructor = History;
+    g.History = History;
+    var history = Object.create(HSP);
+    Object.defineProperty(g, 'history', { value: history, writable: true, configurable: true, enumerable: true });
+    // The app's back and forward buttons step through this document's entries first:
+    // true when there was an entry to move to.
+    g.__nirvanaHistoryStep = function (d) {
+      var target = index + d;
+      if (target < 0 || target >= entries.length) return false;
+      traverse(target);
+      return true;
+    };
+    // Navigate to a fragment (HTML §7.4.2.3.3): a new entry, the URL changes in place, the
+    // page scrolls to the target, and hashchange follows.
+    function fragmentNavigate(href, replace) {
+      var oldURL = String(g.location.href);
+      if (replace) entries[index] = { url: href, state: null };
+      else if (href !== oldURL) addEntry(href, null);
+      g.__nirvanaSetDocumentUrl(href);
+      scrollToFragment(href);
+      if (href !== oldURL) fireHashChange(oldURL, href);
+    }
+    g.__nirvanaFragmentNavigate = fragmentNavigate;
+    // location's setters (HTML §7.2.4): the new URL from the current one, then a fragment
+    // navigation when only the fragment changes, else a navigation.
+    g.__nirvanaLocationSet = function (prop, value) {
+      var cur = String(g.location.href), u;
+      if (prop === 'href' || prop === 'assign' || prop === 'replace') {
+        try { u = new g.URL(String(value), cur); } catch (e) {
+          throw new TypeError("Failed to set the 'href' property on 'Location': '" + value + "' is not a valid URL.");
+        }
+      } else {
+        u = new g.URL(cur);
+        var v = String(value);
+        if (prop === 'hash' && v !== '' && v.charAt(0) !== '#') v = '#' + v;
+        try { u[prop] = v; } catch (e) { return; }
+        if (prop === 'hash' && u.hash === '' ) u = new g.URL(noHash(cur) + '#');
+      }
+      var href = u.href;
+      if (u.protocol !== 'javascript:' && noHash(href) === noHash(cur) && href.indexOf('#') >= 0) {
+        fragmentNavigate(href, prop === 'replace');
+        return;
+      }
+      g.__nirvanaNavigate(href);
+    };
+  })();
 })();

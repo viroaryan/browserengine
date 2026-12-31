@@ -593,6 +593,12 @@ impl JsRuntime {
     }
 
     /// Whether the page called `window.close()` since the last call.
+    /// The URL the document moved to without a navigation since the last call
+    /// (`history.pushState` / `replaceState`, a fragment, in-page back or forward).
+    pub fn take_url_change(&self) -> Option<String> {
+        self.dom_handle.as_ref().and_then(|h| h.url_change.borrow_mut().take())
+    }
+
     pub fn take_close_request(&self) -> bool {
         self.dom_handle.as_ref().is_some_and(|h| h.close_request.replace(false))
     }

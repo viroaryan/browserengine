@@ -470,6 +470,23 @@ class NirvanaEngine internal constructor(
         return nativeTakeCloseRequest(nativePtr)
     }
 
+    /** The URL the page moved to in place (history.pushState, a #fragment) since the last call. */
+    @Synchronized
+    fun takeUrlChange(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeUrlChange(nativePtr)
+    }
+
+    /**
+     * Steps [delta] entries through the page's own session history (single-page apps);
+     * false when it has none, so the app moves a whole page instead.
+     */
+    @Synchronized
+    fun historyStep(delta: Int): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeHistoryStep(nativePtr, delta)
+    }
+
     /** Whether the page called `window.print()` since the last call. */
     @Synchronized
     fun takePrintRequest(): Boolean {
@@ -821,6 +838,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakePrintRequest(enginePtr: Long): Boolean
     private external fun nativeTakeWakeLockChange(enginePtr: Long): Int
     private external fun nativeTakeCloseRequest(enginePtr: Long): Boolean
+    private external fun nativeTakeUrlChange(enginePtr: Long): String?
+    private external fun nativeHistoryStep(enginePtr: Long, delta: Int): Boolean
     private external fun nativeTakeOrientationRequest(enginePtr: Long): String?
     private external fun nativeExitFullscreen(enginePtr: Long): Boolean
     private external fun nativeTakeShareRequest(enginePtr: Long): String?

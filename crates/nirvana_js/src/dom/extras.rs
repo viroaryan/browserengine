@@ -515,6 +515,29 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaWindowClose", Value::Object(close));
+    // __nirvanaSetDocumentUrl(url): the session history moved the document to `url`
+    // without loading anything (`pushState`, `replaceState`, a fragment, back/forward).
+    let h = handle.clone();
+    let set_url = host_fn(vm, "__nirvanaSetDocumentUrl", 1, move |vm, _this, args, _| {
+        let url = crate::host::arg_str(vm, args, 0)?;
+        if nirvana_url::Url::parse(&url).is_ok() {
+            *h.current_url.borrow_mut() = url.clone();
+            *h.url_change.borrow_mut() = Some(url);
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetDocumentUrl", Value::Object(set_url));
+    // __nirvanaNavigate(url): hands `url` to the engine, which loads it, or scrolls to its
+    // fragment when it is this document.
+    let h = handle.clone();
+    let nav = host_fn(vm, "__nirvanaNavigate", 1, move |vm, _this, args, _| {
+        let url = crate::host::arg_str(vm, args, 0)?;
+        if !url.trim().is_empty() {
+            *h.pending_navigation.borrow_mut() = Some(url);
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaNavigate", Value::Object(nav));
 
     // __nirvanaPrint() -> whether the app's print / save-as-PDF sheet will open: once per
     // tap, so a page can't open it over and over.
