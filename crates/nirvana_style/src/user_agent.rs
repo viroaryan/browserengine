@@ -336,6 +336,38 @@ input[type="hidden"] {
     display: none !important;
 }
 
+/* Checkboxes, radios and sliders draw a native widget and no box of their own. */
+input[type="checkbox"], input[type="radio"] {
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+    border-radius: 0;
+    margin: 3px 3px 3px 4px;
+    box-sizing: border-box;
+}
+input[type="range"] {
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+    margin: 2px;
+}
+input[type="color"] {
+    background-color: #efefef;
+    padding: 1px 2px;
+}
+progress {
+    display: inline-block;
+    width: 10em;
+    height: 1em;
+    vertical-align: -0.2em;
+}
+meter {
+    display: inline-block;
+    width: 5em;
+    height: 1em;
+    vertical-align: -0.2em;
+}
+
 button, input[type="submit"], input[type="button"], input[type="reset"] {
     display: inline-block;
     border: 1px solid #767676;

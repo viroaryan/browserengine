@@ -15,6 +15,7 @@ pub mod gradient;
 pub mod hit;
 pub mod image;
 pub mod layer;
+pub mod native_controls;
 pub mod paint_controls_svg;
 pub mod retained_dl;
 pub mod safe_image_decode;
