@@ -42,7 +42,25 @@ Round 1 runs (5-10 min each, 4 cores; `cov` = code edges reached):
 | `nirvana_net` CSP | non-ASCII source expression | panic | byte comparison |
 | same pattern, found by reading | `nirvana_android` data:/javascript: URLs, Typed OM `pi`, `@supports selector(` | possible panic | byte comparison |
 
+## Round 2 (31 Dec): deeper targets, longer runs, no new crashes
+
+New targets: `page_render` (HTML + CSS through style, layout, display list and paint on a
+180x320 canvas) and `glyph_raster` (`nirvana_glyph`, the fontdue fork: metrics, kerning,
+rasterizing). 17 targets in all; CI's `fuzz-smoke` job passed on main.
+
+| Target | Run | Inputs | cov |
+|---|---|---|---|
+| page_render | 15 min | 0.33M | 22,862 |
+| html_parse | 15 min | 2.1M | 4,014 |
+| css_parse | 15 min | 1.4M | 6,318 |
+| js_eval | 15 min | 46k | 22,318 |
+| glyph_raster | 15 min | 39k | 1,107 |
+| font_parse | 15 min | 48k | 4,491 |
+| image_decode | 15 min | 15k (slow: AVIF/JXL inputs) | 5,532 |
+| media_containers | 15 min | 25M | 930 |
+| media_text, images, fonts (rerun after fixes) | 10 min | | clean |
+
 ## Next
 
-- Deeper targets: HTML + CSS through style and layout; a faster JS eval target.
-- Longer runs (hours) on the parsers with the widest input: HTML, CSS, JS, images.
+- Hours-long runs on page_render, js_eval and image_decode (the slowest and widest).
+- A faster JS target: the VM start-up per input caps js_eval at ~50-80 inputs a second.

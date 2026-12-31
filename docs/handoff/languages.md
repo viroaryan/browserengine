@@ -60,7 +60,9 @@ the phone gain should be at least this):
 | 20 scroll frames (performance_bench_test) | 49.5 ms | 49.2 ms | no change |
 
 mimalloc's `secure` mode (guard pages, randomisation) loses the whole gain here
-(VM start 0.78 ms), so the feature uses the normal mode. **Off by default** because
+(VM start 0.78 ms), so the feature uses the normal mode. Since 31 Dec CI builds and links
+the aarch64 Android library with `--features mimalloc` using the runner's NDK (green on
+main), so the feature compiles for the phone; running it on a phone is still untested. **Off by default** because
 on Android it replaces Bionic's hardened Scudo allocator (a security trade-off for a
 browser) and it has not been built with the NDK yet (no NDK in the cloud workspace).
 `nirvana_android` tests pass with it on (769 pass, 1 known font failure).

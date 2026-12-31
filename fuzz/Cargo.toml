@@ -18,6 +18,7 @@ nirvana_media = { path = "../crates/nirvana_media" }
 nirvana_net = { path = "../crates/nirvana_net" }
 nirvana_adblock = { path = "../crates/nirvana_adblock" }
 nirvana_core = { path = "../crates/nirvana_core" }
+nirvana_glyph = { path = "../crates/nirvana_glyph" }
 nirvana_style = { path = "../crates/nirvana_style" }
 nirvana_layout = { path = "../crates/nirvana_layout" }
 priti12 = { path = "../crates/priti12" }
@@ -130,6 +131,13 @@ bench = false
 [[bin]]
 name = "page_render"
 path = "fuzz_targets/page_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glyph_raster"
+path = "fuzz_targets/glyph_raster.rs"
 test = false
 doc = false
 bench = false
