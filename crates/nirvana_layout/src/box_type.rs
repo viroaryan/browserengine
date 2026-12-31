@@ -63,6 +63,8 @@ pub struct LayoutBox {
     pub column_widths: Vec<nirvana_style::values::Length>,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
+    /// Table cell `rowspan` (defaults to 1; 0 spans to the end of the row group).
+    pub rowspan: usize,
     /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
     /// ~1.7 KB and only generated boxes carry one, so keeping it inline made every
     /// layout box that large.
@@ -142,6 +144,7 @@ impl LayoutBox {
             table_bottom: None,
             column_widths: Vec::new(),
             colspan: 1,
+            rowspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
             text_baseline: false,

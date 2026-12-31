@@ -461,7 +461,7 @@
   C.getLineDash = function () { return this._st.dash.slice(); };
   C.createLinearGradient = function (x0, y0, x1, y1) { return new CanvasGradient('l', [x0, y0, x1, y1].map(Number)); };
   C.createRadialGradient = function (x0, y0, r0, x1, y1, r1) { return new CanvasGradient('r', [x0, y0, r0, x1, y1, r1].map(Number)); };
-  C.createConicGradient = function (a, x, y) { return new CanvasGradient('r', [x, y, 0, x, y, 50].map(Number)); };
+  C.createConicGradient = function (a, x, y) { return new CanvasGradient('k', [a, x, y].map(Number)); };
   C.createPattern = function (img) { return new CanvasPattern(imageSource(img)); };
   function ImageData(a, b, c) {
     var w, h, data;
@@ -473,8 +473,89 @@
   C.createImageData = function (w, h) { return w && w.width ? new g.ImageData(w.width, w.height) : new g.ImageData(Math.abs(w | 0), Math.abs(h | 0)); };
   C.getImageData = function (x, y, w, h) { return new g.ImageData(Math.max(1, Math.abs(w | 0)), Math.max(1, Math.abs(h | 0))); };
   C.putImageData = function () {};
-  C.isPointInPath = function () { return false; };
-  C.isPointInStroke = function () { return false; };
+  // Hit tests run on the device-space path (the point is in canvas coordinates, untransformed).
+  function deviceSegs(ctx, path) {
+    if (!(path instanceof Path2D)) return ctx._path;
+    var m = ctx._st.m, out = [];
+    for (var i = 0; i < path._ops.length; i++) {
+      var o = path._ops[i], seg = [o[0]];
+      for (var j = 1; j < o.length; j += 2) { var p = apply(m, o[j], o[j + 1]); seg.push(p[0], p[1]); }
+      out.push(seg);
+    }
+    return out;
+  }
+  // Flattens M/L/Q/C/Z segments into polylines: [{pts: [[x, y], ...], closed}].
+  function flatten(segs) {
+    var subs = [], cur = null, N = 16;
+    function start(x, y) { cur = { pts: [[x, y]], closed: false }; subs.push(cur); }
+    for (var i = 0; i < segs.length; i++) {
+      var s = segs[i], c = s[0];
+      if (c === 'M') { start(s[1], s[2]); continue; }
+      if (c === 'Z') {
+        if (cur) { cur.closed = true; var f = cur.pts[0]; start(f[0], f[1]); }
+        continue;
+      }
+      if (!cur) start(s[1], s[2]);
+      var last = cur.pts[cur.pts.length - 1], x0 = last[0], y0 = last[1], k, t, u;
+      if (c === 'L') cur.pts.push([s[1], s[2]]);
+      else if (c === 'Q') {
+        for (k = 1; k <= N; k++) {
+          t = k / N; u = 1 - t;
+          cur.pts.push([u * u * x0 + 2 * u * t * s[1] + t * t * s[3], u * u * y0 + 2 * u * t * s[2] + t * t * s[4]]);
+        }
+      } else if (c === 'C') {
+        for (k = 1; k <= N; k++) {
+          t = k / N; u = 1 - t;
+          var a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
+          cur.pts.push([a * x0 + b * s[1] + d * s[3] + e * s[5], a * y0 + b * s[2] + d * s[4] + e * s[6]]);
+        }
+      }
+    }
+    return subs;
+  }
+  function segDist(px, py, ax, ay, bx, by) {
+    var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    var t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+  function hitArgs(args) {
+    var a = Array.prototype.slice.call(args), path = a[0] instanceof Path2D ? a.shift() : null;
+    return { path: path, x: +a[0], y: +a[1], rule: a[2] };
+  }
+  // Points on the edge count as inside (HTML canvas "isPointInPath" steps).
+  C.isPointInPath = function () {
+    var h = hitArgs(arguments);
+    if (!finite(h.x, h.y)) return false;
+    var subs = flatten(deviceSegs(this, h.path)), wind = 0, cross = 0;
+    for (var i = 0; i < subs.length; i++) {
+      var p = subs[i].pts, n = p.length;
+      if (n < 2) continue;
+      for (var j = 0; j < n; j++) {
+        var a = p[j], b = p[(j + 1) % n]; // every subpath is implicitly closed for filling
+        if (segDist(h.x, h.y, a[0], a[1], b[0], b[1]) < 1e-6) return true;
+        if ((a[1] <= h.y) !== (b[1] <= h.y)) {
+          var xi = a[0] + (h.y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+          if (xi > h.x) { cross++; wind += b[1] > a[1] ? 1 : -1; }
+        }
+      }
+    }
+    return h.rule === 'evenodd' ? (cross & 1) === 1 : wind !== 0;
+  };
+  C.isPointInStroke = function () {
+    var h = hitArgs(arguments);
+    if (!finite(h.x, h.y)) return false;
+    var half = this._st.lw * lineScale(this._st.m) / 2, subs = flatten(deviceSegs(this, h.path));
+    for (var i = 0; i < subs.length; i++) {
+      var p = subs[i].pts, n = p.length;
+      if (n === 1 && subs[i].closed === false) continue;
+      var edges = subs[i].closed ? n : n - 1;
+      for (var j = 0; j < edges; j++) {
+        var a = p[j], b = p[(j + 1) % n];
+        if (segDist(h.x, h.y, a[0], a[1], b[0], b[1]) <= half) return true;
+      }
+    }
+    return false;
+  };
   C.drawFocusIfNeeded = function () {};
   C.scrollPathIntoView = function () {};
   C.getContextAttributes = function () { return { alpha: true, desynchronized: false, colorSpace: 'srgb', willReadFrequently: false }; };

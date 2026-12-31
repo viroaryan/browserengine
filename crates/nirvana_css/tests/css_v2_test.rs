@@ -4,10 +4,6 @@
 
 use std::collections::HashMap;
 
-use nirvana_css::color4::{
-    ColorSpace, HueInterpolation, RgbaF32, color_mix, oklch_to_srgb, parse_css_color4,
-    srgb_to_oklch,
-};
 use nirvana_css::container_query::{
     ContainerType, QueryContainerContext, parse_container_query,
 };
@@ -68,35 +64,3 @@ fn container_queries_range_named_style_and_cq_units() {
     assert!(!q_block.evaluate_against_ancestors(&[card]));
 }
 
-#[test]
-fn css_color4_oklch_gamut_mapping_hwb_p3_and_color_mix() {
-    // sRGB -> OKLCH -> sRGB roundtrip accuracy
-    let (l, c, h) = srgb_to_oklch(0.2, 0.5, 0.85);
-    let back = oklch_to_srgb(l, c, h, 1.0);
-    assert!((back.r - 0.2).abs() < 0.01 && (back.g - 0.5).abs() < 0.01 && (back.b - 0.85).abs() < 0.01);
-
-    // Functional notation parsing: oklch, oklab, hwb, color(display-p3 ...)
-    let ok = parse_css_color4("oklch(70% 0.15 240deg / 50%)").expect("oklch");
-    assert!((ok.a - 0.5).abs() < 1e-3);
-    assert!(ok.b > ok.r);
-
-    // Out-of-gamut high-chroma OKLCH MUST smoothly gamut-map into [0, 1] without NaN or clipping artifacts
-    let wide = parse_css_color4("oklch(0.7 0.5 145)").expect("wide oklch");
-    assert!((0.0..=1.0).contains(&wide.r) && (0.0..=1.0).contains(&wide.g) && (0.0..=1.0).contains(&wide.b));
-    assert!(wide.g > wide.r);
-
-    let hwb_red = parse_css_color4("hwb(0 0% 0%)").expect("hwb red");
-    assert_eq!(hwb_red.to_u8(), [255, 0, 0, 255]);
-
-    let p3 = parse_css_color4("color(display-p3 1 0 0)").expect("p3 red");
-    assert_eq!(p3.to_u8()[0], 255);
-
-    // color-mix in oklch & srgb
-    let red = RgbaF32::from_u8(255, 0, 0, 255);
-    let blue = RgbaF32::from_u8(0, 0, 255, 255);
-    let mid_srgb = color_mix(ColorSpace::Srgb, HueInterpolation::Shorter, red, Some(0.5), blue, Some(0.5));
-    assert_eq!(mid_srgb.to_u8(), [128, 0, 128, 255]);
-
-    let mid_ok = color_mix(ColorSpace::Oklab, HueInterpolation::Shorter, red, Some(0.25), blue, None);
-    assert!(mid_ok.b > mid_ok.r);
-}

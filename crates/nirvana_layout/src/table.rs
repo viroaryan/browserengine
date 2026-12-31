@@ -75,28 +75,161 @@ fn has_table_rows(children: &[LayoutBox]) -> bool {
     })
 }
 
+/// Where each cell sits in the table grid (HTML §4.9.12 "forming a table"): for every row,
+/// in document order (rows directly in the table, then rows inside each row group), the
+/// start column and the used row span of each cell. Cells skip the columns that a `rowspan`
+/// from a row above still covers. Row spans stay inside their row group; a run of rows
+/// directly in the table counts as one group. Also returns the number of columns.
+pub(crate) fn table_cell_slots(children: &[LayoutBox]) -> (Vec<Vec<(usize, usize)>>, usize) {
+    let mut groups: Vec<Vec<&LayoutBox>> = Vec::new();
+    let mut loose: Vec<&LayoutBox> = Vec::new();
+    for child in children {
+        match child.display_mode {
+            Display::TableRow => loose.push(child),
+            Display::TableRowGroup => {
+                if !loose.is_empty() {
+                    groups.push(std::mem::take(&mut loose));
+                }
+                groups.push(child.children.iter().filter(|r| r.display_mode == Display::TableRow).collect());
+            }
+            _ => {}
+        }
+    }
+    if !loose.is_empty() {
+        groups.push(loose);
+    }
+    // `groups` is in document order already: loose runs and groups alternate as they occur.
+    let mut out = Vec::new();
+    let mut cols = 0usize;
+    for rows in groups {
+        let n = rows.len();
+        let mut covered: Vec<usize> = Vec::new(); // rows still covered per column, this one included
+        for (ri, row) in rows.iter().enumerate() {
+            let left = n - ri;
+            let mut slots = Vec::with_capacity(row.children.len());
+            let mut col = 0usize;
+            for cell in &row.children {
+                while covered.get(col).is_some_and(|&c| c > 0) {
+                    col += 1;
+                }
+                let span = cell.colspan.max(1);
+                let rs = if cell.rowspan == 0 { left } else { cell.rowspan.min(left) }.max(1);
+                if covered.len() < col + span {
+                    covered.resize(col + span, 0);
+                }
+                for c in &mut covered[col..col + span] {
+                    *c = (*c).max(rs);
+                }
+                slots.push((col, rs));
+                col += span;
+                cols = cols.max(col);
+            }
+            cols = cols.max(covered.iter().rposition(|&c| c > 0).map_or(0, |i| i + 1));
+            for c in &mut covered {
+                *c = c.saturating_sub(1);
+            }
+            out.push(slots);
+        }
+    }
+    (out, cols)
+}
+
+/// A row (its index among its siblings) and the grid slots of its cells.
+type RowSlots = (usize, Vec<(usize, usize)>);
+
+/// Grows a laid-out cell by `dy` at its bottom, keeping `vertical-align: middle | bottom`
+/// content where [`align_cell_contents`] would put it in the taller box.
+fn grow_cell(cell: &mut LayoutBox, dy: f32, style_tree: &StyleTree) {
+    use nirvana_style::values::VerticalAlign;
+    cell.dimensions.content.size.height += dy;
+    let shift = match cell.node_id().and_then(|id| style_tree.get_style(id)).map(|s| s.vertical_align) {
+        Some(VerticalAlign::Middle) => dy / 2.0,
+        Some(VerticalAlign::Bottom) => dy,
+        _ => return,
+    };
+    for run in &mut cell.text_runs {
+        run.rect.origin.y += shift;
+    }
+    for child in &mut cell.children {
+        if child.is_out_of_flow()
+            && !child
+                .effective_style(style_tree)
+                .is_none_or(|s| matches!(s.top, Length::Auto) && matches!(s.bottom, Length::Auto))
+        {
+            continue;
+        }
+        child.shift_by(0.0, shift);
+    }
+}
+
+fn cell_overhead(cell: &LayoutBox) -> f32 {
+    let d = &cell.dimensions;
+    d.margin.top + d.margin.bottom + d.border.top + d.border.bottom + d.padding.top + d.padding.bottom
+}
+
+/// CSS 2.1 §17.5.3: a cell that spans rows is as tall as those rows together (with the
+/// spacing between them); when its content needs more, the last spanned row grows and
+/// everything after it in `siblings` moves down. `rows` are indices into `siblings`, and
+/// `slots[k]` the grid slots of `siblings[rows[k]]`'s cells. Returns how much taller the
+/// rows became in total.
+fn resolve_row_spans(
+    siblings: &mut [LayoutBox],
+    rows: &[usize],
+    slots: &[Vec<(usize, usize)>],
+    vs: f32,
+    style_tree: &StyleTree,
+) -> f32 {
+    let span_of = |k: usize, rs: usize| (k + rs - 1).min(rows.len() - 1);
+    let avail = |sib: &[LayoutBox], k: usize, last: usize| -> f32 {
+        rows[k..=last].iter().map(|&i| sib[i].dimensions.content.height()).sum::<f32>() + vs * (last - k) as f32
+    };
+    let mut total = 0.0;
+    for k in 0..rows.len() {
+        for (ci, &(_, rs)) in slots[k].iter().enumerate() {
+            if rs < 2 {
+                continue;
+            }
+            let last = span_of(k, rs);
+            let need = siblings[rows[k]].children[ci].dimensions.margin_box().height();
+            let have = avail(siblings, k, last);
+            let d = need - have;
+            if d <= 0.01 {
+                continue;
+            }
+            let li = rows[last];
+            siblings[li].dimensions.content.size.height += d;
+            for (cj, &(_, crs)) in slots[last].iter().enumerate() {
+                if crs < 2 && cj < siblings[li].children.len() {
+                    grow_cell(&mut siblings[li].children[cj], d, style_tree);
+                }
+            }
+            for sib in &mut siblings[li + 1..] {
+                sib.shift_by(0.0, d);
+            }
+            total += d;
+        }
+    }
+    // Every spanning cell now fills its rows.
+    for k in 0..rows.len() {
+        for (ci, &(_, rs)) in slots[k].iter().enumerate() {
+            if rs < 2 {
+                continue;
+            }
+            let h = avail(siblings, k, span_of(k, rs));
+            let cell = &mut siblings[rows[k]].children[ci];
+            cell.dimensions.content.size.height = cell.dimensions.content.height().max(h - cell_overhead(cell));
+            align_cell_contents(cell, style_tree);
+        }
+    }
+    total
+}
+
 pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     let mut table_w = lbox.dimensions.content.width().max(0.0);
     let origin_x = lbox.dimensions.content.x();
     let mut cursor_y = lbox.dimensions.content.y();
 
-    let row_col_sum = |row: &LayoutBox| -> usize {
-        row.children.iter().map(|c| c.colspan.max(1)).sum()
-    };
-    let mut max_cols = 0usize;
-    for child in &lbox.children {
-        match child.display_mode {
-            Display::TableRow => max_cols = max_cols.max(row_col_sum(child)),
-            Display::TableRowGroup => {
-                for row in &child.children {
-                    if row.display_mode == Display::TableRow {
-                        max_cols = max_cols.max(row_col_sum(row));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    let (slots, max_cols) = table_cell_slots(&lbox.children);
     let cols = max_cols.max(defined_columns(&lbox.column_widths)).max(1);
     // CSS 2.1 §17.6.1: `border-spacing` separates the cells from each other and from
     // the table's edges.
@@ -130,24 +263,44 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
         ..Default::default()
     };
 
-    for child in &mut lbox.children {
+    // Row index into `slots`, in the same order `table_cell_slots` walks the rows.
+    let mut slot_i = 0usize;
+    let next_slots = |slot_i: &mut usize| -> Vec<(usize, usize)> {
+        let s = slots.get(*slot_i).cloned().unwrap_or_default();
+        *slot_i += 1;
+        s
+    };
+    // Rows directly in the table that a row span may still reach: (child index, slots).
+    let mut loose_rows: Vec<RowSlots> = Vec::new();
+    let mut span_fixups: Vec<Vec<RowSlots>> = Vec::new();
+    for (index, child) in lbox.children.iter_mut().enumerate() {
         match child.display_mode {
             Display::TableRow => {
                 row_gap(&mut cursor_y);
-                layout_table_row(child, origin_x, cursor_y, table_w, &col_widths, hs, style_tree);
+                let row_slots = next_slots(&mut slot_i);
+                layout_table_row_slots(child, origin_x, cursor_y, table_w, &col_widths, hs, Some(&row_slots), style_tree);
                 cursor_y += child.dimensions.margin_box().height() + vs;
                 shift_relative_table_part(child, &table_cb, style_tree);
+                loose_rows.push((index, row_slots));
             }
             Display::TableRowGroup => {
+                if !loose_rows.is_empty() {
+                    span_fixups.push(std::mem::take(&mut loose_rows));
+                }
                 let group_start_y = cursor_y;
                 child.dimensions.content.origin = Point::new(origin_x, cursor_y);
                 child.dimensions.content.size.width = table_w;
-                for row in &mut child.children {
+                let mut group_rows: Vec<usize> = Vec::new();
+                let mut group_slots: Vec<Vec<(usize, usize)>> = Vec::new();
+                for (ri, row) in child.children.iter_mut().enumerate() {
                     if row.display_mode == Display::TableRow {
                         row_gap(&mut cursor_y);
-                        layout_table_row(row, origin_x, cursor_y, table_w, &col_widths, hs, style_tree);
+                        let row_slots = next_slots(&mut slot_i);
+                        layout_table_row_slots(row, origin_x, cursor_y, table_w, &col_widths, hs, Some(&row_slots), style_tree);
                         cursor_y += row.dimensions.margin_box().height() + vs;
                         shift_relative_table_part(row, &table_cb, style_tree);
+                        group_rows.push(ri);
+                        group_slots.push(row_slots);
                     } else {
                         let row_cb = Dimensions {
                             content: Rect::new(origin_x, cursor_y, table_w, 0.0),
@@ -159,6 +312,9 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                             cursor_y += row.dimensions.margin_box().height();
                         }
                     }
+                }
+                if group_slots.iter().flatten().any(|&(_, rs)| rs > 1) {
+                    cursor_y += resolve_row_spans(&mut child.children, &group_rows, &group_slots, vs, style_tree);
                 }
                 child.dimensions.content.size.height = (cursor_y - group_start_y).max(0.0);
                 shift_relative_table_part(child, &table_cb, style_tree);
@@ -176,6 +332,19 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                 }
             }
         }
+    }
+    if !loose_rows.is_empty() {
+        span_fixups.push(loose_rows);
+    }
+    // Rows directly in the table: their row spans are resolved once they are all placed,
+    // and growing a row moves every later child of the table.
+    for run in span_fixups {
+        if run.iter().all(|(_, sl)| sl.iter().all(|&(_, rs)| rs < 2)) {
+            continue;
+        }
+        let rows: Vec<usize> = run.iter().map(|(i, _)| *i).collect();
+        let run_slots: Vec<Vec<(usize, usize)>> = run.into_iter().map(|(_, sl)| sl).collect();
+        cursor_y += resolve_row_spans(&mut lbox.children, &rows, &run_slots, vs, style_tree);
     }
     lbox.table_bottom = (vs > 0.0 && !first_row).then_some(cursor_y);
 }
@@ -288,6 +457,23 @@ pub(crate) fn layout_table_row(
     h_spacing: f32,
     style_tree: &StyleTree,
 ) {
+    layout_table_row_slots(row, origin_x, origin_y, row_w, col_widths, h_spacing, None, style_tree);
+}
+
+/// Lays out one row. `slots` gives each cell's start column and used row span (from
+/// [`table_cell_slots`]); without it cells sit side by side and span one row. Cells that
+/// span rows add nothing to this row's height: [`resolve_row_spans`] sizes them later.
+#[allow(clippy::too_many_arguments)]
+fn layout_table_row_slots(
+    row: &mut LayoutBox,
+    origin_x: f32,
+    origin_y: f32,
+    row_w: f32,
+    col_widths: &[f32],
+    h_spacing: f32,
+    slots: Option<&[(usize, usize)]>,
+    style_tree: &StyleTree,
+) {
     row.dimensions.content.origin = Point::new(origin_x, origin_y);
     row.dimensions.content.size.width = row_w;
 
@@ -296,8 +482,18 @@ pub(crate) fn layout_table_row(
     let cell_count = row.children.len().max(1);
 
     let mut col_idx = 0usize;
-    for cell in &mut row.children {
+    let col_x = |col: usize| -> f32 {
+        origin_x + h_spacing + col_widths[..col.min(col_widths.len())].iter().sum::<f32>() + h_spacing * col as f32
+    };
+    for (ci, cell) in row.children.iter_mut().enumerate() {
         let span = cell.colspan.max(1);
+        let spans_rows = slots.and_then(|s| s.get(ci)).is_some_and(|&(_, rs)| rs > 1);
+        if let Some(&(start, _)) = slots.and_then(|s| s.get(ci))
+            && start < col_widths.len()
+        {
+            col_idx = start;
+            cell_x = col_x(start);
+        }
         let cw: f32 = if col_idx < col_widths.len() {
             let end = (col_idx + span).min(col_widths.len());
             col_widths[col_idx..end].iter().sum::<f32>() + h_spacing * (end - col_idx).saturating_sub(1) as f32
@@ -332,12 +528,17 @@ pub(crate) fn layout_table_row(
             cell.layout_block_or_inline_children(cstyle, style_tree);
             cell.calculate_block_height(cstyle);
         }
-        max_row_h = max_row_h.max(cell.dimensions.margin_box().height());
+        if !spans_rows {
+            max_row_h = max_row_h.max(cell.dimensions.margin_box().height());
+        }
         cell_x += cw + h_spacing;
         col_idx += span;
     }
 
-    for cell in &mut row.children {
+    for (ci, cell) in row.children.iter_mut().enumerate() {
+        if slots.and_then(|s| s.get(ci)).is_some_and(|&(_, rs)| rs > 1) {
+            continue;
+        }
         let overhead = cell.dimensions.margin.top
             + cell.dimensions.margin.bottom
             + cell.dimensions.border.top
@@ -418,22 +619,7 @@ fn compute_table_col_widths(
 
 /// Number of columns in a table: the widest row, counting `colspan`.
 pub(crate) fn table_column_count(table_children: &[LayoutBox]) -> usize {
-    let row_col_sum = |row: &LayoutBox| -> usize { row.children.iter().map(|c| c.colspan.max(1)).sum() };
-    let mut max_cols = 0usize;
-    for child in table_children {
-        match child.display_mode {
-            Display::TableRow => max_cols = max_cols.max(row_col_sum(child)),
-            Display::TableRowGroup => {
-                for row in &child.children {
-                    if row.display_mode == Display::TableRow {
-                        max_cols = max_cols.max(row_col_sum(row));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    max_cols.max(1)
+    table_cell_slots(table_children).1.max(1)
 }
 
 /// The min-content and max-content widths of a table's columns together (CSS 2.1 §17.5.2.2),
@@ -496,9 +682,16 @@ fn table_column_extents(
         }
     }
 
+    let (slots, _) = table_cell_slots(table_children);
+    let mut slot_i = 0usize;
     let mut inspect_row = |row: &LayoutBox| {
+        let row_slots = slots.get(slot_i).cloned().unwrap_or_default();
+        slot_i += 1;
         let mut col_idx = 0usize;
-        for cell in &row.children {
+        for (ci, cell) in row.children.iter().enumerate() {
+            if let Some(&(start, _)) = row_slots.get(ci) {
+                col_idx = start;
+            }
             let span = cell.colspan.max(1);
             if col_idx >= cols {
                 break;

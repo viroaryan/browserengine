@@ -7,7 +7,6 @@
 pub mod budget;
 pub mod console;
 pub mod dom;
-pub mod dom_binding;
 pub mod engine;
 pub mod events;
 pub(crate) mod host;

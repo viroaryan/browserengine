@@ -185,6 +185,7 @@ fn build_box(
     let mut text_content = None;
     let mut is_line_break = false;
     let mut cell_colspan = 1usize;
+    let mut cell_rowspan = 1usize;
     let mut no_natural_width = false;
 
     let box_type = match node_type {
@@ -225,6 +226,12 @@ fn build_box(
                 .get_attribute(node_id, "colspan")
                 .and_then(|s| s.trim().parse::<usize>().ok())
                 .map(|c| c.clamp(1, 32))
+                .unwrap_or(1);
+            // HTML §4.9.11: rowspan 0 spans the rest of the row group; the maximum is 65534.
+            cell_rowspan = dom
+                .get_attribute(node_id, "rowspan")
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .map(|r| r.min(65534))
                 .unwrap_or(1);
 
             let b_type = match display_mode {
@@ -799,6 +806,7 @@ fn build_box(
             .get_style(node_id)
             .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
+    layout_box.rowspan = cell_rowspan;
     layout_box.no_natural_width = no_natural_width;
     if display_mode == Display::TableRowGroup {
         layout_box.table_group = style_tree.get_style(node_id).map_or(0, |s| s.table_group);

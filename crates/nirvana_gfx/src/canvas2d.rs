@@ -10,8 +10,8 @@ use crate::svg::{parse_css_color, pixmap_to_decoded_image};
 use nirvana_core::color::Rgba;
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, GradientStop, IntSize, LineCap, LineJoin,
-    LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient,
-    Shader, SpreadMode, Stroke, StrokeDash, Transform,
+    LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, PremultipliedColorU8,
+    RadialGradient, Shader, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 /// Largest canvas bitmap the engine allocates (16 MP); bigger canvases are scaled down.
@@ -68,7 +68,14 @@ pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap)
             Some("F") => {
                 let alpha = num(f.next());
                 let blend = blend_mode(f.next());
-                let Some(paint) = f.next().and_then(|s| paint_for(s, alpha, blend)) else { continue };
+                let token = f.next().unwrap_or("");
+                if let Some(conic) = ConicSpec::parse(token, alpha) {
+                    let rule = fill_rule(f.next());
+                    let Some(path) = f.next().and_then(parse_path) else { continue };
+                    conic.fill(&mut pixmap, &path, rule, base, blend, clip.as_ref());
+                    continue;
+                }
+                let Some(paint) = paint_for(token, alpha, blend) else { continue };
                 let rule = fill_rule(f.next());
                 let Some(path) = f.next().and_then(parse_path) else { continue };
                 pixmap.fill_path(&path, &paint, rule, base, clip.as_ref());
@@ -76,7 +83,12 @@ pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap)
             Some("S") => {
                 let alpha = num(f.next());
                 let blend = blend_mode(f.next());
-                let Some(paint) = f.next().and_then(|s| paint_for(s, alpha, blend)) else { continue };
+                let token = f.next().unwrap_or("");
+                let conic = ConicSpec::parse(token, alpha);
+                let paint = if conic.is_some() { None } else { paint_for(token, alpha, blend) };
+                if conic.is_none() && paint.is_none() {
+                    continue;
+                }
                 let mut stroke = Stroke {
                     width: num(f.next()).max(0.0),
                     ..Stroke::default()
@@ -102,7 +114,20 @@ pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap)
                     continue;
                 }
                 let Some(path) = f.next().and_then(parse_path) else { continue };
-                pixmap.stroke_path(&path, &paint, &stroke, base, clip.as_ref());
+                match (&conic, &paint) {
+                    (Some(c), _) => {
+                        // Outline the stroke in device space, then fill it with the gradient.
+                        let res = scale.max(0.01);
+                        let dashed = match &stroke.dash {
+                            Some(d) => path.clone().dash(d, res),
+                            None => Some(path.clone()),
+                        };
+                        let Some(outline) = dashed.and_then(|p| p.stroke(&stroke, res)) else { continue };
+                        c.fill(&mut pixmap, &outline, FillRule::Winding, base, blend, clip.as_ref());
+                    }
+                    (None, Some(p)) => pixmap.stroke_path(&path, p, &stroke, base, clip.as_ref()),
+                    (None, None) => {}
+                }
             }
             Some("T") => {
                 let alpha = num(f.next());
@@ -240,6 +265,120 @@ fn color_of(css: &str, alpha: f32) -> Option<Color> {
     let c = parse_css_color(css.trim())?;
     let a = (c.a as f32 / 255.0) * alpha.clamp(0.0, 1.0);
     Some(Color::from_rgba8(c.r, c.g, c.b, (a * 255.0).round() as u8))
+}
+
+/// A canvas conic gradient (`createConicGradient(startAngle, x, y)`), style token
+/// `k:<startAngle>,<x>,<y>:<matrix>;<offset>|<colour>;...`. tiny-skia has no conic shader,
+/// so the gradient is evaluated per pixel into a layer that is drawn through the shape mask.
+struct ConicSpec {
+    start: f32,
+    cx: f32,
+    cy: f32,
+    /// Device -> gradient (user) space.
+    inv: Transform,
+    /// Sorted (offset, straight RGBA in 0..1).
+    stops: Vec<(f32, [f32; 4])>,
+}
+
+impl ConicSpec {
+    fn parse(token: &str, alpha: f32) -> Option<ConicSpec> {
+        if !token.starts_with("k%3A") && !token.starts_with("k:") {
+            return None;
+        }
+        let style = decode(token);
+        let mut parts = style.split(';');
+        let mut head = parts.next()?.splitn(3, ':');
+        if head.next()? != "k" {
+            return None;
+        }
+        let c: Vec<f32> = head.next()?.split(',').filter_map(|x| x.parse().ok()).collect();
+        if c.len() != 3 {
+            return None;
+        }
+        let inv = matrix(head.next()?)?.invert()?;
+        let mut stops: Vec<(f32, [f32; 4])> = Vec::new();
+        for stop in parts {
+            let Some((off, css)) = stop.split_once('|') else { continue };
+            if let (Ok(o), Some(col)) = (off.parse::<f32>(), color_of(css, alpha)) {
+                stops.push((o.clamp(0.0, 1.0), [col.red(), col.green(), col.blue(), col.alpha()]));
+            }
+        }
+        if stops.is_empty() {
+            return None;
+        }
+        // Stable sort keeps the insertion order of equal offsets (hard colour stops).
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Some(ConicSpec { start: c[0], cx: c[1], cy: c[2], inv, stops })
+    }
+
+    /// Gradient position (0..1) of a user-space point: turns clockwise from `start`,
+    /// measured from the positive x axis (canvas y points down).
+    fn t_at(&self, x: f32, y: f32) -> f32 {
+        let turns = ((y - self.cy).atan2(x - self.cx) - self.start) / std::f32::consts::TAU;
+        turns - turns.floor()
+    }
+
+    fn color_at(&self, t: f32) -> [f32; 4] {
+        let s = &self.stops;
+        if t <= s[0].0 {
+            return s[0].1;
+        }
+        for w in s.windows(2) {
+            let (o0, c0) = w[0];
+            let (o1, c1) = w[1];
+            if t <= o1 {
+                if o1 <= o0 {
+                    return c1;
+                }
+                let k = (t - o0) / (o1 - o0);
+                return [0, 1, 2, 3].map(|i| c0[i] + (c1[i] - c0[i]) * k);
+            }
+        }
+        s[s.len() - 1].1
+    }
+
+    fn fill(&self, pixmap: &mut Pixmap, path: &Path, rule: FillRule, base: Transform, blend: BlendMode, clip: Option<&Mask>) {
+        let (pw, ph) = (pixmap.width(), pixmap.height());
+        let Some(mut mask) = Mask::new(pw, ph) else { return };
+        mask.fill_path(path, rule, true, base);
+        // Only the shape's bounding box needs colour.
+        let b = path.bounds();
+        let to_px = |v: f32, max: u32| (v.max(0.0) as u32).min(max);
+        let (sx, sy) = (base.sx, base.sy);
+        let x0 = to_px((b.left() * sx).floor(), pw);
+        let y0 = to_px((b.top() * sy).floor(), ph);
+        let x1 = to_px((b.right() * sx).ceil() + 1.0, pw);
+        let y1 = to_px((b.bottom() * sy).ceil() + 1.0, ph);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let Some(mut layer) = Pixmap::new(pw, ph) else { return };
+        let data = layer.pixels_mut();
+        for py in y0..y1 {
+            for px in x0..x1 {
+                // Pixel centre in canvas device space (undo the bitmap down-scale), then user space.
+                let mut p = Point::from_xy((px as f32 + 0.5) / sx, (py as f32 + 0.5) / sy);
+                self.inv.map_points(std::slice::from_mut(&mut p));
+                let c = self.color_at(self.t_at(p.x, p.y));
+                let a = c[3].clamp(0.0, 1.0);
+                let q = |v: f32| (v.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
+                let a8 = (a * 255.0 + 0.5) as u8;
+                if let Some(px_c) = PremultipliedColorU8::from_rgba(q(c[0]).min(a8), q(c[1]).min(a8), q(c[2]).min(a8), a8) {
+                    data[(py * pw + px) as usize] = px_c;
+                }
+            }
+        }
+        if let Some(c) = clip {
+            let mut m = mask.clone();
+            let md = m.data_mut();
+            for (d, s) in md.iter_mut().zip(c.data()) {
+                *d = ((*d as u16 * *s as u16 + 127) / 255) as u8;
+            }
+            mask = m;
+        }
+        let paint = PixmapPaint { blend_mode: blend, ..PixmapPaint::default() };
+        pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), Some(&mask));
+    }
 }
 
 /// Builds the shader for a style token: `c:<css colour>`, or a gradient

@@ -16,7 +16,6 @@ pub mod hit;
 pub mod image;
 pub mod layer;
 pub mod paint_controls_svg;
-pub mod path2d_conic;
 pub mod retained_dl;
 pub mod safe_image_decode;
 pub mod shadow;
@@ -26,7 +25,6 @@ pub mod svg;
 pub mod svg_filter;
 pub mod tile_compositor;
 pub mod transform_geometry;
-pub mod webp_anim;
 
 pub use builder::{
     build_display_list, build_display_list_full, build_display_list_full_with_viewport, build_display_list_with_images,

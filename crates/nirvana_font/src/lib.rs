@@ -5,7 +5,6 @@ pub mod color;
 pub mod color_emoji_fonts;
 pub mod css_font_loading;
 pub mod font;
-pub mod indic_scripts;
 pub mod intl_shaping_bidi;
 pub mod metrics;
 pub mod rasterizer;
