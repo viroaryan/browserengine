@@ -61,6 +61,8 @@ import com.nirvana.browser.ui.theme.BrowserTheme
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 
 /**
  * The browser window: address bar, start page, page view drawn by the Nirvana engine, bottom bar.
@@ -237,12 +239,12 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackDispatcher() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (findInPageBar.visibility == View.VISIBLE) {
+                if (findInPageBar.isVisible) {
                     findInPageBar.visibility = View.GONE
                     etFindQuery.setText("")
                     return
                 }
-                if (suggestionsScroll.visibility == View.VISIBLE) {
+                if (suggestionsScroll.isVisible) {
                     suggestionsScroll.visibility = View.GONE
                     etUrl.clearFocus()
                     return
@@ -725,7 +727,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openEmbed(watchUrl: String) {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, watchUrl.toUri()).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
             }
@@ -742,7 +744,7 @@ class MainActivity : AppCompatActivity() {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
         return try {
-            val uri = Uri.parse(trimmed)
+            val uri = trimmed.toUri()
             val host = uri.host?.removePrefix("www.") ?: return trimmed
             val path = uri.encodedPath?.takeIf { it.isNotEmpty() && it != "/" } ?: ""
             if (path.isEmpty()) host else "$host$path"
@@ -1006,7 +1008,7 @@ class MainActivity : AppCompatActivity() {
 
             val navError = if (!success) tabEngine.lastError else null
             val actualUrl = tabEngine.currentUrl ?: url
-            val docTitle = tabEngine.pageTitle ?: (Uri.parse(actualUrl).host ?: actualUrl)
+            val docTitle = tabEngine.pageTitle ?: (actualUrl.toUri().host ?: actualUrl)
             if (success) {
                 tab.url = actualUrl
                 tab.title = docTitle

@@ -12,6 +12,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
+import androidx.core.net.toUri
 
 // Trigger the shared native load in this file's class initializer.
 @Suppress("unused")
@@ -36,7 +37,7 @@ object MseBridge {
     @JvmStatic external fun nativeInfo(id: Long): String?
 
     /** `mse://<id>/<track>?t=<seconds>` */
-    fun uri(id: Long, track: Int, time: Double): Uri = Uri.parse("mse://$id/$track?t=$time")
+    fun uri(id: Long, track: Int, time: Double): Uri = "mse://$id/$track?t=$time".toUri()
 }
 
 /**

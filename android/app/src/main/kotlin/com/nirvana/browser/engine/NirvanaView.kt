@@ -13,6 +13,8 @@ import android.view.SurfaceView
 import android.widget.OverScroller
 import java.net.URL
 import java.nio.ByteBuffer
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 
 /**
  * Custom Android SurfaceView hosting the Sovereign Rust Nirvana Browser Engine.
@@ -975,7 +977,7 @@ class NirvanaView @JvmOverloads constructor(
     private fun allocateBuffers(width: Int, height: Int) {
         if (pixelBitmap?.width != width || pixelBitmap?.height != height) {
             pixelBitmap?.recycle()
-            pixelBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            pixelBitmap = createBitmap(width, height)
             directPixelBuffer = ByteBuffer.allocateDirect(width * height * 4)
         }
     }
@@ -1058,7 +1060,7 @@ class NirvanaView @JvmOverloads constructor(
             val w = eng.width
             val h = eng.height
             if (w <= 0 || h <= 0) return@synchronized null
-            val tmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val tmp = createBitmap(w, h)
             val buf = ByteBuffer.allocateDirect(w * h * 4)
             if (!eng.copyPixelsToBuffer(buf)) {
                 tmp.recycle()
@@ -1073,7 +1075,7 @@ class NirvanaView @JvmOverloads constructor(
         val aspect = bmp.height.toFloat() / bmp.width.toFloat()
         val targetH = (targetW * aspect).toInt().coerceIn(64, 520)
         return try {
-            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            val scaled = bmp.scale(targetW, targetH)
             if (bmp !== pixelBitmap) bmp.recycle()
             scaled
         } catch (_: OutOfMemoryError) {

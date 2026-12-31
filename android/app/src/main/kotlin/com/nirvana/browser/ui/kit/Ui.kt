@@ -23,6 +23,7 @@ import com.nirvana.browser.R
 import com.nirvana.browser.ui.theme.BrowserPalette
 import com.nirvana.browser.ui.theme.TextRole
 import com.nirvana.browser.ui.theme.Type
+import androidx.core.graphics.drawable.toDrawable
 
 /**
  * Small view kit shared by the start page, menus and settings so every surface uses the
@@ -75,7 +76,7 @@ object Ui {
     fun ripple(p: BrowserPalette, content: Drawable? = null, radiusPx: Float = 0f): Drawable {
         val ink = ColorUtils.setAlphaComponent(p.primaryText, if (p.isDark) 0x24 else 0x16)
         val mask = if (radiusPx < 0) null else rounded(Color.WHITE, radiusPx)
-        return RippleDrawable(ColorStateList.valueOf(ink), content, mask ?: if (content == null) null else ColorDrawable(Color.WHITE))
+        return RippleDrawable(ColorStateList.valueOf(ink), content, mask ?: if (content == null) null else Color.WHITE.toDrawable())
     }
 
     fun text(

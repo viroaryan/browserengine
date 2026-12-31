@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import com.nirvana.browser.engine.MseBridge
 import com.nirvana.browser.engine.MseOrHttpDataSource
 import org.json.JSONObject
+import androidx.core.net.toUri
 
 /**
  * Plays a page's muted `autoplay` videos (hero loops, GIF-style clips, feed previews)
@@ -245,7 +246,7 @@ class InlineVideoLayer(
         val page = pageUrl()
         val origin = page?.let {
             runCatching {
-                val u = Uri.parse(it)
+                val u = it.toUri()
                 if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) "${u.scheme}://${u.authority}" else null
             }.getOrNull()
         }
@@ -303,7 +304,7 @@ class InlineVideoLayer(
         if (slot.mseId >= 0) {
             player.setMediaSource(mseSource(slot.mseId, vtrack, vmime, startSec))
         } else {
-            player.setMediaItem(MediaItem.fromUri(Uri.parse(slot.src)), (startSec * 1000).toLong().coerceAtLeast(0L))
+            player.setMediaItem(MediaItem.fromUri(slot.src.toUri()), (startSec * 1000).toLong().coerceAtLeast(0L))
         }
         player.playWhenReady = VideoPlayerDialog.openPlayers == 0
         player.prepare()

@@ -28,6 +28,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
 import java.util.concurrent.Executors
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
 
 /**
  * Site logos for shortcuts, search engines, bookmarks and history.
@@ -63,7 +65,7 @@ object SiteIcons {
     }
 
     fun hostOf(url: String): String? = try {
-        Uri.parse(url.trim()).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.")
+        url.trim().toUri().host?.lowercase()?.removePrefix("www.")?.removePrefix("m.")
             ?.removePrefix("html.")?.takeIf { it.isNotEmpty() }
     } catch (_: Exception) {
         null
@@ -160,7 +162,7 @@ object SiteIcons {
     }
 
     private fun originOf(url: String): String? = try {
-        val uri = Uri.parse(url.trim())
+        val uri = url.trim().toUri()
         val scheme = uri.scheme ?: "https"
         // html.duckduckgo.com and similar no-JS mirrors carry no icons; ask the main site.
         "$scheme://${uri.host?.removePrefix("html.")}"
@@ -302,7 +304,7 @@ object SiteIcons {
         val square = if (src.width != src.height) {
             Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
         } else src
-        return if (side > TARGET_PX) Bitmap.createScaledBitmap(square, TARGET_PX, TARGET_PX, true) else square
+        return if (side > TARGET_PX) square.scale(TARGET_PX, TARGET_PX) else square
     }
 
     // ---- letter tiles ---------------------------------------------------------------------

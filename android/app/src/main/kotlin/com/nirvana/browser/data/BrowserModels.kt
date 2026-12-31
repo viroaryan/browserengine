@@ -11,6 +11,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.regex.Pattern
+import androidx.core.content.edit
+import androidx.core.net.toUri
 
 /**
  * Supported search providers with badge branding, query endpoints, and home URLs.
@@ -130,62 +132,62 @@ class BrowserPrefs(context: Context) {
                 SearchEngine.GOOGLE
             }
         }
-        set(value) = prefs.edit().putString("search_engine", value.name).apply()
+        set(value) = prefs.edit { putString("search_engine", value.name) }
 
     var smartSearchFallback: Boolean
         get() = prefs.getBoolean("smart_search_fallback", true)
-        set(value) = prefs.edit().putBoolean("smart_search_fallback", value).apply()
+        set(value) = prefs.edit { putBoolean("smart_search_fallback", value) }
 
     var googleCseApiKey: String
         get() = prefs.getString("google_cse_api_key", "") ?: ""
-        set(value) = prefs.edit().putString("google_cse_api_key", value.trim()).apply()
+        set(value) = prefs.edit { putString("google_cse_api_key", value.trim()) }
 
     var googleCseCx: String
         get() = prefs.getString("google_cse_cx", "") ?: ""
-        set(value) = prefs.edit().putString("google_cse_cx", value.trim()).apply()
+        set(value) = prefs.edit { putString("google_cse_cx", value.trim()) }
 
     fun hasGoogleCustomSearchConfig(): Boolean =
         googleCseApiKey.isNotBlank() && googleCseCx.isNotBlank()
 
     var appTheme: String
         get() = prefs.getString("app_theme", com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE) ?: com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE
-        set(value) = prefs.edit().putString("app_theme", value).apply()
+        set(value) = prefs.edit { putString("app_theme", value) }
 
     var forceDarkWeb: Boolean
         get() = prefs.getBoolean("force_dark_web", false)
-        set(value) = prefs.edit().putBoolean("force_dark_web", value).apply()
+        set(value) = prefs.edit { putBoolean("force_dark_web", value) }
 
     var textZoomPercent: Int
         get() = prefs.getInt("text_zoom_percent", 100).coerceIn(60, 160)
-        set(value) = prefs.edit().putInt("text_zoom_percent", value.coerceIn(60, 160)).apply()
+        set(value) = prefs.edit { putInt("text_zoom_percent", value.coerceIn(60, 160)) }
 
     var adBlockEnabled: Boolean
         get() = prefs.getBoolean("adblock_enabled", true)
-        set(value) = prefs.edit().putBoolean("adblock_enabled", value).apply()
+        set(value) = prefs.edit { putBoolean("adblock_enabled", value) }
 
     var httpsOnly: Boolean
         get() = prefs.getBoolean("https_only", false)
-        set(value) = prefs.edit().putBoolean("https_only", value).apply()
+        set(value) = prefs.edit { putBoolean("https_only", value) }
 
     var doNotTrack: Boolean
         get() = prefs.getBoolean("do_not_track", true)
-        set(value) = prefs.edit().putBoolean("do_not_track", value).apply()
+        set(value) = prefs.edit { putBoolean("do_not_track", value) }
 
     var jsEnabled: Boolean
         get() = prefs.getBoolean("js_enabled", true)
-        set(value) = prefs.edit().putBoolean("js_enabled", value).apply()
+        set(value) = prefs.edit { putBoolean("js_enabled", value) }
 
     var desktopModeDefault: Boolean
         get() = prefs.getBoolean("desktop_mode_default", false)
-        set(value) = prefs.edit().putBoolean("desktop_mode_default", value).apply()
+        set(value) = prefs.edit { putBoolean("desktop_mode_default", value) }
 
     var showShortcuts: Boolean
         get() = prefs.getBoolean("show_shortcuts", true)
-        set(value) = prefs.edit().putBoolean("show_shortcuts", value).apply()
+        set(value) = prefs.edit { putBoolean("show_shortcuts", value) }
 
     var showBottomBar: Boolean
         get() = prefs.getBoolean("show_bottom_bar", true)
-        set(value) = prefs.edit().putBoolean("show_bottom_bar", value).apply()
+        set(value) = prefs.edit { putBoolean("show_bottom_bar", value) }
 
     fun getCustomAdRules(): List<String> {
         val raw = prefs.getString("custom_ad_rules", "[]") ?: "[]"
@@ -207,7 +209,7 @@ class BrowserPrefs(context: Context) {
             existing.add(cleaned)
             val arr = JSONArray()
             existing.forEach { arr.put(it) }
-            prefs.edit().putString("custom_ad_rules", arr.toString()).apply()
+            prefs.edit { putString("custom_ad_rules", arr.toString()) }
         }
     }
 }
@@ -263,7 +265,7 @@ class BrowserStorage(context: Context) {
                 put("createdAt", item.createdAt)
             })
         }
-        prefs.edit().putString("bookmarks", arr.toString()).apply()
+        prefs.edit { putString("bookmarks", arr.toString()) }
     }
 
     fun isBookmarked(url: String): Boolean {
@@ -280,7 +282,7 @@ class BrowserStorage(context: Context) {
             HistoryIndex.setBookmark(removed.url, removed.title, false)
             false
         } else {
-            val cleanTitle = title.ifBlank { Uri.parse(url).host ?: url }
+            val cleanTitle = title.ifBlank { url.toUri().host ?: url }
             list.add(0, BookmarkItem(cleanTitle, url))
             writeBookmarks(list)
             HistoryIndex.setBookmark(url, cleanTitle, true)
@@ -311,7 +313,7 @@ class BrowserStorage(context: Context) {
         if (url.isEmpty() || url.startsWith("nirvana://") || url.startsWith("about:")) return
         val list = getHistory()
         list.removeAll { it.url == url }
-        val displayTitle = title.ifBlank { Uri.parse(url).host ?: url }
+        val displayTitle = title.ifBlank { url.toUri().host ?: url }
         list.add(0, HistoryItem(displayTitle, url))
         val trimmed = if (list.size > 300) list.subList(0, 300) else list
         writeHistory(trimmed)
@@ -333,11 +335,11 @@ class BrowserStorage(context: Context) {
                 put("visitedAt", item.visitedAt)
             })
         }
-        prefs.edit().putString("history", arr.toString()).apply()
+        prefs.edit { putString("history", arr.toString()) }
     }
 
     fun clearHistory() {
-        prefs.edit().putString("history", "[]").apply()
+        prefs.edit { putString("history", "[]") }
         HistoryIndex.clearHistory()
     }
 
@@ -385,7 +387,7 @@ class BrowserStorage(context: Context) {
                 put("colorHex", item.colorHex)
             })
         }
-        prefs.edit().putString("shortcuts_v2", arr.toString()).apply()
+        prefs.edit { putString("shortcuts_v2", arr.toString()) }
     }
 
     fun inferIconKey(url: String): String = when {
@@ -468,7 +470,7 @@ object SmartSearchService {
         }
         if (fixed.contains("duckduckgo.com/l/") && fixed.contains("uddg=")) {
             try {
-                val uri = Uri.parse(fixed)
+                val uri = fixed.toUri()
                 val target = uri.getQueryParameter("uddg")
                 if (!target.isNullOrBlank()) {
                     return target
@@ -828,7 +830,7 @@ object SmartSearchService {
     }
 
     private fun resultHtml(item: SerpResultItem): String {
-        val uri = try { Uri.parse(item.url) } catch (_: Exception) { null }
+        val uri = try { item.url.toUri() } catch (_: Exception) { null }
         val host = uri?.host.orEmpty()
         val bareHost = host.removePrefix("www.").removePrefix("m.")
         val segments = uri?.pathSegments.orEmpty().filter { it.isNotBlank() }.take(2)
@@ -912,7 +914,7 @@ object SmartSearchService {
                     val url = decodeHtmlBasic(m.group(1) ?: "")
                     val title = cleanTagText(m.group(2) ?: "")
                     if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
-                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        val host = try { url.toUri().host ?: url } catch (_: Exception) { url }
                         list.add(SerpResultItem(title, url, host, ""))
                     }
                 }
@@ -944,7 +946,7 @@ object SmartSearchService {
                     val url = decodeHtmlBasic(m.group(1) ?: "")
                     val title = cleanTagText(m.group(2) ?: "")
                     if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
-                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        val host = try { url.toUri().host ?: url } catch (_: Exception) { url }
                         list.add(SerpResultItem(title, url, host, ""))
                     }
                 }
@@ -976,7 +978,7 @@ object SmartSearchService {
                     val url = decodeHtmlBasic(m.group(1) ?: "")
                     val title = cleanTagText(m.group(2) ?: "")
                     if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
-                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        val host = try { url.toUri().host ?: url } catch (_: Exception) { url }
                         list.add(SerpResultItem(title, url, host, ""))
                     }
                 }
@@ -1016,7 +1018,7 @@ object SmartSearchService {
                     val sm = snippetPattern.matcher(tail)
                     val snippet = if (sm.find()) cleanTagText(sm.group(1) ?: "") else ""
                     val displayUrl = try {
-                        val u = Uri.parse(url)
+                        val u = url.toUri()
                         val host = u.host ?: url
                         val path = u.path?.takeIf { it.length > 1 }?.take(36) ?: ""
                         "$host$path"
@@ -1035,7 +1037,7 @@ object SmartSearchService {
     internal fun unwrapBingRedirectUrl(rawUrl: String): String {
         if (!rawUrl.contains("bing.com/ck/a")) return rawUrl
         return try {
-            val uParam = Uri.parse(rawUrl).getQueryParameter("u") ?: return rawUrl
+            val uParam = rawUrl.toUri().getQueryParameter("u") ?: return rawUrl
             if (uParam.startsWith("a1") && uParam.length > 2) {
                 val b64 = uParam.substring(2)
                 val decoded = String(
@@ -1082,7 +1084,7 @@ object SmartSearchService {
                     val pm = pPattern.matcher(block)
                     val snippet = if (pm.find()) cleanTagText(pm.group(1) ?: "") else ""
                     if (title.isNotEmpty() && href.startsWith("http")) {
-                        val disp = try { Uri.parse(href).host ?: href } catch (_: Exception) { href }
+                        val disp = try { href.toUri().host ?: href } catch (_: Exception) { href }
                         list.add(SerpResultItem(title, href, disp, snippet))
                     }
                 }

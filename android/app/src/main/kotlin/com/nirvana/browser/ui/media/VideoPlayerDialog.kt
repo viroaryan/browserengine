@@ -54,6 +54,8 @@ import com.nirvana.browser.ui.theme.TextRole
 import com.nirvana.browser.ui.theme.Type
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.net.toUri
 
 /**
  * Full-screen player for a page's `<video>` or `<audio>`.
@@ -416,7 +418,7 @@ object VideoPlayerDialog {
 
         /** A media item with a MIME hint for adaptive streams and the page's `<track>` subtitles. */
         private fun progressiveItem(url: String, mimeHint: String? = null): MediaItem {
-            val path = Uri.parse(url).path?.lowercase() ?: ""
+            val path = url.toUri().path?.lowercase() ?: ""
             val hint = mimeHint?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             val mime = when {
                 hint.contains("mpegurl") || path.endsWith(".m3u8") || url.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
@@ -450,7 +452,7 @@ object VideoPlayerDialog {
                         low.contains(".ttml") || low.contains(".xml") -> MimeTypes.APPLICATION_TTML
                         else -> MimeTypes.TEXT_VTT
                     }
-                    add(MediaItem.SubtitleConfiguration.Builder(Uri.parse(src))
+                    add(MediaItem.SubtitleConfiguration.Builder(src.toUri())
                         .setMimeType(subMime)
                         .setLanguage(t.optString("lang").ifBlank { null })
                         .setLabel(t.optString("label").ifBlank { null })
@@ -599,7 +601,7 @@ object VideoPlayerDialog {
 
             dialog.setContentView(dialogRoot)
             dialog.window?.apply {
-                setBackgroundDrawable(ColorDrawable(Color.BLACK))
+                setBackgroundDrawable(Color.BLACK.toDrawable())
                 addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 WindowCompat.setDecorFitsSystemWindows(this, false)
@@ -904,7 +906,7 @@ object VideoPlayerDialog {
 
     private fun openExternally(activity: Activity, mediaUrl: String) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(mediaUrl), "video/*")
+            setDataAndType(mediaUrl.toUri(), "video/*")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
