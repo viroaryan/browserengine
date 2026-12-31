@@ -20,6 +20,11 @@ use priti12::{Value, Vm};
 use nirvana_net::cache::{Lookup, ResourceCache, is_public_cacheable};
 use nirvana_net::cookie::CookieJar;
 use nirvana_net::security::Origin;
+use nirvana_net::web_security::{
+    cors_needs_preflight, is_cors_safelisted_method, is_cors_safelisted_request_header, CorsEvaluator, CorsRequest,
+    CorsResponseHeaders, CredentialsMode,
+};
+use std::time::Instant;
 use nirvana_net::HttpHandler;
 use nirvana_url::Url;
 
@@ -36,7 +41,111 @@ pub type RequestFilter = Rc<dyn Fn(&Url, &str) -> bool>;
 struct Finished {
     id: u32,
     store_cookies: bool,
+    cors: CorsCtx,
     result: Result<nirvana_net::Response, String>,
+}
+
+/// Fetch's request mode: how a request may read an answer from another origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Cors,
+    NoCors,
+    SameOrigin,
+}
+
+/// What the CORS checks need to know about a request (Fetch §4.8, §4.9).
+#[derive(Clone, Debug)]
+struct CorsCtx {
+    page_origin: Option<Origin>,
+    /// The `Origin` serialisation ("null" for an opaque page origin).
+    origin: String,
+    mode: Mode,
+    /// `credentials: "include"` (or `withCredentials`).
+    include: bool,
+    method: String,
+    /// The page's own request headers (not Cookie, Origin or Referer).
+    author_headers: Vec<(String, String)>,
+    request_url: Url,
+}
+
+impl CorsCtx {
+    fn request(&self, url: &Url) -> CorsRequest {
+        CorsRequest {
+            origin: self.origin.clone(),
+            url: url.as_str(),
+            method: self.method.clone(),
+            headers: self.author_headers.clone(),
+            credentials: if self.include { CredentialsMode::Include } else { CredentialsMode::SameOrigin },
+        }
+    }
+
+    fn cross_origin(&self, url: &Url) -> bool {
+        !self.page_origin.as_ref().is_some_and(|o| o.is_same_origin(&Origin::from_url(url)))
+    }
+}
+
+/// The answer as the page may see it: checked against CORS when it came from another
+/// origin (only exposed headers kept), opaque for `no-cors`. Returns it with its
+/// `Response.type`.
+fn apply_cors(
+    ctx: &CorsCtx,
+    eval: &Mutex<CorsEvaluator>,
+    request_url: &Url,
+    mut resp: nirvana_net::Response,
+) -> Result<(nirvana_net::Response, &'static str), String> {
+    let landed = resp.final_url.as_deref().and_then(|u| Url::parse(u).ok()).unwrap_or_else(|| request_url.clone());
+    if !ctx.cross_origin(&landed) {
+        return Ok((resp, "basic"));
+    }
+    match ctx.mode {
+        Mode::SameOrigin => Err("a same-origin request reached another origin".into()),
+        Mode::NoCors => {
+            let mut opaque = nirvana_net::Response::ok(Vec::new(), None);
+            opaque.status = 0;
+            opaque.headers.clear();
+            opaque.raw_headers.clear();
+            opaque.mime_type = None;
+            opaque.final_url = None;
+            Ok((opaque, "opaque"))
+        }
+        Mode::Cors => {
+            let allowed = CorsResponseHeaders::from_headers(&resp.raw_headers);
+            let ev = eval.lock().unwrap_or_else(|p| p.into_inner());
+            match ev.validate_actual_response(&ctx.request(&landed), &allowed, &resp.raw_headers) {
+                Ok(exposed) => {
+                    resp.headers.retain(|k, _| exposed.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)));
+                    resp.raw_headers = exposed;
+                    Ok((resp, "cors"))
+                }
+                Err(e) => Err(format!("blocked by CORS policy ({e:?})")),
+            }
+        }
+    }
+}
+
+/// Sends the CORS preflight (`OPTIONS`) a non-simple cross-origin request needs, unless
+/// the preflight cache already covers it. Runs on the request's worker thread.
+fn preflight(http: &HttpHandler, eval: &Mutex<CorsEvaluator>, ctx: &CorsCtx, url: &Url) -> Result<(), String> {
+    let req = ctx.request(url);
+    let Some(pf) = eval.lock().unwrap_or_else(|p| p.into_inner()).prepare_preflight(&req, Instant::now()) else {
+        return Ok(());
+    };
+    let mut headers = vec![
+        ("Origin".to_string(), pf.origin.clone()),
+        ("Access-Control-Request-Method".to_string(), pf.access_control_request_method.clone()),
+    ];
+    if !pf.access_control_request_headers.is_empty() {
+        headers.push(("Access-Control-Request-Headers".to_string(), pf.access_control_request_headers.join(",")));
+    }
+    let resp = http.request("OPTIONS", url, &headers, None, 64 * 1024).map_err(|e| format!("CORS preflight failed: {e}"))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("CORS preflight answered HTTP {}", resp.status));
+    }
+    let allowed = CorsResponseHeaders::from_headers(&resp.raw_headers);
+    eval.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .validate_preflight(&req, &allowed, Instant::now())
+        .map_err(|e| format!("blocked by CORS policy ({e:?})"))
 }
 
 /// Shared state between the JS-facing native functions and the runtime's pump.
@@ -56,6 +165,8 @@ pub struct NetBridge {
     pub(crate) ws: WsBridge,
     /// `EventSource` streams, pumped with the rest.
     pub(crate) sse: crate::sse::SseBridge,
+    /// CORS checks and the preflight cache, shared with the worker threads.
+    cors: Arc<Mutex<CorsEvaluator>>,
 }
 
 struct Pending {
@@ -65,6 +176,7 @@ struct Pending {
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
     store_cookies: bool,
+    cors: CorsCtx,
 }
 
 impl NetBridge {
@@ -78,6 +190,7 @@ impl NetBridge {
             queued: Rc::new(RefCell::new(Vec::new())),
             done: Arc::new(Mutex::new(Vec::new())),
             sse: crate::sse::SseBridge::new(filter.clone(), current_url.clone(), cookie_jar.clone()),
+            cors: Arc::new(Mutex::new(CorsEvaluator::new())),
             cookie_jar,
             current_url: current_url.clone(),
             filter,
@@ -138,7 +251,8 @@ impl NetBridge {
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
         let has_cookie = p.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
-        let cache_get = p.method == "GET" && !has_auth;
+        let needs_preflight = p.cors.mode == Mode::Cors && p.cors.cross_origin(&p.url) && cors_needs_preflight(&p.cors.request(&p.url));
+        let cache_get = p.method == "GET" && !has_auth && !needs_preflight;
         // A fresh stored copy answers at once. A stale one with a validator is revalidated
         // (`If-None-Match` / `If-Modified-Since`), so an unchanged file costs a 304 instead of
         // a second download. When the page sets its own validators, its 304 goes to it.
@@ -150,7 +264,7 @@ impl NetBridge {
             match c.lookup(&p.url.as_str()) {
                 Lookup::Fresh(resp) if !has_cookie || is_public_cacheable(&resp) => {
                     if let Ok(mut q) = self.done.lock() {
-                        q.push(Finished { id: p.id, store_cookies: false, result: Ok(resp) });
+                        q.push(Finished { id: p.id, store_cookies: false, cors: p.cors, result: Ok(resp) });
                     }
                     return;
                 }
@@ -167,10 +281,17 @@ impl NetBridge {
         }
         let done = self.done.clone();
         let http = self.http.clone();
+        let cors_eval = self.cors.clone();
         let spawned = std::thread::Builder::new()
             .name("nirvana-fetch".into())
             .spawn(move || {
                 let url_key = p.url.as_str();
+                if needs_preflight && let Err(e) = preflight(&http, &cors_eval, &p.cors, &p.url) {
+                    if let Ok(mut q) = done.lock() {
+                        q.push(Finished { id: p.id, store_cookies: false, cors: p.cors, result: Err(e) });
+                    }
+                    return;
+                }
                 let mut result = if validators.is_empty() {
                     http.request(&p.method, &p.url, &p.headers, p.body.clone(), MAX_BODY_BYTES)
                 } else {
@@ -208,7 +329,7 @@ impl NetBridge {
                     c.insert(url_key, resp.clone());
                 }
                 if let Ok(mut q) = done.lock() {
-                    q.push(Finished { id: p.id, store_cookies: p.store_cookies, result });
+                    q.push(Finished { id: p.id, store_cookies: p.store_cookies, cors: p.cors, result });
                 }
             });
         if spawned.is_err() {
@@ -249,12 +370,13 @@ impl NetBridge {
         let done_fn = global_get(vm, "__nirvanaHttpDone");
         for f in finished {
             self.in_flight.set(self.in_flight.get().saturating_sub(1));
-            let (resp_val, err_val) = match f.result {
-                Ok(resp) => {
-                    if f.store_cookies {
+            let req_url = f.cors.request_url.clone();
+            let (resp_val, err_val) = match f.result.and_then(|r| apply_cors(&f.cors, &self.cors, &req_url, r)) {
+                Ok((resp, kind)) => {
+                    if f.store_cookies && kind == "basic" {
                         self.store_response_cookies(&resp);
                     }
-                    (response_to_js(vm, &resp), Value::Null)
+                    (response_to_js(vm, &resp, kind), Value::Null)
                 }
                 Err(e) => (Value::Null, js_str(&e)),
             };
@@ -288,7 +410,7 @@ impl NetBridge {
     }
 }
 
-fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
+fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response, kind: &str) -> Value {
     let mut headers = Vec::new();
     for (k, v) in &resp.raw_headers {
         if k == "set-cookie" || k == "set-cookie2" {
@@ -316,6 +438,7 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
             ("headers", headers),
             ("body", js_str(&String::from_utf8_lossy(&resp.body))),
             ("bin", bin),
+            ("type", js_str(kind)),
         ],
     )
 }
@@ -332,7 +455,7 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
     crate::sse::install_sse(vm, bridge.sse.clone());
     // __nirvanaHttpStart(method, url, headers[[k,v]], body|null, credentials) -> id
     let async_bridge = bridge.clone();
-    let start_fn = host_fn(vm, "__nirvanaHttpStart", 5, move |vm, _this, args, _| {
+    let start_fn = host_fn(vm, "__nirvanaHttpStart", 6, move |vm, _this, args, _| {
         let bridge = &async_bridge;
         let pending = build_request(vm, bridge, args)?;
         let id = pending.id;
@@ -348,15 +471,24 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
     // `async = false`: the request runs on this thread and the script waits for it, as
     // the XHR standard says. Throws on a network error.
     let sync_bridge = bridge.clone();
-    let sync_fn = host_fn(vm, "__nirvanaHttpSync", 5, move |vm, _this, args, _| {
+    let sync_fn = host_fn(vm, "__nirvanaHttpSync", 6, move |vm, _this, args, _| {
         let bridge = &sync_bridge;
         let p = build_request(vm, bridge, args)?;
-        match bridge.http.request(&p.method, &p.url, &p.headers, p.body, MAX_BODY_BYTES) {
-            Ok(resp) => {
-                if p.store_cookies {
+        let needs_preflight = p.cors.mode == Mode::Cors && p.cors.cross_origin(&p.url) && cors_needs_preflight(&p.cors.request(&p.url));
+        if needs_preflight && let Err(e) = preflight(&bridge.http, &bridge.cors, &p.cors, &p.url) {
+            return Err(vm.type_error(&format!("NetworkError: {e}")));
+        }
+        let result = bridge
+            .http
+            .request(&p.method, &p.url, &p.headers, p.body, MAX_BODY_BYTES)
+            .map_err(|e| e.to_string())
+            .and_then(|r| apply_cors(&p.cors, &bridge.cors, &p.url, r));
+        match result {
+            Ok((resp, kind)) => {
+                if p.store_cookies && kind == "basic" {
                     bridge.store_response_cookies(&resp);
                 }
-                Ok(response_to_js(vm, &resp))
+                Ok(response_to_js(vm, &resp, kind))
             }
             Err(e) => Err(vm.type_error(&format!("NetworkError: {e}"))),
         }
@@ -443,11 +575,40 @@ fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pend
             return Err(vm.type_error("Failed to fetch: request body too large"));
         }
         let credentials = arg_str(vm, args, 4)?;
+        let mode = match arg_str(vm, args, 5).unwrap_or_default().as_str() {
+            "no-cors" => Mode::NoCors,
+            "same-origin" => Mode::SameOrigin,
+            _ => Mode::Cors,
+        };
 
         let page_origin = Url::parse(&page_url).ok().map(|u| Origin::from_url(&u));
         let req_origin = Origin::from_url(&url);
         let same_origin = page_origin.as_ref().is_some_and(|o| o.is_same_origin(&req_origin));
         let send_cookies = credentials != "omit" && same_origin;
+        if !same_origin {
+            match mode {
+                Mode::SameOrigin => {
+                    return Err(vm.type_error("Failed to fetch: mode is \"same-origin\" but the URL's origin is not the same"));
+                }
+                // A no-cors request is limited to what a plain form or image could send.
+                Mode::NoCors => {
+                    if !is_cors_safelisted_method(&method) {
+                        return Err(vm.type_error(&format!("Failed to fetch: '{method}' is unsupported in no-cors mode")));
+                    }
+                    headers.retain(|(k, v)| is_cors_safelisted_request_header(k, v));
+                }
+                Mode::Cors => {}
+            }
+        }
+        let cors = CorsCtx {
+            origin: page_origin.as_ref().filter(|o| !o.is_opaque()).map_or_else(|| "null".to_string(), Origin::as_string),
+            page_origin: page_origin.clone(),
+            mode,
+            include: credentials == "include",
+            method: method.to_ascii_uppercase(),
+            author_headers: headers.clone(),
+            request_url: url.clone(),
+        };
 
         if send_cookies {
             let jar_rc = bridge.cookie_jar.borrow().clone();
@@ -467,7 +628,7 @@ fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pend
         let id = bridge.next_id.get();
         bridge.next_id.set(id + 1);
         bridge.started.set(bridge.started.get() + 1);
-        Ok(Pending { id, method, url, headers, body, store_cookies: send_cookies })
+        Ok(Pending { id, method, url, headers, body, store_cookies: send_cookies, cors })
     }
 }
 

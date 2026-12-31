@@ -177,9 +177,23 @@ Tests: nirvana_js/tests/url_reflection_test.rs (3).
   non-`text/event-stream` closes for good. Request filter applies; cookies only
   same-origin or `withCredentials`; cross-origin needs CORS (ACAO, +ACAC with
   credentials). Threads stop when the page's runtime is dropped.
-- Found: `fetch()`/XHR do not enforce CORS on cross-origin responses (cookies are kept
-  same-origin, but bodies are readable). Security follow-up.
+- Found: `fetch()`/XHR did not enforce CORS on cross-origin responses: fixed in round 11.
 Tests: nirvana_js/tests/event_source_test.rs (4), sse chunked unit test, CORS unit test.
+
+## Round 11 (Dec 31)
+- CORS for `fetch()` and XHR, using `web_security::CorsEvaluator` (test-only before).
+  `nirvana_js/src/net.rs`: each request carries a `CorsCtx` (page origin, mode, credentials,
+  the page's own headers). Cross-origin answers are checked when they arrive
+  (`apply_cors`, also for a same-origin request that redirected away): allowed ones keep
+  only safelisted and exposed headers (`type: "cors"`), refused ones reject with
+  TypeError / XHR error. Non-simple requests send an `OPTIONS` preflight first on the
+  worker thread (`preflight`, cached by the evaluator per Access-Control-Max-Age); a
+  refused preflight means the real request is never sent. `mode: "no-cors"` allows only
+  GET/HEAD/POST with safelisted headers and gives an opaque answer (status 0, no headers
+  or body); `mode: "same-origin"` refuses other origins. Cookies stay same-origin as
+  before; Set-Cookie is stored only from same-origin answers. JS passes the mode as the
+  6th argument of `__nirvanaHttpStart` / `__nirvanaHttpSync`.
+Tests: nirvana_js/tests/cors_test.rs (5).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

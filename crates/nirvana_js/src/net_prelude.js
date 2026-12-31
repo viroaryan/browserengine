@@ -15,8 +15,8 @@
     enumerable: false
   });
 
-  function send(method, url, headers, body, credentials, cb) {
-    var id = start(method, url, headers, body, credentials);
+  function send(method, url, headers, body, credentials, mode, cb) {
+    var id = start(method, url, headers, body, credentials, mode);
     waiting[id] = cb;
     return id;
   }
@@ -313,11 +313,12 @@
       var settled = false;
       var id;
       try {
-        id = send(req.method, req.url, req.headers._pairs(), req._body, req.credentials, function (resp, err) {
+        id = send(req.method, req.url, req.headers._pairs(), req._body, req.credentials, req.mode, function (resp, err) {
           if (settled) return;
           settled = true;
           if (err || !resp) { reject(new TypeError('Failed to fetch' + (err ? ': ' + err : ''))); return; }
-          var r = new Response(resp.bin ? null : resp.body, { status: resp.status, headers: resp.headers, url: resp.url || req.url, _bin: resp.bin || null });
+          var r = new Response(resp.bin ? null : resp.body, { status: resp.status, headers: resp.headers, url: resp.type === 'opaque' ? '' : (resp.url || req.url), _bin: resp.bin || null, type: resp.type });
+          if (resp.type === 'opaque') { r.ok = false; r.statusText = ''; }
           r.redirected = !!resp.url && resp.url !== req.url;
           resolve(r);
         });
@@ -441,13 +442,13 @@
       if (this._sync && typeof g.__nirvanaHttpSync === 'function') {
         // A synchronous request: send() returns only once the response is in.
         var resp = null, failure = null;
-        try { resp = g.__nirvanaHttpSync(this._method, this._url, headers._pairs(), payload, cred); }
+        try { resp = g.__nirvanaHttpSync(this._method, this._url, headers._pairs(), payload, cred, 'cors'); }
         catch (err) { failure = err; }
         settle(resp, failure);
         if (failure) throw new DOMException('Failed to execute \'send\' on \'XMLHttpRequest\': ' + String(failure && failure.message || failure), 'NetworkError');
         return;
       }
-      this._id = send(this._method, this._url, headers._pairs(), payload, cred, settle);
+      this._id = send(this._method, this._url, headers._pairs(), payload, cred, 'cors', settle);
     } catch (e) {
       if (this._sync) throw e;
       this.readyState = 4; this.status = 0;
@@ -474,7 +475,7 @@
   if (typeof g.navigator === 'object' && g.navigator) {
     try {
       g.navigator.sendBeacon = function (url, data) {
-        try { send('POST', String(url), [], data == null ? null : requestBody(data, null), 'same-origin', function () {}); return true; }
+        try { send('POST', String(url), [], data == null ? null : requestBody(data, null), 'same-origin', 'no-cors', function () {}); return true; }
         catch (e) { return false; }
       };
     } catch (e) {}
