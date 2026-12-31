@@ -81,3 +81,24 @@ is off. The first debug run: 3,522 pass, 1 fail, 4 test files aborted.
 - Lint left for round 4: 52 hard-coded or concatenated UI strings (not translatable), 26
   unused resources (for the dead-code stream), 10 outdated AndroidX/media3 versions,
   target SDK 35 (Play needs 36 for updates from 31 Aug 2026), and small layout ones.
+
+## Round 4: Android toolchain, target SDK, libraries
+
+- Google Play requires target API 36 for new apps and updates since 31 Aug 2026; the
+  app targeted 35. Now `targetSdk = 36`, `compileSdk = 37` (AndroidX core 1.20 needs it).
+- AGP 8.5.1 → 9.5.3 with built-in Kotlin: the `org.jetbrains.kotlin.android` plugin and
+  `kotlinOptions` are gone (`kotlin { compilerOptions { allWarningsAsErrors } }`), the
+  custom source sets were the defaults and are removed, and
+  `android.suppressUnsupportedCompileSdk` is no longer needed. Gradle wrapper 9.9.4.
+- Libraries: core-ktx 1.20.0, appcompat 1.8.0, material 1.14.0, constraintlayout 2.2.2,
+  media3 1.6.1 → 1.11.2. Compiles with 0 warnings; on-device playback not tested here.
+- `SHOW_IMPLICIT` (deprecated in API 37) → explicit keyboard requests (user-initiated).
+- Lint: 48 newer KTX hints applied (`toUri`, `prefs.edit {}` (still `apply()`),
+  `isVisible`, `createBitmap`, `scale`, `toDrawable`); layout and on-screen text now
+  come from `strings.xml` (translatable); design-time placeholders use `tools:text`.
+  The lint step is now blocking for lint errors.
+
+| Android lint | Round 3 start | After round 4 |
+|---|---|---|
+| errors | 0 | 0 |
+| warnings | 117 | 36 (26 unused resources for the dead-code stream, 6 layout-structure, `sheet_list.xml` text, target 37 not adopted) |
