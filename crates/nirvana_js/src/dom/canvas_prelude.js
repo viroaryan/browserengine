@@ -275,6 +275,9 @@
     var c0 = line.charAt(0);
     if ((c0 === 'F' || c0 === 'S' || c0 === 'T' || c0 === 'I') && line.charAt(1) === ' ') {
       var st = ctx._st;
+      // ... and the filter in force (`G <css filter>`).
+      var gl = 'G ' + esc(String(st.filter));
+      if (r.lastFilter !== gl) { r.ops.push(gl); r.lastFilter = gl; }
       var h = 'H ' + fmt(st.shadowBlur) + ' ' + esc(String(st.shadowColor)) + ' ' + fmt(st.shadowOffsetX) + ' ' + fmt(st.shadowOffsetY);
       if (r.lastShadow !== h) { r.ops.push(h); r.lastShadow = h; }
     }
@@ -352,7 +355,7 @@
     // An opaque fill over the whole canvas hides everything drawn before it.
     if (s.comp === 'source-over' && s.alpha >= 1 && typeof s.fill === 'string' && s.m.join() === '1,0,0,1,0,0' &&
         x <= 0 && y <= 0 && x + w >= r.w && y + h >= r.h && !/rgba|hsla|transparent|#[0-9a-f]{4}\b|#[0-9a-f]{8}\b|\//i.test(s.fill)) {
-      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H'; });
+      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H' || l.charAt(0) === 'G'; });
     }
     rec(this, 'F ' + common(this) + ' ' + styleToken(s.fill, s.m) + ' nonzero ' + rectPath(this, x, y, w, h));
   };
@@ -366,7 +369,7 @@
     if (!finite(x, y, w, h)) return;
     var r = this._rec;
     if (this._st.m.join() === '1,0,0,1,0,0' && x <= 0 && y <= 0 && x + w >= r.w && y + h >= r.h) {
-      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H'; });
+      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H' || l.charAt(0) === 'G'; });
       r.dirty = true;
       return;
     }
@@ -374,13 +377,25 @@
   };
   C.reset = function () {
     this._st = defaultState(); this._stack = []; this._path = [];
-    this._rec.ops = []; this._rec.lastShadow = undefined; this._rec.dirty = true;
+    this._rec.ops = []; this._rec.lastShadow = undefined; this._rec.lastFilter = undefined; this._rec.dirty = true;
   };
 
+  // letterSpacing in px: a px, em or rem length (em against the context's font size).
+  function spacingPx(ctx) {
+    var mm = /^(-?(?:\d+\.?\d*|\.\d+))(px|em|rem)?$/.exec(String(ctx._st.letterSpacing).trim());
+    if (!mm) return 0;
+    var n = +mm[1];
+    if (mm[2] === 'em') n *= parseFont(ctx._st.font).size;
+    else if (mm[2] === 'rem') n *= 16;
+    return isFinite(n) ? n : 0;
+  }
+  function spacedWidth(ctx, text) {
+    return measure(ctx._st.font, text) + spacingPx(ctx) * Array.from(text).length;
+  }
   function textOp(ctx, kind, text, x, y, maxWidth) {
     if (!finite(x, y)) return;
     var s = ctx._st, m = mul(s.m, [1, 0, 0, 1, +x, +y]);
-    var w = measure(s.font, text), f = parseFont(s.font);
+    var w = spacedWidth(ctx, text), f = parseFont(s.font);
     var scaleX = 1;
     if (maxWidth !== undefined && isFinite(maxWidth) && maxWidth > 0 && w > maxWidth) scaleX = maxWidth / w;
     var align = s.align;
@@ -399,12 +414,13 @@
     m = mul(m, [scaleX, 0, 0, 1, dx, dy]);
     var style = kind === 'fill' ? s.fill : s.stroke;
     rec(ctx, 'T ' + common(ctx) + ' ' + styleToken(style, s.m) + ' ' + m.map(fmt).join(',') + ' ' +
-      esc(f.family) + ' ' + f.weight + ' ' + (f.italic ? 1 : 0) + ' ' + fmt(f.size) + ' ' + esc(text));
+      esc(f.family) + ' ' + f.weight + ' ' + (f.italic ? 1 : 0) + ' ' + fmt(f.size) + ' ' + esc(text) + ' ' + fmt(spacingPx(ctx)) +
+      ' ' + fmt(kind === 'stroke' ? s.lw : 0));
   }
   C.fillText = function (t, x, y, mw) { textOp(this, 'fill', String(t), x, y, mw); };
   C.strokeText = function (t, x, y, mw) { textOp(this, 'stroke', String(t), x, y, mw); };
   C.measureText = function (text) {
-    var f = parseFont(this._st.font), w = measure(this._st.font, String(text));
+    var f = parseFont(this._st.font), w = spacedWidth(this, String(text));
     var asc = f.size * 0.8, desc = f.size * 0.2;
     return {
       width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w,
@@ -701,8 +717,9 @@
     set: function (v) { this._st.smoothing = !!v; },
     configurable: true, enumerable: true
   });
-  prop('filter', 'filter');
-  prop('letterSpacing', 'letterSpacing');
+  prop('filter', 'filter', function (v) { return typeof v === 'string'; });
+  // A letterSpacing that isn't a length is ignored (the old value stays).
+  prop('letterSpacing', 'letterSpacing', function (v) { return /^\s*-?(?:\d+\.?\d*|\.\d+)(px|em|rem)\s*$/.test(String(v)); });
   prop('fontKerning', 'fontKerning');
   prop('imageSmoothingQuality', 'smoothQuality');
 
@@ -748,7 +765,7 @@
         if (r) {
           r[name === 'width' ? 'w' : 'h'] = v;
           // Setting either dimension clears the bitmap and resets the context state.
-          r.ops = []; r.lastShadow = undefined; r.dirty = true;
+          r.ops = []; r.lastShadow = undefined; r.lastFilter = undefined; r.dirty = true;
           if (r.ctx) { r.ctx._st = defaultState(); r.ctx._stack = []; r.ctx._path = []; }
         }
       }, configurable: true, enumerable: true

@@ -54,6 +54,7 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
     let mut clips: Vec<Option<Mask>> = Vec::new();
     let mut clip: Option<Mask> = None;
     let mut shadow: Option<CanvasShadow> = None;
+    let mut filter: Option<Vec<crate::filters::FilterOp>> = None;
 
     for line in ops.lines() {
         let mut f = line.split(' ');
@@ -88,17 +89,43 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
             Some("H") => {
                 shadow = CanvasShadow::parse(&mut f, scale);
             }
+            Some("G") => {
+                // `ctx.filter`: a CSS filter list, or none (also for one that doesn't parse).
+                let css = f.next().map(decode).unwrap_or_default();
+                let css = css.trim();
+                filter = if css.is_empty() || css.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    crate::filters::parse_filter_chain(css).ok().filter(|ops| !ops.is_empty())
+                };
+            }
             Some("F" | "S" | "T" | "I") => {
-                if let Some(sh) = &shadow {
-                    // The shape is drawn alone, its alpha blurred, tinted and offset into
-                    // the shadow, which goes down first (HTML canvas §4.12.5.1.18).
-                    if let Some(mut layer) = Pixmap::new(pw, ph) {
-                        draw_op(&mut layer, line, images, base, scale, None, true);
-                        let blend = blend_mode(line.split(' ').nth(2));
-                        sh.cast(&mut pixmap, &layer, blend, clip.as_ref());
+                if shadow.is_none() && filter.is_none() {
+                    draw_op(&mut pixmap, line, images, base, scale, clip.as_ref(), false);
+                    continue;
+                }
+                // The shape is drawn alone, filtered, and its shadow (its alpha blurred,
+                // tinted and offset) goes down first (HTML canvas §4.12.5.1.18).
+                let Some(mut layer) = Pixmap::new(pw, ph) else { continue };
+                draw_op(&mut layer, line, images, base, scale, None, true);
+                if let Some(ops) = &filter {
+                    let mut buf = crate::filters::RgbaBuffer::from_vec(pw, ph, pixmap_to_decoded_image(&layer).rgba_pixels);
+                    crate::filters::apply_filter_chain(&mut buf, ops);
+                    match straight_to_pixmap(pw, ph, &buf.pixels) {
+                        Some(p) => layer = p,
+                        None => continue,
                     }
                 }
-                draw_op(&mut pixmap, line, images, base, scale, clip.as_ref(), false);
+                let blend = blend_mode(line.split(' ').nth(2));
+                if let Some(sh) = &shadow {
+                    sh.cast(&mut pixmap, &layer, blend, clip.as_ref());
+                }
+                if filter.is_some() {
+                    let paint = PixmapPaint { blend_mode: blend, ..PixmapPaint::default() };
+                    pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), clip.as_ref());
+                } else {
+                    draw_op(&mut pixmap, line, images, base, scale, clip.as_ref(), false);
+                }
             }
             // putImageData: `D x y w h <base64 straight RGBA>` replaces those pixels as they
             // are, untouched by the transform, clip, globalAlpha and compositing.
@@ -211,7 +238,9 @@ fn draw_op(pixmap: &mut Pixmap, line: &str, images: &ImageMap, base: Transform, 
             let italic = f.next() == Some("1");
             let size = num(f.next());
             let text = f.next().map(decode).unwrap_or_default();
-            let fill = TextFill { token, images, base };
+            let spacing = num(f.next());
+            let stroke_width = num(f.next()).max(0.0);
+            let fill = TextFill { token, images, base, spacing, stroke_width };
             draw_text(pixmap, base.pre_concat(m), &fill, alpha, blend, &family, weight, italic, size, &text, clip);
         }
         Some("I") => {
@@ -681,6 +710,10 @@ struct TextFill<'a> {
     token: &'a str,
     images: &'a ImageMap,
     base: Transform,
+    /// `letterSpacing` in px, added after each character.
+    spacing: f32,
+    /// `strokeText`'s line width; 0 for `fillText`.
+    stroke_width: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -715,12 +748,30 @@ fn draw_text(
         .filter(|f| !f.is_empty())
         .collect();
     let font = nirvana_font::resolve_font(&families, weight, italic);
-    let width = nirvana_font::measure_run(&font, text, size, 0.0);
-    let tw = (width.ceil() as u32 + 4).min(8192);
-    let th = ((size * 1.6).ceil() as u32 + 2).min(4096);
+    let width = nirvana_font::measure_run(&font, text, size, fill.spacing).max(0.0);
+    // strokeText outlines the glyphs: the ring between their coverage grown and shrunk
+    // by half the line width (drawn with room for it on every side).
+    let pad = if fill.stroke_width > 0.0 { (fill.stroke_width / 2.0).ceil().min(64.0) } else { 0.0 };
+    let tw = (width.ceil() as u32 + 4 + 2 * pad as u32).min(8192);
+    let th = ((size * 1.6).ceil() as u32 + 2 + 2 * pad as u32).min(4096);
     let mut layer = crate::canvas::Canvas::new(tw, th);
     let opaque = Rgba::new(color.r, color.g, color.b, color.a);
-    layer.draw_text(&font, text, 0.0, 0.0, size, opaque, 0.0, false, false);
+    layer.draw_text(&font, text, pad, pad, size, opaque, fill.spacing, false, false);
+    let m = m.pre_translate(-pad, -pad);
+    if fill.stroke_width > 0.0 {
+        use crate::filters::{FeMorphology, MorphologyOp, RgbaBuffer};
+        let half = fill.stroke_width / 2.0;
+        let mut grown = RgbaBuffer::from_vec(tw, th, layer.pixels.clone());
+        FeMorphology { op: MorphologyOp::Dilate, radius_x: half.ceil() as u32, radius_y: half.ceil() as u32 }.apply(&mut grown);
+        let mut shrunk = RgbaBuffer::from_vec(tw, th, layer.pixels.clone());
+        FeMorphology { op: MorphologyOp::Erode, radius_x: half.floor() as u32, radius_y: half.floor() as u32 }.apply(&mut shrunk);
+        for (i, px) in layer.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[3] = grown.pixels[i * 4 + 3].saturating_sub(shrunk.pixels[i * 4 + 3]);
+            if px[3] > 0 {
+                px[..3].copy_from_slice(&[opaque.r, opaque.g, opaque.b]);
+            }
+        }
+    }
     let Some(src) = straight_to_pixmap(tw, th, &layer.pixels) else { return };
     if solid.is_some() {
         let paint = PixmapPaint {

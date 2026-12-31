@@ -447,7 +447,19 @@ nirvana_layout/tests/input_layout_test.rs (+1, one updated).
 - Text with a pattern fill was not drawn and gradient text used the first stop's colour:
   `draw_text` now fills the gradient or pattern through the glyphs' coverage.
 Tests: nirvana_android/tests/canvas_shadow_test.rs (4).
-Still open on canvas: `filter`, `letterSpacing`, `wordSpacing` (stored, not drawn).
+
+## Round 27 (Dec 31)
+- `ctx.filter` was stored and never drawn. A `G <css filter>` op now goes before draws
+  when it changes; `canvas2d` draws the op alone, runs `filters::parse_filter_chain` /
+  `apply_filter_chain` (blur, grayscale, drop-shadow, ...) on it, casts the shadow from
+  the filtered result, then composites it. `none` or an unparsable string draws plainly.
+- `letterSpacing` was stored and ignored: it now widens `measureText()` and drawn text
+  (px, em, rem; a non-length is ignored).
+- `strokeText()` filled the glyphs like `fillText()`. It now draws their outline: the
+  ring between the glyph coverage dilated by ceil(lineWidth/2) and eroded by
+  floor(lineWidth/2) (`filters::FeMorphology`), in the stroke style.
+Tests: canvas_shadow_test.rs (+3).
+Still open on canvas: `wordSpacing`, `fontKerning` and `fontStretch` are stored only.
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
