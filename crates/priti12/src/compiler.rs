@@ -6237,3 +6237,55 @@ fn always_sets_completion(s: &Stmt) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod lazy_tests {
+    use std::rc::Rc;
+
+    fn compile(src: &str) -> Rc<super::FunctionCode> {
+        let p = crate::parser::parse_script(src).expect("parses");
+        super::compile_script_with_source(&p, None, Rc::from(src)).expect("compiles")
+    }
+
+    /// Plain functions wait for their first call; ones that run where they stand, arrows,
+    /// generators and code without its source kept are compiled at once.
+    #[test]
+    fn which_functions_wait() {
+        let top = compile("function a() { return 1; } var b = function () {}; (function c() {})(); !function d() {}(); var e = () => 1; function* g() {}");
+        let mut lazy: Vec<(String, bool)> = top.functions.iter().map(|f| (f.name.to_string(), f.lazy.is_some())).collect();
+        lazy.sort();
+        let want = [("a", true), ("b", true), ("c", false), ("d", false), ("e", false), ("g", false)];
+        let want: Vec<(String, bool)> = want.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+        assert_eq!(lazy, want);
+        let p = crate::parser::parse_script("function a() {}").expect("parses");
+        let no_src = super::compile_script(&p).expect("compiles");
+        assert!(no_src.functions[0].lazy.is_none());
+    }
+
+    /// The first `materialize` compiles the body once; a fresh copy gets code of its own.
+    #[test]
+    fn materialize_compiles_once() {
+        let top = compile("function a(x) { return x + 1; }");
+        let f = &top.functions[0];
+        assert!(f.code.is_empty() && f.length == 1 && &*f.name == "a");
+        let c1 = super::materialize(f).expect("compiles");
+        let c2 = super::materialize(f).expect("compiles");
+        assert!(Rc::ptr_eq(&c1, &c2));
+        assert!(!c1.code.is_empty() && c1.lazy.is_none());
+        let copy = top.fresh_copy();
+        let c3 = super::materialize(&copy.functions[0]).expect("compiles");
+        assert!(!Rc::ptr_eq(&c1, &c3));
+        assert_eq!(c1.code.len(), c3.code.len());
+    }
+
+    /// Sibling functions defined in one unchanged scope share one snapshot of it.
+    #[test]
+    fn siblings_share_their_scope_snapshot() {
+        let top = compile("(function () { var M = {}; M[0] = function () { return M; }; M[1] = function () { return M; }; })();");
+        let iife = &top.functions[0];
+        assert!(iife.lazy.is_none());
+        let envs: Vec<_> = iife.functions.iter().filter_map(|f| f.lazy.as_ref().map(|l| Rc::clone(&l.env))).collect();
+        assert_eq!(envs.len(), 2);
+        assert!(Rc::ptr_eq(&envs[0], &envs[1]));
+    }
+}

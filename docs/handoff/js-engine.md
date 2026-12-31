@@ -17,6 +17,58 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 38 (Dec 31 2026): lazy function compilation
+
+The page-load benchmark's bundles (150-270 KB, thousands of module functions, a few
+dozen run at load) spent more time compiling than parsing: shop's 213 KB bundle took
+18.6 ms to parse and 24.1 ms to compile. Now a plain function's body is compiled on its
+first call, as V8 and SpiderMonkey do.
+
+Instruction counts, Round 37 build vs Round 38 build (callgrind):
+
+| Case | Round 37 | Round 38 | Change |
+|---|---|---|---|
+| shop bundle, parse + compile (`compile_bench`) | 248.6M | 165.2M | -34% |
+| shop + spa bundles, compile only (wall) | 54 ms | 12 ms | 4.5x |
+| typescript transpile | 4.09G | 3.86G | -6% |
+| d3-data | 410M | 391M | -5% |
+| three-math | 645M | 638M | -1% |
+| babel transform | 9.99G | 10.10G | +1% |
+| prettier | 642M | 658M | +2.5% |
+| lodash | 392M | 404M | +3% |
+
+The last three call nearly every function they define, so they pay for parsing those
+bodies a second time; page scripts, which mostly define code, gain.
+
+How it works (`compiler::lazy_function`, `LazyFn`, `materialize`):
+- Taken for plain functions (not arrows, methods, generators, async functions) whose
+  source is kept, outside classes, `with` and direct `eval`, whose own body has no
+  direct `eval`, `with` or `#name`. A function called where it stands or wrapped in
+  parentheses (`(function(){})()`, `!function(){}()`, `(function(){}).call(this)`) is
+  compiled at once.
+- The placeholder `FunctionCode` has empty `code` and its real `name`, `length`,
+  `strict`, `is_constructor` and `source_text`; `lazy` holds the source span and a
+  snapshot of the scopes around the definition (`Scope::snapshot`: only context, global
+  and import bindings, since capture analysis puts every name a nested function uses in a
+  context). Siblings in an unchanged scope share one snapshot (`Scope::stamp`).
+- First call: `Vm::ensure_compiled` (in `prepare_call`, `prepare_construct` and the
+  `Op::Call` fast path; `push_frame` is the backstop) parses the body again
+  (`parser::parse_function_at`) and compiles it with `Compiler::outer_env` set to the
+  snapshot, so names resolve exactly as they would have where the function stands; the
+  closure's code is replaced. `fresh_copy` (per-realm preludes) shares the compile and
+  copies the result.
+- Two early errors lived in the compiler: undeclared `#names` (bodies with `#` stay eager)
+  and strictness of functions in class heritage (the reparse uses the function's own
+  strictness). test262 found both.
+- Also: RegExp literals are checked once, in the parser, with a cache of patterns that
+  passed (bundles repeat the same literal hundreds of times); the compiler no longer
+  compiles them a second time.
+
+Tests: `tests/round38_lazy_compile_test.rs` (18 cases from Node), `compiler::lazy_tests`.
+
+Next: a cheaper first parse of bodies that will be compiled lazily (a pre-parser that
+checks early errors without building the tree) would remove the double-parse cost.
+
 ## Round 37 (Dec 31 2026): calls into the JIT, parser and compiler copies
 
 Instruction counts under callgrind, Round 35 build vs Round 37 build:
