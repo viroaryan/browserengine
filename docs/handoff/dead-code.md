@@ -583,6 +583,23 @@ Tests: fullscreen_test.rs (+2).
   :not/:has`, `:nth-child(An+B of S)`, `@supports selector()` and nesting (checked).
 - Tests: `nirvana_android/tests/query_selector_engine_test.rs` (3),
   `nirvana_style/tests/attribute_case_flag_test.rs` (2).
+
+## Round 35: real innerText and the table DOM (Dec 31)
+- `innerText` / `outerText` (`dom_prelude.js` `collectRenderedText`) returned
+  `textContent`: hidden text included, no line breaks for `<br>`, blocks, `<p>` or table
+  rows, no `text-transform`. Now the HTML "rendered text collection steps": computed
+  `display` / `visibility` / `white-space` / `text-transform` per element (through
+  `__nirvanaComputedStyleProp`), required line breaks merged, collapsible spaces trimmed
+  at line ends, tabs between cells. A box that is not rendered gives its `textContent`.
+  The setter now turns newlines into `<br>`; `outerText =` replaces the element.
+  The engine's computed-style lookup gained `text-transform` (it returned nothing).
+  Approximation left: soft line wraps inside one block are not reported (needs the
+  laid-out lines).
+- Tables: `table.rows` was undefined. Added `rows`, `tBodies`, `caption`, `tHead`,
+  `tFoot`, `create*/delete*` for caption/thead/tfoot/tbody, `insertRow` / `deleteRow`
+  (IndexSizeError when out of range) on tables and sections, `cells`, `rowIndex`,
+  `sectionRowIndex`, `insertCell`, `deleteCell` on rows, `cellIndex` on cells.
+- Test: `nirvana_android/tests/inner_text_and_tables_test.rs` (4).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

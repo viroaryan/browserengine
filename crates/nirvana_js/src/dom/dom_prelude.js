@@ -1386,19 +1386,234 @@
       return isNaN(v) ? p[2] : v;
     }, function (v) { this.setAttribute(p[1], String(v)); }); });
   });
-  function collectRenderedText(node) {
-    if (!node) return '';
-    if (node.nodeType === 3) return node.data || '';
-    if (node.nodeType !== 1 && node.nodeType !== 11) return '';
-    var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return '';
-    var out = '';
-    var kids = node.childNodes || [];
-    for (var i = 0; i < kids.length; i++) out += collectRenderedText(kids[i]);
+
+  // ---- Tables (HTML §4.9): rows, cells, sections and their insert/delete methods. ----
+  (function () {
+    var TP = tagProtos.table, SP = tagProtos.tbody, RP = tagProtos.tr, CP = tagProtos.td;
+    if (!TP || !SP || !RP || !CP) return;
+    var HC = g.HTMLCollection && g.HTMLCollection.prototype;
+    function kids(el, names) {
+      var out = [];
+      for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+        if (names.indexOf(String(c.localName || c.tagName).toLowerCase()) >= 0) out.push(c);
+      }
+      return out;
+    }
+    function first(el, name) { return kids(el, [name])[0] || null; }
+    function tableRows(t) {
+      var out = [];
+      kids(t, ['thead']).forEach(function (s) { out.push.apply(out, kids(s, ['tr'])); });
+      for (var c = t.firstElementChild; c; c = c.nextElementSibling) {
+        var n = String(c.localName).toLowerCase();
+        if (n === 'tr') out.push(c);
+        else if (n === 'tbody') out.push.apply(out, kids(c, ['tr']));
+      }
+      kids(t, ['tfoot']).forEach(function (s) { out.push.apply(out, kids(s, ['tr'])); });
+      return out;
+    }
+    function indexError(i) { return new DOMException('Index ' + i + ' is out of range', 'IndexSizeError'); }
+    function mk(el, tag) { return (el.ownerDocument || g.document).createElement(tag); }
+    function idx(v, dflt) { var n = v === undefined ? dflt : Number(v); n = Math.trunc(n); return isFinite(n) ? n : 0; }
+
+    getter(TP, 'rows', function () { var t = this; return liveList(function () { return tableRows(t); }, HC); });
+    getter(TP, 'tBodies', function () { var t = this; return liveList(function () { return kids(t, ['tbody']); }, HC); });
+    getter(TP, 'caption', function () { return first(this, 'caption'); }, function (v) {
+      var old = first(this, 'caption'); if (old) this.removeChild(old);
+      if (v) this.insertBefore(v, this.firstChild);
+    });
+    getter(TP, 'tHead', function () { return first(this, 'thead'); }, function (v) {
+      var old = first(this, 'thead'); if (old) this.removeChild(old);
+      if (v) { var before = null; for (var c = this.firstElementChild; c; c = c.nextElementSibling) { var n = c.localName; if (n !== 'caption' && n !== 'colgroup') { before = c; break; } } this.insertBefore(v, before); }
+    });
+    getter(TP, 'tFoot', function () { return first(this, 'tfoot'); }, function (v) {
+      var old = first(this, 'tfoot'); if (old) this.removeChild(old);
+      if (v) this.appendChild(v);
+    });
+    def(TP, 'createCaption', function () { var c = first(this, 'caption'); if (!c) { c = mk(this, 'caption'); this.insertBefore(c, this.firstChild); } return c; });
+    def(TP, 'deleteCaption', function () { var c = first(this, 'caption'); if (c) this.removeChild(c); });
+    def(TP, 'createTHead', function () { var h = first(this, 'thead'); if (!h) { h = mk(this, 'thead'); this.tHead = h; } return h; });
+    def(TP, 'deleteTHead', function () { var h = first(this, 'thead'); if (h) this.removeChild(h); });
+    def(TP, 'createTFoot', function () { var f = first(this, 'tfoot'); if (!f) { f = mk(this, 'tfoot'); this.appendChild(f); } return f; });
+    def(TP, 'deleteTFoot', function () { var f = first(this, 'tfoot'); if (f) this.removeChild(f); });
+    def(TP, 'createTBody', function () {
+      var b = mk(this, 'tbody'), bodies = kids(this, ['tbody']), last = bodies[bodies.length - 1];
+      this.insertBefore(b, last ? last.nextSibling : null);
+      return b;
+    });
+    def(TP, 'insertRow', function (index) {
+      var i = idx(index, -1), rows = tableRows(this), tr = mk(this, 'tr');
+      if (i < -1 || i > rows.length) throw indexError(i);
+      if (!rows.length) {
+        var bodies = kids(this, ['tbody']), body = bodies[bodies.length - 1];
+        if (!body) { body = mk(this, 'tbody'); this.appendChild(body); }
+        body.appendChild(tr);
+      } else if (i === -1 || i === rows.length) {
+        rows[rows.length - 1].parentNode.appendChild(tr);
+      } else {
+        rows[i].parentNode.insertBefore(tr, rows[i]);
+      }
+      return tr;
+    });
+    def(TP, 'deleteRow', function (index) {
+      var i = idx(index, 0), rows = tableRows(this);
+      if (i === -1) { if (rows.length) rows[rows.length - 1].remove(); return; }
+      if (i < 0 || i >= rows.length) throw indexError(i);
+      rows[i].remove();
+    });
+
+    getter(SP, 'rows', function () { var s = this; return liveList(function () { return kids(s, ['tr']); }, HC); });
+    def(SP, 'insertRow', function (index) {
+      var i = idx(index, -1), rows = kids(this, ['tr']), tr = mk(this, 'tr');
+      if (i < -1 || i > rows.length) throw indexError(i);
+      this.insertBefore(tr, i === -1 || i === rows.length ? null : rows[i]);
+      return tr;
+    });
+    def(SP, 'deleteRow', function (index) {
+      var i = idx(index, 0), rows = kids(this, ['tr']);
+      if (i === -1) { if (rows.length) rows[rows.length - 1].remove(); return; }
+      if (i < 0 || i >= rows.length) throw indexError(i);
+      rows[i].remove();
+    });
+
+    getter(RP, 'cells', function () { var r = this; return liveList(function () { return kids(r, ['td', 'th']); }, HC); });
+    getter(RP, 'rowIndex', function () {
+      var p = this.parentElement, t = p && (p.localName === 'table' ? p : p.parentElement);
+      if (!t || t.localName !== 'table' || (p !== t && !/^(thead|tbody|tfoot)$/.test(p.localName))) return -1;
+      return tableRows(t).indexOf(this);
+    });
+    getter(RP, 'sectionRowIndex', function () {
+      var p = this.parentElement;
+      if (!p) return -1;
+      return kids(p, ['tr']).indexOf(this);
+    });
+    def(RP, 'insertCell', function (index) {
+      var i = idx(index, -1), cells = kids(this, ['td', 'th']), td = mk(this, 'td');
+      if (i < -1 || i > cells.length) throw indexError(i);
+      this.insertBefore(td, i === -1 || i === cells.length ? null : cells[i]);
+      return td;
+    });
+    def(RP, 'deleteCell', function (index) {
+      var i = idx(index, 0), cells = kids(this, ['td', 'th']);
+      if (i === -1) { if (cells.length) cells[cells.length - 1].remove(); return; }
+      if (i < 0 || i >= cells.length) throw indexError(i);
+      cells[i].remove();
+    });
+    getter(CP, 'cellIndex', function () {
+      var p = this.parentElement;
+      if (!p || p.localName !== 'tr') return -1;
+      return kids(p, ['td', 'th']).indexOf(this);
+    });
+  })();
+  // innerText (HTML §3.2.7, "rendered text collection steps"): the text as laid out.
+  // Hidden boxes drop out, white space collapses as the box's `white-space` says,
+  // `text-transform` applies, `<br>` is a line break, blocks start and end lines, `<p>`
+  // leaves a blank line, table cells are tab-separated and rows end lines.
+  var BLOCKISH = /^(block|flow-root|flex|grid|list-item|table|table-caption|table-row-group|table-header-group|table-footer-group|-webkit-box)$/;
+  function cssOf(el, p) {
+    var f = g.__nirvanaComputedStyleProp;
+    if (typeof f !== 'function') return '';
+    try { var v = f(el, p); return v == null ? '' : String(v); } catch (e) { return ''; }
+  }
+  function transformText(t, tt) {
+    if (tt === 'uppercase') return t.toUpperCase();
+    if (tt === 'lowercase') return t.toLowerCase();
+    if (tt === 'capitalize') return t.replace(/(^|[^\w'’])(\w)/g, function (m, a, b) { return a + b.toUpperCase(); });
+    return t;
+  }
+  function collectRenderedText(root) {
+    if (!root) return '';
+    if (root.nodeType === 3) return root.data || '';
+    if (root.nodeType !== 1 && root.nodeType !== 11) return '';
+    if (typeof g.__nirvanaComputedStyleProp !== 'function' || !root.isConnected || cssOf(root, 'display') === 'none') {
+      return root.textContent || '';
+    }
+    // Items: { s: text, c: collapsible } or { n: required line breaks }.
+    var items = [];
+    function walk(n, ws, tt, visible) {
+      if (n.nodeType === 3) {
+        if (!visible) return;
+        var t = n.data || '';
+        var collapse = !/^(pre|pre-wrap|break-spaces)$/.test(ws);
+        if (ws === 'pre-line') t = t.replace(/[ \t]*\n[ \t]*/g, '\n').replace(/[ \t]+/g, ' ');
+        else if (collapse) t = t.replace(/[ \t\n\r\f]+/g, ' ');
+        if (t) items.push({ s: transformText(t, tt), c: collapse && ws !== 'pre-line' });
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      var d = cssOf(n, 'display');
+      if (d === 'none') return;
+      var vis = cssOf(n, 'visibility');
+      var v = vis ? vis === 'visible' : visible;
+      var nws = cssOf(n, 'white-space') || ws, ntt = cssOf(n, 'text-transform') || tt;
+      var tag = String(n.tagName).toUpperCase();
+      if (tag === 'BR') { if (v) items.push({ s: '\n', br: true }); return; }
+      var isP = tag === 'P', block = BLOCKISH.test(d);
+      if (v) { if (isP) items.push({ n: 2 }); else if (block) items.push({ n: 1 }); }
+      var kids = n.childNodes || [];
+      for (var i = 0; i < kids.length; i++) walk(kids[i], nws, ntt, v);
+      // A hidden box gives only its children's text: no breaks or tabs of its own.
+      if (!v) return;
+      if (d === 'table-cell') {
+        var next = n.nextElementSibling;
+        while (next && cssOf(next, 'display') !== 'table-cell') next = next.nextElementSibling;
+        if (next) items.push({ s: '\t', c: false });
+      } else if (d === 'table-row') {
+        items.push({ n: 1 });
+      }
+      if (isP) items.push({ n: 2 }); else if (block) items.push({ n: 1 });
+    }
+    var rootWs = cssOf(root, 'white-space') || 'normal', rootTt = cssOf(root, 'text-transform') || 'none';
+    var rootVis = cssOf(root, 'visibility');
+    var kids = root.childNodes || [];
+    for (var k = 0; k < kids.length; k++) walk(kids[k], rootWs, rootTt, rootVis ? rootVis === 'visible' : true);
+    // Join: line-break requirements merge to the largest, and are dropped at the ends;
+    // collapsible spaces at a line's start or end, or after another space, drop out.
+    var out = '', pending = 0, lastCollapsible = false, atLineStart = true;
+    function trimEnd() { if (lastCollapsible) out = out.replace(/ +$/, ''); }
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      if (it.n) { pending = Math.max(pending, it.n); continue; }
+      if (it.br) {
+        if (pending && out) { trimEnd(); out += '\n'.repeat(pending); }
+        pending = 0;
+        trimEnd();
+        out += '\n'; lastCollapsible = false; atLineStart = true;
+        continue;
+      }
+      var t = it.s;
+      if (pending) {
+        if (out) { trimEnd(); out += '\n'.repeat(pending); }
+        pending = 0; atLineStart = true;
+      }
+      if (it.c) {
+        if (atLineStart || (lastCollapsible && / $/.test(out))) t = t.replace(/^ +/, '');
+        if (!t) continue;
+      }
+      out += t; lastCollapsible = it.c; atLineStart = false;
+    }
+    trimEnd();
     return out;
   }
-  getter(HP, 'innerText', function () { return collectRenderedText(this); }, function (v) { this.textContent = v == null ? '' : String(v); });
-  getter(HP, 'outerText', function () { return collectRenderedText(this); });
+  function setRenderedText(el, v) {
+    var text = v == null ? '' : String(v);
+    while (el.firstChild) el.removeChild(el.firstChild);
+    var lines = text.split(/\r\n|\r|\n/);
+    var doc = el.ownerDocument || g.document;
+    for (var i = 0; i < lines.length; i++) {
+      if (i > 0) el.appendChild(doc.createElement('br'));
+      if (lines[i]) el.appendChild(doc.createTextNode(lines[i]));
+    }
+  }
+  getter(HP, 'innerText', function () { return collectRenderedText(this); }, function (v) { setRenderedText(this, v); });
+  getter(HP, 'outerText', function () { return collectRenderedText(this); }, function (v) {
+    var parent = this.parentNode;
+    if (!parent) throw new DOMException('outerText needs a parent', 'NoModificationAllowedError');
+    var tmp = (this.ownerDocument || g.document).createDocumentFragment();
+    var holder = (this.ownerDocument || g.document).createElement('span');
+    setRenderedText(holder, v);
+    while (holder.firstChild) tmp.appendChild(holder.firstChild);
+    parent.replaceChild(tmp, this);
+  });
   getter(HP, 'contentEditable', function () { return this.getAttribute('contenteditable') || 'inherit'; }, function (v) { this.setAttribute('contenteditable', v); });
   getter(HP, 'isContentEditable', function () { var v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; });
   getter(HP, 'draggable', function () { return this.getAttribute('draggable') === 'true'; }, function (v) { this.setAttribute('draggable', v ? 'true' : 'false'); });

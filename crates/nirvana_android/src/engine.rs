@@ -8850,6 +8850,13 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         }
         .to_string(),
         "visibility" => if s.visibility_hidden { "hidden" } else { "visible" }.to_string(),
+        "text-transform" => match s.text_transform {
+            nirvana_style::values::TextTransform::None => "none",
+            nirvana_style::values::TextTransform::Uppercase => "uppercase",
+            nirvana_style::values::TextTransform::Lowercase => "lowercase",
+            nirvana_style::values::TextTransform::Capitalize => "capitalize",
+        }
+        .to_string(),
         "list-style-type" => s.list_style_type.to_css(),
         "list-style-position" => if s.list_style_inside { "inside" } else { "outside" }.to_string(),
         "image-orientation" => if s.image_orientation_none { "none" } else { "from-image" }.to_string(),
