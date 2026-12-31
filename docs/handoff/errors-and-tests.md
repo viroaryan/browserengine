@@ -41,3 +41,26 @@ The 3 ignored tests are deliberate: two live-network site runs
 | clippy (Rust 1.101) | 6 → 0 warnings |
 | Kotlin | 9 → 0 warnings |
 | release tests | 3,556 pass, 0 fail, 3 ignored |
+
+## Round 2: the debug build
+
+CI only ran tests in release, where integer overflow wraps silently and `debug_assert!`
+is off. The first debug run: 3,522 pass, 1 fail, 4 test files aborted.
+
+- `nirvana_gfx::canvas::overlay_bands`: a fixed layer with a huge transform projects
+  past `i32`, and `y0 as i32 - 2` overflowed (debug panicked inside `scroll_by`, release
+  wrapped to an inverted redraw band). Now saturating. Found by
+  `brutal_pipeline_stress_test` seed 3294; regression test in
+  `nirvana_gfx/tests/scroll_rendering_test.rs`.
+- Stack overflows in `deep_pages_test`, `hardening_resilience_test`, `wgsl_compiler_test`
+  and `control_memory_test`: debug frames at opt-level 0 are several times release size.
+  `[profile.dev] opt-level = 1` (overflow checks stay on) fixes all four.
+- `nirvana_wasm`: calls recurse on the host stack and only the 1,024-call depth limit
+  stopped runaway recursion, so a small thread stack could still abort the browser.
+  `Store::max_stack_bytes` (default 1 MiB, counted from the outermost call, host
+  re-entry included) now traps `CallStackExhausted` first. Test on a 256 KiB thread.
+- CI: new job runs the whole workspace suite in the debug build.
+
+| After round 2 | Debug build | Release build |
+|---|---|---|
+| tests | 3,566 pass, 0 fail (was 3,522 / 1 fail / 4 aborts) | unchanged, all pass |

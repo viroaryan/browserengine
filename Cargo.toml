@@ -38,6 +38,13 @@ authors = ["Aryan <@viroaryan>"]
 license = "LicenseRef-Nirvana-Proprietary"
 publish = false
 
+# Debug builds keep overflow checks and debug assertions, but at opt-level 0 their stack
+# frames are several times larger than release ones, and the deliberately deep tests
+# (500-level documents, hostile WGSL, runaway wasm recursion) overflowed even 8 MiB
+# threads. Level 1 keeps frames close to release size and makes debug test runs faster.
+[profile.dev]
+opt-level = 1
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

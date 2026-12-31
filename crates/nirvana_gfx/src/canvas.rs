@@ -2125,12 +2125,19 @@ pub fn overlay_bands(
                             if !(y0.is_finite() && y1.is_finite()) {
                                 return None;
                             }
-                            PxRect { x0: area.x0, y0: y0.floor() as i32 - 2, x1: area.x1, y1: y1.ceil() as i32 + 2 }
+                            // Huge transforms project far off screen; `as` saturates and the
+                            // margin must not wrap past i32::MIN / i32::MAX.
+                            PxRect {
+                                x0: area.x0,
+                                y0: (y0.floor() as i32).saturating_sub(2),
+                                x1: area.x1,
+                                y1: (y1.ceil() as i32).saturating_add(2),
+                            }
                         }
                         None => area,
                     };
-                    r.y0 -= open.outset;
-                    r.y1 += open.outset;
+                    r.y0 = r.y0.saturating_sub(open.outset);
+                    r.y1 = r.y1.saturating_add(open.outset);
                     add_area(&mut layers, &mut bands, r);
                 }
                 // `pop` must run for every closed outer layer, so it can't move into a guard.

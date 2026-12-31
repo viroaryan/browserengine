@@ -15,6 +15,11 @@ use crate::types::{
 pub const DEFAULT_MAX_MEMORY_PAGES: u32 = 4096;
 /// Default call stack depth limit.
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 1024;
+/// Native stack bytes one outermost call may use before it traps with
+/// [`Trap::CallStackExhausted`]. Calls recurse on the host stack, and how much each
+/// level takes depends on the build and the target, so the depth limit alone can still
+/// overflow a small thread stack and abort the whole browser. Fits a 2 MiB thread.
+pub const DEFAULT_MAX_STACK_BYTES: usize = 1024 * 1024;
 
 /// Typed store handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -370,6 +375,10 @@ pub struct Store {
     pub(crate) instances: Vec<ModuleInstance>,
     pub max_memory_pages: u32,
     pub max_call_depth: usize,
+    /// Native stack budget for one outermost call (see [`DEFAULT_MAX_STACK_BYTES`]).
+    pub max_stack_bytes: usize,
+    /// Stack address where the outermost active call started, while one runs.
+    pub(crate) stack_base: Option<usize>,
     /// Optional execution fuel budget (decremented on loops & calls; `None` = unlimited).
     pub fuel: Option<u64>,
 }
@@ -390,6 +399,8 @@ impl Store {
             instances: Vec::new(),
             max_memory_pages: DEFAULT_MAX_MEMORY_PAGES,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
+            max_stack_bytes: DEFAULT_MAX_STACK_BYTES,
+            stack_base: None,
             fuel: None,
         }
     }
@@ -760,7 +771,17 @@ impl Store {
         {
             return Err(Trap::HostError("function argument type mismatch".into()));
         }
-        crate::exec::invoke(self, func, args, 0, host)
+        // A host import may call back into the store: the budget counts from the
+        // outermost call, so only that call sets and clears the base.
+        let outermost = self.stack_base.is_none();
+        if outermost {
+            self.stack_base = Some(crate::exec::stack_marker());
+        }
+        let result = crate::exec::invoke(self, func, args, 0, host);
+        if outermost {
+            self.stack_base = None;
+        }
+        result
     }
 
     /// Convenience helper to call a named exported function on an instance.

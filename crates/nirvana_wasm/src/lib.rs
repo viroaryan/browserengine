@@ -18,7 +18,7 @@ pub use disasm::disassemble;
 pub use encode::encode_module;
 pub use error::{DecodeError, LinkError, Trap, ValidationError, WasmError};
 pub use store::{
-    DEFAULT_MAX_CALL_DEPTH, DEFAULT_MAX_MEMORY_PAGES, ExternVal, FuncAddr, GlobalAddr, HostFunc,
+    DEFAULT_MAX_CALL_DEPTH, DEFAULT_MAX_MEMORY_PAGES, DEFAULT_MAX_STACK_BYTES, ExternVal, FuncAddr, GlobalAddr, HostFunc,
     Imports, InstanceAddr, LinearMemory, MemAddr, Module, ModuleInstance, Store, TableAddr,
     TableInstance,
 };

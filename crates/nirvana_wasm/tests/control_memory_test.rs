@@ -155,3 +155,26 @@ fn host_imports_start_func_stack_overflow_and_fuel() {
     assert_eq!(s.call_export(inst, "spin", &[]), Err(WasmError::Trap(Trap::FuelExhausted)));
     assert_eq!(s.remaining_fuel(), Some(0));
 }
+
+/// Runaway recursion must trap on any thread, whatever each call costs on the host
+/// stack: here a 256 KiB thread (smaller than any the browser uses) and a 64 KiB budget.
+/// Before the stack budget, only the 1,024-call depth limit stopped it, and in a debug
+/// build that overflowed even a 2 MiB thread and aborted the process.
+#[test]
+fn runaway_recursion_traps_on_a_small_thread_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let wat = r#"(module (func $inf (export "inf") (call $inf)))"#;
+            let m = Module::from_wat(wat).unwrap();
+            let mut s = Store::new();
+            s.max_stack_bytes = 64 * 1024;
+            let inst = s.instantiate(&m, &Imports::new()).unwrap();
+            assert_eq!(s.call_export(inst, "inf", &[]), Err(WasmError::Trap(Trap::CallStackExhausted)));
+            // The budget is per outermost call: the store works normally afterwards.
+            assert_eq!(s.call_export(inst, "inf", &[]), Err(WasmError::Trap(Trap::CallStackExhausted)));
+        })
+        .unwrap()
+        .join()
+        .expect("recursion must trap, not overflow the stack");
+}

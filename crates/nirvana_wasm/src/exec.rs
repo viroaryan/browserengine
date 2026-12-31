@@ -30,6 +30,13 @@ fn consume_fuel(store: &mut Store, cost: u64) -> Result<(), Trap> {
     Ok(())
 }
 
+/// Address of a local on the current stack. Only compared, never dereferenced.
+#[inline(never)]
+pub(crate) fn stack_marker() -> usize {
+    let m = 0u8;
+    std::hint::black_box(&m) as *const u8 as usize
+}
+
 /// Invokes `func` at recursion `depth` inside `store`.
 pub(crate) fn invoke<H>(
     store: &mut Store,
@@ -43,6 +50,12 @@ where
 {
     if depth >= store.max_call_depth {
         return Err(Trap::CallStackExhausted);
+    }
+    if let Some(base) = store.stack_base {
+        // Stacks grow down on every target Rust supports; abs_diff keeps it direction-safe.
+        if stack_marker().abs_diff(base) > store.max_stack_bytes {
+            return Err(Trap::CallStackExhausted);
+        }
     }
     consume_fuel(store, 1)?;
     let entry = store.funcs[func.0 as usize].clone();
