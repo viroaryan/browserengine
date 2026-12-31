@@ -329,10 +329,11 @@ impl<'a> Parser<'a> {
         let TokenKind::Ident { name, .. } = &self.tok.kind else {
             return Err(self.unexpected("expected identifier"));
         };
-        let name = name.clone();
-        self.check_binding_name(&name, span)?;
-        self.advance()?;
-        Ok((name, span))
+        self.check_binding_name(name, span)?;
+        match self.advance()?.kind {
+            TokenKind::Ident { name, .. } => Ok((name, span)),
+            _ => Err(self.err(span, "expected identifier")),
+        }
     }
 
     fn check_binding_name(&self, name: &str, span: Span) -> PResult<()> {
@@ -348,11 +349,10 @@ impl<'a> Parser<'a> {
     /// Any identifier name, including reserved words (property names, labels after `.`).
     fn identifier_name(&mut self) -> PResult<String> {
         match &self.tok.kind {
-            TokenKind::Ident { name, .. } => {
-                let n = name.clone();
-                self.advance()?;
-                Ok(n)
-            }
+            TokenKind::Ident { .. } => match self.advance()?.kind {
+                TokenKind::Ident { name, .. } => Ok(name),
+                _ => Err(self.unexpected("expected property name")),
+            },
             _ => Err(self.unexpected("expected property name")),
         }
     }
@@ -595,8 +595,13 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::Empty(start))
             }
             TokenKind::Ident { name, escaped: false } => {
-                let name = name.clone();
-                match name.as_str() {
+                // A statement keyword, as a `'static` str so the token can be consumed.
+                const KEYWORDS: [&str; 16] = [
+                    "var", "if", "for", "while", "do", "continue", "break", "return", "with", "switch", "throw", "try",
+                    "debugger", "function", "class", "",
+                ];
+                let name: &'static str = KEYWORDS.iter().copied().find(|k| *k == name.as_str()).unwrap_or("");
+                match name {
                     "var" => {
                         let d = self.var_decl(VarKind::Var, false)?;
                         self.semicolon()?;
@@ -1667,12 +1672,20 @@ impl<'a> Parser<'a> {
 
     fn property_key(&mut self) -> PResult<PropKey> {
         let key = match &self.tok.kind {
-            TokenKind::Ident { name, .. } => PropKey::Ident(name.clone()),
-            TokenKind::Str { value, legacy_octal } => {
+            TokenKind::Ident { .. } => {
+                return match self.advance()?.kind {
+                    TokenKind::Ident { name, .. } => Ok(PropKey::Ident(name)),
+                    _ => Err(self.unexpected("expected property name")),
+                };
+            }
+            TokenKind::Str { legacy_octal, .. } => {
                 if *legacy_octal && self.ctx.strict {
                     return Err(self.err(self.tok.span, "octal escapes are not allowed in strict mode"));
                 }
-                PropKey::Str(value.clone())
+                return match self.advance()?.kind {
+                    TokenKind::Str { value, .. } => Ok(PropKey::Str(value)),
+                    _ => Err(self.unexpected("expected property name")),
+                };
             }
             TokenKind::Number(n) => {
                 self.check_legacy_octal_number()?;
@@ -2691,23 +2704,27 @@ impl<'a> Parser<'a> {
     fn primary(&mut self) -> PResult<Expr> {
         self.guard()?;
         let start = self.tok.span;
-        let tok = self.tok.clone();
-        match tok.kind {
+        // Matched by reference: the token's strings move into the AST from the token that
+        // `advance` hands back, so a primary expression copies no text.
+        match &self.tok.kind {
             TokenKind::Number(n) => {
+                let n = *n;
                 self.check_legacy_octal_number()?;
                 self.advance()?;
                 Ok(Expr::Number(n, start))
             }
-            TokenKind::BigInt(b) => {
-                self.advance()?;
-                Ok(Expr::BigInt(b, start))
-            }
-            TokenKind::Str { value, legacy_octal } => {
-                if legacy_octal && self.ctx.strict {
+            TokenKind::BigInt(_) => match self.advance()?.kind {
+                TokenKind::BigInt(b) => Ok(Expr::BigInt(b, start)),
+                _ => Err(self.err(start, "expected BigInt")),
+            },
+            TokenKind::Str { legacy_octal, .. } => {
+                if *legacy_octal && self.ctx.strict {
                     return Err(self.err(start, "octal escapes are not allowed in strict mode"));
                 }
-                self.advance()?;
-                Ok(Expr::Str(value, start))
+                match self.advance()?.kind {
+                    TokenKind::Str { value, .. } => Ok(Expr::Str(value, start)),
+                    _ => Err(self.err(start, "expected string")),
+                }
             }
             TokenKind::Template { .. } => {
                 let (quasis, exprs) = self.template(false)?;
@@ -2715,6 +2732,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Punct(Punct::Slash | Punct::SlashEq) => {
                 self.peeked = None;
+                let tok = self.tok.clone();
                 let re = self.lexer.rescan_regex(&tok)?;
                 self.tok = re;
                 let TokenKind::RegExp { pattern, flags } = self.tok.kind.clone() else {
@@ -2740,8 +2758,16 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Class(Box::new(self.class_inner(false, true, decorators)?)))
             }
             TokenKind::Ident { name, escaped } => {
-                if !escaped {
-                    match name.as_str() {
+                let kw: &'static str = if *escaped {
+                    ""
+                } else {
+                    ["function", "class", "this", "null", "true", "false", "async"]
+                        .into_iter()
+                        .find(|k| *k == name.as_str())
+                        .unwrap_or("")
+                };
+                {
+                    match kw {
                         "function" => return Ok(Expr::Function(Box::new(self.function(false, false, false)?))),
                         "class" => return Ok(Expr::Class(Box::new(self.class(false)?))),
                         "this" => {
@@ -2754,7 +2780,7 @@ impl<'a> Parser<'a> {
                         }
                         "true" | "false" => {
                             self.advance()?;
-                            return Ok(Expr::Bool(name == "true", start));
+                            return Ok(Expr::Bool(kw == "true", start));
                         }
                         "async" => {
                             let next = self.peek()?;
@@ -2768,14 +2794,19 @@ impl<'a> Parser<'a> {
                         _ => {}
                     }
                 }
-                if self.is_reserved(&name) {
+                let TokenKind::Ident { name, .. } = &self.tok.kind else {
+                    return Err(self.err(start, "expected identifier"));
+                };
+                if self.is_reserved(name) {
                     return Err(self.err(start, format!("unexpected reserved word '{name}'")));
                 }
                 if self.ctx.in_class_field && name == "arguments" {
                     return Err(self.err(start, "'arguments' is not allowed in class field initializers"));
                 }
-                self.advance()?;
-                Ok(Expr::Ident(name, start))
+                match self.advance()?.kind {
+                    TokenKind::Ident { name, .. } => Ok(Expr::Ident(name, start)),
+                    _ => Err(self.err(start, "expected identifier")),
+                }
             }
             TokenKind::PrivateName(_) => Err(self.unexpected("unexpected private name")),
             TokenKind::RegExp { .. } | TokenKind::Punct(_) | TokenKind::Eof => Err(self.unexpected("unexpected token")),
@@ -3600,11 +3631,11 @@ fn lower_using_body(mut stmts: Vec<Stmt>) -> Vec<Stmt> {
 /// `o["name"]` is the same property access as `o.name`, so a string-literal key that is not
 /// an array index takes the named path, with its inline cache. Obfuscated scripts write
 /// nearly every access this way (`this["jLZ"]`).
-fn computed_member_prop(key: Expr) -> MemberProp {
-    if let Expr::Str(name, _) = &key
+fn computed_member_prop(mut key: Expr) -> MemberProp {
+    if let Expr::Str(name, _) = &mut key
         && !is_array_index_string(name)
     {
-        return MemberProp::Ident(name.clone());
+        return MemberProp::Ident(std::mem::take(name));
     }
     MemberProp::Computed(Box::new(key))
 }

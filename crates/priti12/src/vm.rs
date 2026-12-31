@@ -162,6 +162,13 @@ struct Handler {
     ctx: Option<CtxRef>,
 }
 
+/// Where a JIT call finds its arguments.
+enum JitArgs<'a> {
+    Slice(&'a [Val]),
+    /// `stack[lo..lo + n]`.
+    Stack(usize, usize),
+}
+
 struct Frame {
     code: Rc<FunctionCode>,
     ip: usize,
@@ -2114,10 +2121,27 @@ impl Vm {
     /// Runs `code` as native code (preferring Tier-2 Optimizing SSA JIT, falling back to
     /// Tier-1 baseline JIT) when compiled and `args` suit it; `Ok(None)` runs the interpreter.
     fn try_jit(&mut self, code: &FunctionCode, callee: ObjRef, args: &[Val]) -> Result<Option<Val>, Val> {
+        self.try_jit_args(code, callee, &JitArgs::Slice(args))
+    }
+
+    /// `try_jit` for a call whose `argc` arguments sit on the operand stack from `lo`.
+    fn try_jit_stack(&mut self, code: &FunctionCode, callee: ObjRef, lo: usize, argc: usize) -> Result<Option<Val>, Val> {
+        self.try_jit_args(code, callee, &JitArgs::Stack(lo, argc))
+    }
+
+    #[inline]
+    fn jit_args<'s>(&'s self, a: &'s JitArgs<'_>) -> &'s [Val] {
+        match *a {
+            JitArgs::Slice(s) => s,
+            JitArgs::Stack(lo, n) => &self.stack[lo..lo + n],
+        }
+    }
+
+    fn try_jit_args(&mut self, code: &FunctionCode, callee: ObjRef, a: &JitArgs<'_>) -> Result<Option<Val>, Val> {
         if crate::jit::tier2::tier2_enabled()
             && !code.jit.tier2.rejected()
             && let Some(t2) = code.jit.tier2.get_or_compile(code)
-            && crate::jit::tier2::runtime::accepts(&t2, args)
+            && crate::jit::tier2::runtime::accepts(&t2, self.jit_args(a))
             && (!t2.checks_self_global || self.is_self_global(&code.name, callee))
             && (!t2.uses_math_intrinsics || self.math_intrinsics_intact(&t2.math_guards))
         {
@@ -2129,7 +2153,7 @@ impl Vm {
             let rec_budget = self.budget.saturating_sub(self.ticks).min(rec_cap);
             let mut resume = 0;
             loop {
-                match crate::jit::tier2::runtime::run_fn(&t2, args, resume, rec_budget) {
+                match crate::jit::tier2::runtime::run_fn(&t2, self.jit_args(a), resume, rec_budget) {
                     crate::jit::Exit::Done(v) => return Ok(Some(v)),
                     crate::jit::Exit::Budget(r) => {
                         self.ticks += crate::jit::BUDGET_STEP;
@@ -2142,7 +2166,7 @@ impl Vm {
         }
 
         let Some(c) = crate::jit::get(code) else { return Ok(None) };
-        if !crate::jit::accepts(&c, args) {
+        if !crate::jit::accepts(&c, self.jit_args(a)) {
             return Ok(None);
         }
         if c.checks_self_global && !self.is_self_global(&code.name, callee) {
@@ -2157,7 +2181,7 @@ impl Vm {
         let rec_budget = self.budget.saturating_sub(self.ticks).min(rec_cap);
         let mut resume = 0;
         loop {
-            match crate::jit::run(&c, args, resume, rec_budget) {
+            match crate::jit::run(&c, self.jit_args(a), resume, rec_budget) {
                 crate::jit::Exit::Done(v) => return Ok(Some(v)),
                 crate::jit::Exit::Budget(r) => {
                     self.ticks += crate::jit::BUDGET_STEP;
@@ -5179,36 +5203,50 @@ impl Vm {
                         self.stack.push(v);
                         continue;
                     }
-                    // A plain script function the JIT has passed over: its frame takes the
-                    // arguments where they are, above the callee and `this`.
+                    // A plain script function: the JIT, or a frame for the interpreter, reads
+                    // its arguments where the caller pushed them, above the callee and `this`.
                     if let Val::Object(f) = &self.stack[at - 2]
-                        && let ObjectKind::Closure { code: fc, ctx, this: lexical_this, home, arrow_env, .. } =
-                            &self.heap.get(*f).kind
-                        && (fc.jit.rejected() || !crate::jit::enabled())
+                        && let ObjectKind::Closure { code: fc, this: lexical_this, .. } = &self.heap.get(*f).kind
                         && !fc.is_class_constructor
                         && !fc.is_async
                         && !fc.is_generator
-                        && !fc.elem_leaf
-                        && (lexical_this.is_some() || fc.strict || matches!(self.stack[at - 1], Val::Object(_)) || !fc.reads_this())
                     {
                         let f = *f;
-                        let code = Rc::clone(fc);
-                        let ctx = *ctx;
-                        let home = *home;
-                        let arrow_env = *arrow_env;
-                        let this = match lexical_this {
-                            Some(t) => t.clone(),
-                            None => self.stack[at - 1].clone(),
-                        };
-                        let (arrow_nt, arrow_cell) = self.split_arrow_env(arrow_env);
-                        self.frames[fi].ip = ip;
-                        tri!(self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt));
-                        if arrow_cell.is_some()
-                            && let Some(fr) = self.frames.last_mut()
-                        {
-                            fr.this_cell = arrow_cell;
+                        if lexical_this.is_none() && !fc.jit.rejected() && crate::jit::enabled() {
+                            let code = Rc::clone(fc);
+                            self.frames[fi].ip = ip;
+                            if let Some(v) = tri!(self.try_jit_stack(&code, f, at, argc as usize)) {
+                                self.stack.truncate(at - 2);
+                                self.stack.push(v);
+                                continue;
+                            }
                         }
-                        return Ok(StepOutcome::SwitchFrame);
+                        if let ObjectKind::Closure { code: fc, ctx, this: lexical_this, home, arrow_env, .. } =
+                            &self.heap.get(f).kind
+                            && !fc.elem_leaf
+                            && (lexical_this.is_some()
+                                || fc.strict
+                                || matches!(self.stack[at - 1], Val::Object(_))
+                                || !fc.reads_this())
+                        {
+                            let code = Rc::clone(fc);
+                            let ctx = *ctx;
+                            let home = *home;
+                            let arrow_env = *arrow_env;
+                            let this = match lexical_this {
+                                Some(t) => t.clone(),
+                                None => self.stack[at - 1].clone(),
+                            };
+                            self.frames[fi].ip = ip;
+                            let (arrow_nt, arrow_cell) = self.split_arrow_env(arrow_env);
+                            tri!(self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt));
+                            if arrow_cell.is_some()
+                                && let Some(fr) = self.frames.last_mut()
+                            {
+                                fr.this_cell = arrow_cell;
+                            }
+                            return Ok(StepOutcome::SwitchFrame);
+                        }
                     }
                     let args = self.take_call_args(argc as usize);
                     let this = pop!();
@@ -5246,7 +5284,9 @@ impl Vm {
                     self.frames.truncate(fi);
                     self.restore_realm(saved_realm);
                     self.stack.truncate(frame_base);
-                    self.recycle_args(args);
+                    if args.capacity() > 0 {
+                        self.recycle_args(args);
+                    }
                     let result = if let Some(gen_obj) = generator {
                         self.op_generator_return(gen_obj, result)?
                     } else if is_derived {

@@ -17,6 +17,44 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 37 (Dec 31 2026): calls into the JIT, parser and compiler copies
+
+Instruction counts under callgrind, Round 35 build vs Round 37 build:
+
+| Case | Round 35 | Round 37 | Change |
+|---|---|---|---|
+| empty call `f()` x100k (micro) | 113.4M | 95.7M | -16% |
+| one-argument call x100k (micro) | 134.6M | 105.3M | -22% |
+| lodash | 436M | 392M | -10% |
+| d3-data | 430M | 410M | -5% |
+| three-math | 679M | 653M | -4% |
+| typescript transpile | 4.30G | 4.16G | -3% |
+| parse + compile babel's 3 MB bundle (`compile_bench`) | 1.812G | 1.703G | -6% |
+| babel transform | 10.16G | 10.07G | -1% |
+| acorn parse jQuery | 6.11G | 6.02G | -1.5% |
+
+What changed:
+1. `Op::Call` to a script function the JIT may run calls `try_jit_stack`, which hands the
+   JIT the arguments where the caller pushed them (`JitArgs::Stack`), so a JIT call no
+   longer moves them into a `Vec` and goes through `prepare_call`. If the JIT declines,
+   the same block builds the interpreter frame with the arguments in place (Round 35).
+2. Parser: `primary`, `identifier_name`, `binding_identifier` and `property_key` match the
+   current token by reference and move its text out of the token `advance` returns,
+   instead of cloning the whole token; `statement` maps keywords to `'static` strs;
+   `o["name"]` moves the string into the member name.
+3. Compiler: the per-function string-constant map is keyed by the interned `Rc<str>`,
+   so a new constant costs one allocation fewer.
+4. `examples/realworld` prints opcode counts with `--features op-stats`.
+
+Tried and dropped: freeing a big script's syntax tree on a helper thread. The work moved
+off the main thread, but glibc's allocator then contends on every allocation, and
+typescript ran 15% slower (1,050 ms vs 890 ms). Where the time goes in parsing: about
+29% of parse+compile is `malloc`/`free` (one `Box` per AST node, a `String` per
+identifier). An arena for the AST would be the next big step there.
+
+Tests: `tests/round37_jit_calls_and_parser_test.rs` (12 cases from Node, also run with
+`PRITI12_JIT=0`).
+
 ## Round 36 (Dec 31 2026): Intl data stored compressed
 
 The library carried 7.1 MB of CLDR text uncompressed (the languages thread measured it).

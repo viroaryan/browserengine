@@ -235,7 +235,7 @@ struct FnState {
     cols: Vec<u32>,
     call_names: Vec<(u32, Rc<str>)>,
     consts: Vec<Val>,
-    str_consts: HashMap<String, u32, FxBuildHasher>,
+    str_consts: HashMap<Rc<str>, u32, FxBuildHasher>,
     functions: Vec<Rc<FunctionCode>>,
     obj_templates: Vec<ObjectTemplate>,
     scopes: Vec<Scope>,
@@ -475,9 +475,9 @@ impl Compiler {
             }
         };
         let f = self.f();
-        f.consts.push(Val::String(rc));
+        f.consts.push(Val::String(Rc::clone(&rc)));
         let i = f.consts.len() as u32 - 1;
-        f.str_consts.insert(s.to_string(), i);
+        f.str_consts.insert(rc, i);
         i
     }
 

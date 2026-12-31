@@ -15,6 +15,20 @@ fn main() {
     let out = run(&mut vm, &src);
     eprintln!("time_ms={}", start.elapsed().as_millis());
     println!("{out}");
+    // `--features op-stats`: which opcodes and opcode pairs the workload ran most.
+    #[cfg(feature = "op-stats")]
+    {
+        let counts = priti12::op_stats::snapshot();
+        let total: u64 = counts.iter().map(|c| c.0).sum();
+        eprintln!("ops executed: {total}");
+        for (n, name) in counts.iter().take(40) {
+            eprintln!("{n:>12} {:5.1}% {name}", *n as f64 * 100.0 / total as f64);
+        }
+        eprintln!("top pairs:");
+        for (n, name) in priti12::op_stats::pairs().iter().take(40) {
+            eprintln!("{n:>12} {:5.1}% {name}", *n as f64 * 100.0 / total as f64);
+        }
+    }
 }
 
 fn run(vm: &mut priti12::Vm, src: &str) -> String {
