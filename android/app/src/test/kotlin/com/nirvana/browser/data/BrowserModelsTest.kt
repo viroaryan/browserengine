@@ -178,4 +178,28 @@ class BrowserModelsTest {
         assertEquals("https://example.com:8080/x", OmniboxRouter.normalizeUrl("example.com:8080/x"))
         assertEquals("https://192.168.1.1", OmniboxRouter.normalizeUrl("192.168.1.1"))
     }
+
+    @Test
+    fun duckDuckGoClickThroughLinksUnwrapOnlyToWebPages() {
+        assertEquals(
+            "https://www.rust-lang.org/learn?a=1&b=2",
+            SmartSearchService.unwrapSearchUrl(
+                "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rust-lang.org%2Flearn%3Fa%3D1%26b%3D2&rut=abc"
+            )
+        )
+        assertEquals(
+            "https://example.org/",
+            SmartSearchService.unwrapSearchUrl("//html.duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F")
+        )
+        // A javascript: or file: target is never followed out of the redirect.
+        for (bad in listOf("javascript%3Aalert(1)", "file%3A%2F%2F%2Fsdcard%2Fx", "data%3Atext%2Fhtml%2Chi")) {
+            val link = "https://duckduckgo.com/l/?uddg=$bad"
+            assertEquals(link, SmartSearchService.unwrapSearchUrl(link))
+        }
+        // Another site that only mentions DuckDuckGo's path is not a DuckDuckGo link.
+        val other = "https://evil.example/duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2F"
+        assertEquals(other, SmartSearchService.unwrapSearchUrl(other))
+        val lookalike = "https://duckduckgo.com.evil.example/l/?uddg=https%3A%2F%2Fexample.org%2F"
+        assertEquals(lookalike, SmartSearchService.unwrapSearchUrl(lookalike))
+    }
 }

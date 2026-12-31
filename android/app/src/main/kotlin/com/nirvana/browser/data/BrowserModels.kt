@@ -488,21 +488,29 @@ object SmartSearchService {
     /**
      * Unwraps redirect/proxy search links (e.g. DuckDuckGo //duckduckgo.com/l/?uddg=...) into real URLs.
      */
+    /**
+     * The result address in a DuckDuckGo click-through link (`duckduckgo.com/l/?uddg=...`),
+     * when the link really is DuckDuckGo's and the target is an http(s) page. Any other
+     * page that merely mentions that path, or a `javascript:`/`file:` target, stays as is.
+     */
+    internal fun duckDuckGoTarget(url: String): String? {
+        val uri = try { java.net.URI(url) } catch (_: Exception) { return null }
+        val host = uri.host?.lowercase() ?: return null
+        if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
+        if (host != "duckduckgo.com" && !host.endsWith(".duckduckgo.com")) return null
+        if (uri.path?.startsWith("/l/") != true) return null
+        val raw = uri.rawQuery?.split('&')?.firstOrNull { it.startsWith("uddg=") }?.removePrefix("uddg=") ?: return null
+        val target = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { return null }
+        val lower = target.lowercase()
+        return target.takeIf { lower.startsWith("http://") || lower.startsWith("https://") }
+    }
+
     fun unwrapSearchUrl(rawUrl: String): String {
         var fixed = rawUrl.trim()
         if (fixed.startsWith("//")) {
             fixed = "https:$fixed"
         }
-        if (fixed.contains("duckduckgo.com/l/") && fixed.contains("uddg=")) {
-            try {
-                val uri = fixed.toUri()
-                val target = uri.getQueryParameter("uddg")
-                if (!target.isNullOrBlank()) {
-                    return target
-                }
-            } catch (_: Exception) {}
-        }
-        return fixed
+        return duckDuckGoTarget(fixed) ?: fixed
     }
 
     /**
