@@ -112,6 +112,23 @@ build with `dist` (no NDK in the cloud workspace).
 1.25 MB (deflate 2.0 MB). Compressing them at build time and decoding each table on
 first `Intl` use would cut ~5-6 MB from the installed library.
 
+## Round 7: rebuild speed while coding (measured, no repo change)
+
+Rebuild of `nirvana_android` (lib + `load_bench`, release) after a one-line code change
+in `nirvana_style/src/compute.rs`, 4 cores:
+
+| Setting | Rebuild | Page load (`load_bench`) | Style pass |
+|---|---|---|---|
+| default (`CARGO_INCREMENTAL` off for release) | 52-54 s | ~104 ms | ~7.6 ms |
+| `CARGO_INCREMENTAL=1` | 6.6-7.1 s | ~107 ms (~3% slower) | ~7.9 ms (~4% slower) |
+| `CARGO_INCREMENTAL=1` + `-C link-arg=-fuse-ld=lld` | 6.8 s | same | same |
+
+Incremental release builds are ~7.5x faster to rebuild for a small runtime cost, so
+they suit day-to-day work and test runs, not the shipped library. `Cargo.toml` stays as
+it is (Aryan's `--release` and `dist` builds keep full optimisation); set
+`CARGO_INCREMENTAL=1` in the shell while iterating, and compare benchmark numbers only
+between builds made the same way. The lld linker gave no measurable gain here.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
