@@ -5851,7 +5851,10 @@ impl NirvanaEngine {
         let mut mutated = false;
         if let Some(ref mut js) = self.js_runtime {
             if resized {
-                let _ = js.eval("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();");
+                let _ = js.eval(
+                    "(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}\
+                     try{window.visualViewport&&visualViewport.dispatchEvent(new Event('resize'));}catch(e){}})();",
+                );
             }
             for id in elements {
                 let _ = js.dispatch_event_non_bubbling(id, "scroll");

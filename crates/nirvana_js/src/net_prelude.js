@@ -332,6 +332,67 @@
     });
   }
 
+  // Shared by XMLHttpRequest and its `upload` object: listeners, `on<type>` handlers
+  // and ProgressEvent-shaped events.
+  function addListener(t, fn, opts) {
+    if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
+    var l = this._listeners[t] = this._listeners[t] || [];
+    for (var i = 0; i < l.length; i++) if (l[i].fn === fn) return;
+    l.push({ fn: fn, once: !!(opts && typeof opts === 'object' && opts.once) });
+  }
+  function removeListener(t, fn) {
+    var l = this._listeners[t]; if (!l) return;
+    for (var i = 0; i < l.length; i++) if (l[i].fn === fn) { l.splice(i, 1); return; }
+  }
+  function fireProgress(t, extra) {
+    var ev = { type: t, target: this, currentTarget: this, lengthComputable: false, loaded: 0, total: 0, bubbles: false, cancelable: false, defaultPrevented: false };
+    if (extra) Object.assign(ev, extra);
+    try {
+      if (typeof g.ProgressEvent === 'function') {
+        var pe = new g.ProgressEvent(t, ev);
+        Object.defineProperty(pe, 'target', { value: this, configurable: true });
+        Object.defineProperty(pe, 'currentTarget', { value: this, configurable: true });
+        ev = pe;
+      }
+    } catch (e) {}
+    var h = this['on' + t];
+    try { if (typeof h === 'function') h.call(this, ev); } catch (e) { if (g.console) console.error(e); }
+    var l = (this._listeners[t] || []).slice();
+    for (var i = 0; i < l.length; i++) {
+      if (l[i].once) removeListener.call(this, t, l[i].fn);
+      try {
+        if (typeof l[i].fn === 'function') l[i].fn.call(this, ev); else l[i].fn.handleEvent(ev);
+      } catch (e) { if (g.console) console.error(e); }
+    }
+  }
+  // `xhr.upload` (XHR §4.5.6): progress of the request body, fired only when a listener
+  // was registered before send() (the "upload listener flag").
+  // `responseXML` / `responseType = 'document'` (XHR §4.6.7): XML types parse as XML;
+  // HTML only for responseType 'document'.
+  function parseDocument(text, ctype, allowHtml) {
+    var mime = String(ctype || '').split(';')[0].trim().toLowerCase();
+    var xml = mime === 'text/xml' || mime === 'application/xml' || /\+xml$/.test(mime);
+    var html = mime === 'text/html';
+    if (!(xml || (html && allowHtml)) || typeof g.DOMParser !== 'function') return null;
+    try { return new g.DOMParser().parseFromString(text, html ? 'text/html' : mime); } catch (e) { return null; }
+  }
+
+  function XMLHttpRequestUpload() { this._listeners = {}; }
+  var UP = XMLHttpRequestUpload.prototype;
+  UP.addEventListener = addListener;
+  UP.removeEventListener = removeListener;
+  UP._fire = fireProgress;
+  UP._hasListeners = function () {
+    for (var k in this._listeners) if (this._listeners[k].length) return true;
+    return ['onloadstart', 'onprogress', 'onload', 'onloadend', 'onerror', 'onabort', 'ontimeout'].some(function (n) { return typeof this[n] === 'function'; }, this);
+  };
+  function bodySize(payload) {
+    if (payload == null) return 0;
+    if (typeof payload === 'string') return typeof TextEncoder === 'function' ? new TextEncoder().encode(payload).length : payload.length;
+    if (payload.byteLength !== undefined) return payload.byteLength;
+    return 0;
+  }
+
   function XMLHttpRequest() {
     this.readyState = 0;
     this.status = 0;
@@ -343,7 +404,7 @@
     this.responseXML = null;
     this.timeout = 0;
     this.withCredentials = false;
-    this.upload = { addEventListener: function () {}, removeEventListener: function () {} };
+    this.upload = new XMLHttpRequestUpload();
     this._listeners = {};
     this._headers = [];
     this._respHeaders = [];
@@ -354,20 +415,15 @@
   XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
   var XP = XMLHttpRequest.prototype;
   XP.UNSENT = 0; XP.OPENED = 1; XP.HEADERS_RECEIVED = 2; XP.LOADING = 3; XP.DONE = 4;
-  XP.addEventListener = function (t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); };
-  XP.removeEventListener = function (t, fn) {
-    var l = this._listeners[t]; if (!l) return;
-    var i = l.indexOf(fn); if (i >= 0) l.splice(i, 1);
-  };
-  XP._fire = function (t, extra) {
-    var ev = { type: t, target: this, currentTarget: this, lengthComputable: false, loaded: 0, total: 0 };
-    if (extra) Object.assign(ev, extra);
-    var h = this['on' + t];
-    try { if (typeof h === 'function') h.call(this, ev); } catch (e) { if (g.console) console.error(e); }
-    var l = (this._listeners[t] || []).slice();
-    for (var i = 0; i < l.length; i++) {
-      try { l[i].call(this, ev); } catch (e) { if (g.console) console.error(e); }
-    }
+  XP.addEventListener = addListener;
+  XP.removeEventListener = removeListener;
+  XP._fire = fireProgress;
+  // The upload's events when the request ends before its body went out.
+  XP._uploadFails = function (kind) {
+    if (!this._uploading) return;
+    this._uploading = false;
+    this.upload._fire(kind, { lengthComputable: false, loaded: 0, total: 0 });
+    this.upload._fire('loadend', { lengthComputable: false, loaded: 0, total: 0 });
   };
   XP.open = function (method, url, async) {
     this._sync = arguments.length > 2 && !async;
@@ -393,7 +449,9 @@
     this._aborted = true;
     if (this.readyState > 0 && this.readyState < 4) {
       this.readyState = 4; this.status = 0;
-      this._fire('readystatechange'); this._fire('abort'); this._fire('loadend');
+      this._fire('readystatechange');
+      this._uploadFails('abort');
+      this._fire('abort'); this._fire('loadend');
     }
     this.readyState = 0;
   };
@@ -404,6 +462,9 @@
     var payload = (this._method === 'GET' || this._method === 'HEAD') ? null : requestBody(body, headers);
     var cred = this.withCredentials ? 'include' : 'same-origin';
     this._fire('loadstart');
+    this._uploadTotal = bodySize(payload);
+    this._uploading = payload != null && !this._sync && this.upload._hasListeners();
+    if (this._uploading) this.upload._fire('loadstart', { lengthComputable: true, loaded: 0, total: this._uploadTotal });
     var timer = null;
     try {
       var settle = function (resp, err) {
@@ -411,8 +472,18 @@
         if (self._aborted) return;
         if (err || !resp) {
           self.readyState = 4; self.status = 0;
-          self._fire('readystatechange'); self._fire('error'); self._fire('loadend');
+          self._fire('readystatechange');
+          self._uploadFails('error');
+          self._fire('error'); self._fire('loadend');
           return;
+        }
+        // The response began, so the whole body went out.
+        if (self._uploading) {
+          self._uploading = false;
+          var up = { lengthComputable: true, loaded: self._uploadTotal, total: self._uploadTotal };
+          self.upload._fire('progress', up);
+          self.upload._fire('load', up);
+          self.upload._fire('loadend', up);
         }
         self.status = resp.status;
         self.statusText = STATUS_TEXT[resp.status] || '';
@@ -424,7 +495,7 @@
         if (self.responseType === 'json') {
           try { self.response = JSON.parse(self.responseText); } catch (e) { self.response = null; }
         } else if (self.responseType === 'document') {
-          self.response = null;
+          self.response = parseDocument(self.responseText, self.getResponseHeader('content-type'), true);
         } else if (self.responseType === 'arraybuffer') {
           self.response = resp.bin ? resp.bin : new TextEncoder().encode(self.responseText).buffer;
         } else if (self.responseType === 'blob') {
@@ -432,6 +503,8 @@
         } else {
           self.response = self.responseText;
         }
+        self.responseXML = self.responseType === 'document' ? self.response
+          : self.responseType === '' ? parseDocument(self.responseText, self.getResponseHeader('content-type'), false) : null;
         self.readyState = 4;
         var size = resp.bin ? resp.bin.byteLength : self.responseText.length;
         self._fire('readystatechange');
@@ -462,7 +535,9 @@
         delete waiting[self._id];
         self._aborted = true;
         self.readyState = 4; self.status = 0;
-        self._fire('readystatechange'); self._fire('timeout'); self._fire('loadend');
+        self._fire('readystatechange');
+        self._uploadFails('timeout');
+        self._fire('timeout'); self._fire('loadend');
       }, this.timeout);
     }
   };
@@ -472,6 +547,7 @@
   g.Response = Response;
   g.fetch = fetch;
   g.XMLHttpRequest = XMLHttpRequest;
+  g.XMLHttpRequestUpload = XMLHttpRequestUpload;
   if (typeof g.navigator === 'object' && g.navigator) {
     try {
       g.navigator.sendBeacon = function (url, data) {

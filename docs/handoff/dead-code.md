@@ -300,6 +300,20 @@ Tests: exec_command_test.rs (+2).
   pointer event, implicit release on lift. New computed `touch-action`.
 Tests: nirvana_android/tests/page_drag_test.rs (4).
 
+## Round 19 (Dec 31)
+- `visualViewport` was a plain object whose `addEventListener` dropped the listener. It
+  is now a `VisualViewport` EventTarget (illegal constructor, `onresize/onscroll/
+  onscrollend`) and the engine fires its `resize` with the window's, so keyboard-aware
+  toolbars hear the viewport shrink. Scale 1 and offsets 0 are the truth: the app has no
+  pinch zoom. Note: `compositor::PinchZoomController` is held by the engine but never fed
+  (no pinch gesture reaches it); real pinch zoom is a separate piece of work.
+- XHR: `xhr.upload` dropped every listener. Now an `XMLHttpRequestUpload` with `loadstart /
+  progress / load / loadend` (and `error / abort / timeout`) for requests with a body,
+  fired only when a listener was set before `send()`. `responseXML` (XML types) and
+  `responseType = 'document'` (XML or HTML) now parse with DOMParser instead of null.
+  XHR listeners take `{ once }` and `handleEvent` objects; events are ProgressEvents.
+Tests: nirvana_android/tests/visual_viewport_test.rs (1), nirvana_js/tests/xhr_upload_test.rs (2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

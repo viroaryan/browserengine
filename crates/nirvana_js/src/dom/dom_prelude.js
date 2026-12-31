@@ -3162,14 +3162,29 @@
       });
     } catch (_) {}
   }
-  if (typeof g.visualViewport === 'undefined') {
-    g.visualViewport = { scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
-    try {
-      Object.defineProperty(g.visualViewport, 'width', { get: function () { return g.innerWidth; }, enumerable: true });
-      Object.defineProperty(g.visualViewport, 'height', { get: function () { return g.innerHeight; }, enumerable: true });
-      Object.defineProperty(g.visualViewport, 'pageLeft', { get: function () { return g.scrollX || 0; }, enumerable: true });
-      Object.defineProperty(g.visualViewport, 'pageTop', { get: function () { return g.scrollY || 0; }, enumerable: true });
-    } catch (_) {}
+  // The visual viewport (CSSOM View §VisualViewport). The app has no pinch zoom, so it
+  // is the layout viewport at scale 1; it is a real EventTarget and gets `resize` when
+  // the viewport changes size (rotation, the keyboard), dispatched by the engine.
+  if (typeof g.visualViewport === 'undefined' && g.EventTarget) {
+    var VisualViewport = function VisualViewport() { throw new TypeError('Illegal constructor'); };
+    VisualViewport.prototype = Object.create(g.EventTarget.prototype, { constructor: { value: VisualViewport, writable: true, configurable: true } });
+    var VVP = VisualViewport.prototype;
+    getter(VVP, 'width', function () { return g.innerWidth; });
+    getter(VVP, 'height', function () { return g.innerHeight; });
+    getter(VVP, 'offsetLeft', function () { return 0; });
+    getter(VVP, 'offsetTop', function () { return 0; });
+    getter(VVP, 'pageLeft', function () { return g.scrollX || 0; });
+    getter(VVP, 'pageTop', function () { return g.scrollY || 0; });
+    getter(VVP, 'scale', function () { return 1; });
+    // `onresize` and friends: dispatchEvent calls `this['on' + type]` after the listeners.
+    ['resize', 'scroll', 'scrollend'].forEach(function (t) {
+      var key = '__on' + t;
+      getter(VVP, 'on' + t, function () { return this[key] || null; }, function (fn) {
+        this[key] = typeof fn === 'function' ? fn : null;
+      });
+    });
+    g.VisualViewport = VisualViewport;
+    g.visualViewport = Object.create(VVP);
   }
   if (typeof g.speechSynthesis === 'undefined') {
     g.speechSynthesis = { speak: function () {}, cancel: function () {}, getVoices: function () { return []; }, addEventListener: function () {} };
