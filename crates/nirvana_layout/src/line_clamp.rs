@@ -81,7 +81,8 @@ pub(crate) fn apply_line_clamp(lbox: &mut LayoutBox, limit: ClampLimit, right_ed
     let (last_top, last_bottom) = (last.top, last.bottom);
     // Nothing after the clamp point: the block is shown whole (still without growing to
     // hold its floats, as a clamped block does not).
-    if has_content_after(lbox, last_bottom) {
+    let clamped = has_content_after(lbox, last_bottom);
+    if clamped {
         hide_after(lbox, last_bottom);
         // A clamp point after a block-level piece ends no line, so nothing gets the
         // ellipsis.
@@ -100,7 +101,32 @@ pub(crate) fn apply_line_clamp(lbox: &mut LayoutBox, limit: ClampLimit, right_ed
             mb.y() + mb.height()
         })
         .fold(last_bottom, f32::max);
+    if clamped {
+        let content = lbox.dimensions.content;
+        clip_floats(lbox, bottom.max(content.y()));
+    }
     Some(bottom)
+}
+
+/// Cuts the floats kept before the clamp point at the clamped block's content edge: they
+/// are not hidden, but they draw no further than the block does (CSS Overflow 4 §5.2).
+fn clip_floats(b: &mut LayoutBox, edge: f32) {
+    for c in &mut b.children {
+        if c.is_out_of_flow() {
+            continue;
+        }
+        if c.is_float {
+            let d = &mut c.dimensions;
+            let bb = d.border_box();
+            if bb.y() + bb.height() > edge {
+                let chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+                d.content.size.height = (edge - bb.y() - chrome).max(0.0);
+                d.margin.bottom = 0.0;
+            }
+        } else if !is_monolithic(c) {
+            clip_floats(c, edge);
+        }
+    }
 }
 
 /// A box whose inside is its own formatting context: its lines are not the clamped

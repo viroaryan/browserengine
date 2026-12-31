@@ -92,3 +92,28 @@ fn a_clamp_point_after_a_block_of_its_own_context_gets_no_ellipsis() {
     let c = find(&dom, &root, "c").expect("clamp");
     assert_eq!(shown(c).replace('\n', ""), "123");
 }
+
+#[test]
+fn a_float_after_a_forced_break_sits_on_its_own_line() {
+    let (dom, root) = layout(
+        r#"<!DOCTYPE html><body style="margin:0"><div style="font:16px/32px serif;white-space:pre">L1
+L2
+<div id=f style="float:left;width:50px;height:50px"></div>L3</div>"#,
+    );
+    let f = find(&dom, &root, "f").expect("float");
+    assert_eq!(f.dimensions.content.y(), 64.0, "on the third line, not hoisted to the top");
+}
+
+#[test]
+fn a_float_kept_before_the_clamp_point_is_cut_at_the_block_edge() {
+    let (dom, root) = layout(
+        r#"<!DOCTYPE html><body style="margin:0"><div id=c style="line-clamp:2;font:16px/32px serif;white-space:pre">L1
+L2<div id=f style="float:left;width:50px;height:50px"></div>
+L3</div>"#,
+    );
+    let c = find(&dom, &root, "c").expect("clamp");
+    let f = find(&dom, &root, "f").expect("float");
+    let bottom = c.dimensions.content.y() + c.dimensions.content.height();
+    let fb = f.dimensions.border_box();
+    assert!(fb.y() < bottom && (fb.y() + fb.height() - bottom).abs() < 0.5, "float {fb:?} ends at {bottom}");
+}

@@ -247,7 +247,8 @@ impl LayoutBox {
         for c in &self.children {
             if c.is_inline_level() {
                 any_inline = true;
-            } else if !c.is_out_of_flow() {
+            } else if !c.is_out_of_flow() && !c.is_float {
+                // A float, block-level or not, is placed by the line it occurs on.
                 return false;
             }
         }
