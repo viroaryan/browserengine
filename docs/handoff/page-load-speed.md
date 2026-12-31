@@ -247,6 +247,20 @@ Findings for other areas (not changed here):
   its parent's `Vec` (65k memcpys on the encyclopedia page, about 3 ms a frame); an
   in-place walk would avoid it.
 
+## Round 10 (Dec 31): no up-front text wrap while building the layout tree
+
+- `tree_builder::build_box` wrapped every text node into lines at the viewport width
+  (`wrap_text_into_lines`, which measures the whole line again for each added word) and
+  measured each line once more, only to set the text box's `content.size` before layout.
+  Inline layout sets the real size; nothing reads the guess. On the encyclopedia page that
+  was 31M instructions a load, a quarter of building the tree.
+- Checked before removing: with the guess switched off, the whole viewport at three
+  scroll positions of all six corpus pages rendered byte-identical pixels, and the whole
+  workspace test suite passed. `wrap_text_into_lines` stays for the mobile overflow guard.
+
+Results (warm, median of 9): first-paint layout wiki 23.5 -> 19.5 ms, docs 12.9 -> 11.0
+ms, feed 9.7 -> 7.8 ms; feed layout after scripts 11.5 -> 9.5 ms.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

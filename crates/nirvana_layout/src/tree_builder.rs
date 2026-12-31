@@ -177,7 +177,6 @@ fn build_box(
         return None;
     }
     let node_type = dom.node_type(node_id)?;
-    let mut initial_size = None;
     let mut intrinsic_size = None;
     let mut shrink_button = false;
     let mut display_mode = Display::Inline;
@@ -470,12 +469,10 @@ fn build_box(
             {
                 // The parent's computed style decides how whitespace is processed
                 // (CSS Text 3 §4.1), so it is looked up before any collapsing.
-                let mut font_size = 16.0;
                 let mut inherited_style: Option<&nirvana_style::values::ComputedValues> = None;
                 let mut curr = dom.parent(node_id);
                 while let Some(pid) = curr {
                     if let Some(s) = style_tree.get_style(pid) {
-                        font_size = s.font_size;
                         inherited_style = Some(s);
                         break;
                     }
@@ -516,28 +513,9 @@ fn build_box(
                     return None;
                 }
 
-                let font = &style.font;
-                let max_w = if context.viewport_width > 40.0 {
-                    context.viewport_width - 24.0
-                } else {
-                    360.0
-                };
-                let lines = wrap_text_into_lines(
-                    if trimmed.is_empty() { " " } else { &collapsed },
-                    font,
-                    font_size,
-                    style.letter_spacing,
-                    max_w,
-                );
-                let line_height = font.face.font.normal_line_height(font_size);
-                let max_line_w = lines
-                    .iter()
-                    .map(|l| nirvana_font::measure_run(font, l, font_size, style.letter_spacing))
-                    .fold(0.0, f32::max);
-                let total_h = (lines.len() as f32) * line_height;
-
+                // The text's size comes from inline layout; nothing reads a size guessed here
+                // (an up-front wrap at the viewport width used to set one for every text node).
                 text_content = Some(collapsed);
-                initial_size = Some(nirvana_core::geometry::Size::new(max_line_w, total_h));
             } else {
                 return None;
             }
@@ -798,9 +776,6 @@ fn build_box(
     if display_mode == Display::Table {
         layout_box.column_widths = collect_column_widths(dom, style_tree, node_id);
         order_table_groups(&mut final_children);
-    }
-    if let Some(size) = initial_size {
-        layout_box.dimensions.content.size = size;
     }
 
     layout_box.children = final_children;
