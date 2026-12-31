@@ -5324,7 +5324,9 @@ ga.getByName=function(){return new Tracker();};
 ga.getAll=function(){return [new Tracker()];};
 ga.remove=noopfn;
 ga.loaded=true;
+const queued=window[gaName]&&window[gaName].q;
 window[gaName]=ga;
+if(Array.isArray(queued)){for(const args of queued){try{ga.apply(null,args);}catch(_){}}}
 const dl=window.dataLayer;
 if(Array.isArray(dl)&&typeof dl.push==='function'&&!dl._nirvanaPatched){
   dl._nirvanaPatched=true;
@@ -5373,6 +5375,12 @@ const dl=window.dataLayer=window.dataLayer||[];
 const invokeCb=function(entry){
   if(entry&&typeof entry==='object'&&typeof entry.eventCallback==='function'){
     try{setTimeout(entry.eventCallback,1);}catch(_){}
+  }
+  if(entry&&typeof entry==='object'&&typeof entry.length==='number'&&entry.length>0){
+    const last=entry[entry.length-1];
+    if(last&&typeof last==='object'&&typeof last.event_callback==='function'){
+      try{setTimeout(last.event_callback,1);}catch(_){}
+    }
   }
 };
 for(const item of dl){invokeCb(item);}
@@ -5549,6 +5557,44 @@ fn strip_redirect_priority(raw: &str) -> &str {
         return name;
     }
     raw
+}
+
+/// Tracker scripts that pages call into, mapped to the stub that stands in for them.
+/// Each entry is (host suffix, path rule, surrogate name); a path rule ending in `*`
+/// matches by prefix, otherwise the path must end with it.
+const SCRIPT_SURROGATES: &[(&str, &str, &str)] = &[
+    ("google-analytics.com", "/analytics.js", "google-analytics_analytics.js"),
+    ("google-analytics.com", "/ga.js", "google-analytics_ga.js"),
+    ("googletagmanager.com", "/gtm.js", "googletagmanager_gtm.js"),
+    ("googletagmanager.com", "/gtag/js*", "googletagmanager_gtm.js"),
+    ("googlesyndication.com", "/adsbygoogle.js", "googlesyndication_adsbygoogle.js"),
+    ("imasdk.googleapis.com", "/ima3.js", "google-ima.js"),
+    ("connect.facebook.net", "/fbevents.js", "facebook_fbevents.js"),
+    ("scorecardresearch.com", "/beacon.js", "scorecardresearch_beacon.js"),
+    ("amazon-adsystem.com", "/apstag.js", "amazon_apstag.js"),
+    ("outbrain.com", "/outbrain.js", "outbrain_widget.js"),
+];
+
+/// The stand-in script for a blocked tracker script, when one is known.
+///
+/// A page that loads Google Analytics, Tag Manager, AdSense, Facebook's pixel and the like
+/// often calls into it later (`ga(..., {hitCallback})`, `dataLayer.push({eventCallback})`,
+/// `adsbygoogle.push(...)`). When the request is blocked those calls throw or never call
+/// back, and links or forms that wait for the callback stop working. Running the stub in
+/// place of the blocked script keeps the page working while nothing reaches the tracker.
+pub fn script_surrogate(host: &str, path: &str) -> Option<&'static str> {
+    static REGISTRY: std::sync::OnceLock<SurrogateRegistry> = std::sync::OnceLock::new();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let path = path.to_ascii_lowercase();
+    let name = SCRIPT_SURROGATES.iter().find_map(|&(suffix, rule, name)| {
+        let host_ok = host == suffix || host.ends_with(&format!(".{suffix}"));
+        let path_ok = match rule.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix),
+            None => path.ends_with(rule),
+        };
+        (host_ok && path_ok).then_some(name)
+    })?;
+    REGISTRY.get_or_init(SurrogateRegistry::new).resolve(name)?.as_text()
 }
 
 fn normalize_surrogate_key(raw: &str) -> String {

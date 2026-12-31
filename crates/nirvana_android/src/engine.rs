@@ -5005,6 +5005,11 @@ impl NirvanaEngine {
                         self.current_url.as_deref(),
                         nirvana_adblock::ContentType(nirvana_adblock::ContentType::SCRIPT),
                     ) {
+                        if let Some(stub) = blocked_script_surrogate(&script_url)
+                            && let Err(err) = js.eval_budgeted(stub, &mut script_budget)
+                        {
+                            js.report_error(&format!("{script_url} (stand-in): {err}"));
+                        }
                         continue;
                     }
                     let script_cookie = self.cookie_jar.borrow().get_cookie_header_value(&script_url, true);
@@ -5055,6 +5060,12 @@ impl NirvanaEngine {
                         self.current_url.as_deref(),
                         nirvana_adblock::ContentType(nirvana_adblock::ContentType::SCRIPT),
                     ) {
+                        // The stubs are classic scripts that set globals.
+                        if let Some(stub) = blocked_script_surrogate(&script_url)
+                            && let Err(err) = js.eval_budgeted(stub, &mut script_budget)
+                        {
+                            js.report_error(&format!("{script_url} (stand-in): {err}"));
+                        }
                         continue;
                     }
                     let script_cookie = self.cookie_jar.borrow().get_cookie_header_value(&script_url, true);
@@ -5306,6 +5317,10 @@ impl NirvanaEngine {
                         if allowed_gate && allowed_ab {
                             let cookie = self.cookie_jar.borrow().get_cookie_header_value(&u, true);
                             ext_jobs.push((i, u, cookie));
+                        } else if allowed_gate && let Some(stub) = blocked_script_surrogate(&u) {
+                            // A blocked tracker the page waits on runs as its stub and
+                            // fires `load`, so `onload` callbacks still run.
+                            fetched_code.insert(i, (u.as_str(), stub.to_string()));
                         }
                     }
                 }
@@ -7446,6 +7461,15 @@ fn escape_html(input: &str) -> String {
         }
     }
     s
+}
+
+/// The stand-in for a blocked tracker script (Google Analytics, Tag Manager, AdSense,
+/// Facebook pixel and similar), so pages that call into it keep working.
+fn blocked_script_surrogate(url: &Url) -> Option<&'static str> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    nirvana_adblock::script_surrogate(url.host()?, url.path())
 }
 
 /// Executes full HTTP document fetch, redirects, meta-refresh, and concurrent CSS/Image/JS prefetching

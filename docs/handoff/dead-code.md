@@ -520,6 +520,21 @@ Tests: nirvana_android/tests/fullscreen_test.rs (2).
   ignores it otherwise, as browsers do.
 Tests: fullscreen_test.rs (+2).
 
+
+## Round 31: blocked tracker scripts run as stand-ins (Dec 31)
+- Web Animations were already real (`animations_prelude.js` drives the engine's
+  animation code); the round 30 note saying they jump to the end was wrong.
+- `privacy_shield::SurrogateRegistry` (uBO-style `$redirect=` stubs for GA, GTM/gtag,
+  AdSense, IMA, Facebook pixel, comScore, apstag, Outbrain) was only used by the hub.
+  New `nirvana_adblock::script_surrogate(host, path)` maps a tracker script URL to its stub.
+  `engine.rs` `blocked_script_surrogate`: when adblock blocks a classic, module or
+  dynamically added script and a stub exists, the stub runs in its place (dynamic ones fire
+  `load`, not `error`). Pages that wait on `hitCallback` / `event_callback` /
+  `eventCallback` before following a link or sending a form keep working; nothing is fetched.
+- The always-on defuser (`scriptlets.rs`) defined `ga`/`gtag` as empty functions, so those
+  callbacks never ran: it now calls them back. The analytics stub replays a queued `ga.q`;
+  the GTM stub calls `event_callback` from `gtag(...)` arguments pushed to `dataLayer`.
+- Test: `nirvana_android/tests/tracker_surrogate_test.rs` (5).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

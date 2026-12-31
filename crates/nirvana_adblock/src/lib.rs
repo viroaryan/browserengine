@@ -36,6 +36,6 @@ pub use privacy_shield::{
     ResourceTypeMask, RuleAction, ScreenMetricsProfile, ShieldEngineStats, ShieldFilterEngine,
     ShieldHostTrie, ShieldPattern, ShieldRegex, ShieldTelemetry, SipHash24, SplitMix64,
     StorageAccessKind, StoragePurgeDecision, StripUrlOutcome, SubresourceShieldOutcome,
-    SurrogateRegistry, SurrogateResource, TextPattern, UrlTrackerStripper, WebAudioNoiseProfile,
+    SurrogateRegistry, SurrogateResource, script_surrogate, TextPattern, UrlTrackerStripper, WebAudioNoiseProfile,
     WebGlSpoofProfile, Xoshiro256PlusPlus,
 };

@@ -4,9 +4,19 @@
 pub fn generate_defuser_script() -> &'static str {
     r#"
     (function() {
-        // No-op Google Analytics stubs
-        window.ga = window.ga || function() {};
-        window.gtag = window.gtag || function() {};
+        // Google Analytics stubs. Pages pass a callback (`hitCallback`, `event_callback`)
+        // and wait for it before following a link or sending a form, so call it back.
+        var callBack = function(args) {
+            for (var i = 0; i < args.length; i++) {
+                var a = args[i];
+                if (a && typeof a === 'object') {
+                    if (typeof a.hitCallback === 'function') { setTimeout(a.hitCallback, 1); }
+                    if (typeof a.event_callback === 'function') { setTimeout(a.event_callback, 1); }
+                }
+            }
+        };
+        window.ga = window.ga || function() { callBack(arguments); };
+        window.gtag = window.gtag || function() { callBack(arguments); };
         window._gaq = window._gaq || [];
         if (!window._gaq.push) { window._gaq.push = function() {}; }
         window.google_tag_manager = window.google_tag_manager || {};
