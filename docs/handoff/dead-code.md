@@ -155,8 +155,16 @@ nirvana_adblock adblock_test `rules_that_rewrite_instead_of_block_are_not_read_a
   Origin-clean: drawing an image from another origin (or a canvas or pattern that did)
   taints the canvas; read-back then throws SecurityError. Only PNG is encoded (other
   types fall back to PNG, as the spec allows). Canvases over 16 MP read back transparent.
-  Follow-up: `img.src` returns the attribute as written, not the resolved URL (found here).
 Tests: nirvana_android/tests/canvas_readback_test.rs (5).
+
+## Round 9 (Dec 31)
+- `href` (a, area, link, base) and `src` (img, script, iframe, embed, video, audio, source,
+  track, input, frame) read back as the URL resolved against the document's base URL
+  (first `<base href>` in head, else the document URL; `<base>` itself against the
+  document URL), and the attribute as written when it does not parse. They returned the
+  attribute raw, so `a.href` of `/x` was `/x`. `nirvana_js/src/dom/element.rs`
+  `make_url_accessor`, `document_base_url`.
+Tests: nirvana_js/tests/url_reflection_test.rs (3).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

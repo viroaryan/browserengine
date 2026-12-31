@@ -754,16 +754,13 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     a.push(("outerHTML", Some(get_oh), None));
     let (get_value, set_value) = make_value_accessor(vm, handle.clone());
     a.push(("value", Some(get_value), Some(set_value)));
-    for (prop, attr) in [
-        ("id", "id"),
-        ("className", "class"),
-        ("href", "href"),
-        ("src", "src"),
-        ("type", "type"),
-        ("name", "name"),
-    ] {
+    for (prop, attr) in [("id", "id"), ("className", "class"), ("type", "type"), ("name", "name")] {
         let (g, s) = make_attr_accessor(vm, handle.clone(), attr);
         a.push((prop, Some(g), Some(s)));
+    }
+    for attr in ["href", "src"] {
+        let (g, s) = make_url_accessor(vm, handle.clone(), attr);
+        a.push((attr, Some(g), Some(s)));
     }
     let get_checked = {
         let h = handle.clone();
@@ -1088,6 +1085,62 @@ fn make_attr_accessor(vm: &mut Vm, handle: DomHandle, attr: &'static str) -> (Ob
         mark(&handle);
         Ok(Value::Undefined)
     });
+    (getter, setter)
+}
+
+/// Elements whose `href` or `src` IDL attribute reflects a URL (HTML §2.6.1).
+fn reflects_url(tag: &str, attr: &str) -> bool {
+    match attr {
+        "href" => matches!(tag, "a" | "area" | "link" | "base"),
+        "src" => matches!(
+            tag,
+            "img" | "script" | "iframe" | "embed" | "video" | "audio" | "source" | "track" | "input" | "frame"
+        ),
+        _ => false,
+    }
+}
+
+/// The document's base URL: the first `<base href>` in `<head>`, resolved against the
+/// document's address, or the address itself.
+pub(crate) fn document_base_url(dom: &nirvana_dom::DomTree, doc_url: &str) -> Option<nirvana_url::Url> {
+    let fallback = nirvana_url::Url::parse(doc_url).ok();
+    let is = |id: NodeId, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let html = dom.children(dom.root_id()).into_iter().find(|&c| is(c, "html"));
+    let head = html.and_then(|h| dom.children(h).into_iter().find(|&c| is(c, "head")));
+    let base_href = head.and_then(|h| {
+        dom.children(h).into_iter().find(|&c| is(c, "base") && dom.get_attribute(c, "href").is_some())
+    });
+    match base_href.and_then(|b| dom.get_attribute(b, "href")) {
+        Some(href) => fallback
+            .as_ref()
+            .and_then(|f| f.join(href.trim()).ok())
+            .or_else(|| nirvana_url::Url::parse(href.trim()).ok())
+            .or(fallback),
+        None => fallback,
+    }
+}
+
+/// `a.href`, `img.src` and the like: the attribute resolved against the document's base
+/// URL (the attribute as written when it does not parse). Other elements reflect it as is.
+fn make_url_accessor(vm: &mut Vm, handle: DomHandle, attr: &'static str) -> (ObjRef, ObjRef) {
+    let h = handle.clone();
+    let getter = host_fn(vm, attr, 0, move |_vm, this, _args, _| {
+        let Some(id) = node_id(_vm, &this) else { return Ok(js_str("")) };
+        let dom = h.dom.borrow();
+        let Some(v) = dom.get_attribute(id, attr) else { return Ok(js_str("")) };
+        let tag = dom.tag_name(id).unwrap_or("").to_ascii_lowercase();
+        if !reflects_url(&tag, attr) {
+            return Ok(js_str(v));
+        }
+        let doc_url = h.current_url.borrow().clone();
+        // `<base href>` itself resolves against the document's address.
+        let base = if tag == "base" { nirvana_url::Url::parse(&doc_url).ok() } else { document_base_url(&dom, &doc_url) };
+        match base.and_then(|b| b.join(v.trim()).ok()).or_else(|| nirvana_url::Url::parse(v.trim()).ok()) {
+            Some(u) => Ok(js_str(&u.as_str())),
+            None => Ok(js_str(v)),
+        }
+    });
+    let (_, setter) = make_attr_accessor(vm, handle, attr);
     (getter, setter)
 }
 
