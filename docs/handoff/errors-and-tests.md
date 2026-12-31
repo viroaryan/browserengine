@@ -284,3 +284,25 @@ binary died with "memory allocation of 4000000000000000000 bytes failed".
 - **Minified shaders** (`glsl_es.rs`): declarations were read a line at a time, so a
   one-line shader lost every attribute, uniform and varying after the first statement.
   Top-level statements are now split first; a one-line shader renders (test).
+
+## Round 21: downloads and cookies
+
+- **Download names** (`nirvana_ipc/src/downloads.rs`): `sanitize_filename` kept
+  direction overrides and zero-width marks, so `invoice\u{202E}fdp.apk` was listed as
+  "invoiceapk.pdf". They are dropped now (U+200B..200F, U+202A..202E, U+2060..2069,
+  U+FEFF). A name with a 400-byte "extension" came out 402 bytes, over
+  `MAX_FILENAME_BYTES` (180); an extension over 32 bytes now counts as part of the stem.
+  `download_filename_test.rs` (6 tests, 2 failed before).
+- **Cookies for a whole public suffix** (`nirvana_net/src/cookie.rs`): the jar checked
+  only that `Domain` was a suffix of the host, so `evil.com` could set
+  `Domain=com` and the cookie went to every .com site (also `co.uk`, `github.io`,
+  `vercel.app`). RFC 6265 §5.3 step 5 is applied now with the `PublicSuffixTable` from
+  `chrome_net_zstd.rs` (ICANN and private sections, implicit `*` rule): refused, or kept
+  host-only when the domain is the request's own host. `cookie_public_suffix_test.rs`.
+- **For the cleanup thread**: there are six separate `registrable_domain` functions
+  (`nirvana_net` web_security and chrome_net_zstd's `etld_plus_one`, `nirvana_ipc`
+  isolation and extensions, `nirvana_adblock` cosmetic rules and privacy shield,
+  `nirvana_storage` history), each with its own short suffix list, so cookies, process
+  isolation, adblock and storage can disagree about what one site is. `web_security`'s
+  list lacks `github.io`, so its SameSite and CHIPS keys treat alice.github.io and
+  bob.github.io as one site (its `ChipsCookieJar` has no callers today).

@@ -174,6 +174,18 @@ impl Cookie {
 }
 
 /// Parses a `Set-Cookie` header value into a `Cookie`.
+/// Whether `domain` is a public suffix (the ICANN and private sections of the list in
+/// [`crate::chrome_net_zstd::PublicSuffixTable`], plus the implicit `*` rule for an unknown TLD).
+fn is_public_suffix(domain: &str) -> bool {
+    static TABLE: std::sync::OnceLock<crate::chrome_net_zstd::PublicSuffixTable> = std::sync::OnceLock::new();
+    let d = domain.trim_end_matches('.');
+    if d.is_empty() || d.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    let labels = d.split('.').count();
+    TABLE.get_or_init(Default::default).public_suffix_label_count(d) >= labels
+}
+
 pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) -> Option<Cookie> {
     parse_set_cookie_at(header, default_domain, default_path, unix_now())
 }
@@ -403,7 +415,7 @@ impl CookieJar {
     /// - Step 5: Ignores cookies whose domain is not a suffix of the request host.
     /// - Step 11: Non-HTTP APIs (e.g. JavaScript document.cookie) cannot overwrite HttpOnly cookies.
     /// - Step 3: Evicts cookie if Max-Age <= 0.
-    pub fn store_with_context(&mut self, cookie: Cookie, origin: &Url, is_http: bool) {
+    pub fn store_with_context(&mut self, mut cookie: Cookie, origin: &Url, is_http: bool) {
         let Some(origin_host) = origin.host() else {
             return;
         };
@@ -427,6 +439,16 @@ impl CookieJar {
 
         if !origin_matches {
             return;
+        }
+
+        // RFC 6265 §5.3 step 5: a `Domain` that is a public suffix (`com`, `co.uk`,
+        // `github.io`) would send the cookie to every site under it. Keep it host-only when
+        // it is the request's own host, otherwise drop it.
+        if !cookie.host_only && is_public_suffix(&cookie_domain) {
+            if cookie_domain != origin_host_lower {
+                return;
+            }
+            cookie.host_only = true;
         }
 
         let secure_origin = origin.scheme().eq_ignore_ascii_case("https")

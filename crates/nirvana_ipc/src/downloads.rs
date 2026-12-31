@@ -553,6 +553,9 @@ pub fn sanitize_filename(raw: &str) -> String {
             )
         {
             cleaned.push('_');
+        } else if is_invisible_format_char(ch) {
+            // Direction overrides and zero-width marks are dropped: with U+202E,
+            // `invoice\u{202E}fdp.apk` is listed as `invoiceapk.pdf`.
         } else {
             cleaned.push(ch);
         }
@@ -575,9 +578,11 @@ pub fn sanitize_filename(raw: &str) -> String {
         result.insert(0, '_');
     }
 
-    // 5. Enforce maximum byte length while preserving extension.
+    // 5. Enforce maximum byte length while preserving extension (one that fits; a longer
+    // "extension" is only text, and keeping it whole overran the limit).
     if result.len() > MAX_FILENAME_BYTES {
         let (stem, ext) = split_filename_stem_ext(&result);
+        let (stem, ext) = if ext.len() > 32 { (result.as_str(), "") } else { (stem, ext) };
         let ext_len = ext.len();
         let max_stem = MAX_FILENAME_BYTES.saturating_sub(ext_len).max(1);
         let mut truncated = String::new();
@@ -592,6 +597,13 @@ pub fn sanitize_filename(raw: &str) -> String {
     }
 
     result
+}
+
+/// Bidirectional controls and zero-width characters (Unicode format characters that
+/// change how a name reads without showing): U+200B..U+200F, U+202A..U+202E,
+/// U+2060..U+2069 and U+FEFF.
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(ch, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Splits a filename into `(stem, ext_with_dot)`, preserving common compound
