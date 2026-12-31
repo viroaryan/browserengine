@@ -3950,7 +3950,16 @@ fn apply_incremental_declaration(
                 computed.is_grid = false;
                 computed.flow_root = false;
                 computed.inline_table = false;
-                computed.display = match k.to_ascii_lowercase().as_str() {
+                let lk = k.to_ascii_lowercase();
+                if lk != "none" && lk != "contents" {
+                    computed.table_group = match lk.as_str() {
+                        "table-header-group" => 1,
+                        "table-footer-group" => 2,
+                        "table-caption" => 3,
+                        _ => 0,
+                    };
+                }
+                computed.display = match lk.as_str() {
                     "none" => Display::None,
                     "block" => Display::Block,
                     "flow-root" => {
@@ -3979,6 +3988,8 @@ fn apply_incremental_declaration(
                     }
                     "table-row" => Display::TableRow,
                     "table-cell" => Display::TableCell,
+                    "table-caption" => Display::Block,
+                    "table-column" | "table-column-group" => Display::None,
                     "list-item" => Display::ListItem,
                     "contents" => Display::Contents,
                     _ => computed.display,

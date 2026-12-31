@@ -342,7 +342,8 @@ impl LayoutBox {
     }
 
     /// An `auto`-width table is as wide as its columns want, but no wider than the space it
-    /// has and never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
+    /// has, and never narrower than its columns' minimum, even when that overflows the
+    /// space (CSS 2.1 §17.5.2.2).
     fn shrink_table_to_content(&mut self, containing_block: &Dimensions, style: &ComputedValues, style_tree: &StyleTree) {
         let avail = self.dimensions.content.width();
         if avail <= 0.0 {
@@ -353,14 +354,16 @@ impl LayoutBox {
         } else {
             crate::table::table_intrinsic_width(self, avail, style_tree)
         };
-        let used = intr.max_content.min(avail).max(intr.min_content.min(avail));
-        if used + 0.5 >= avail {
+        // Columns that cannot get narrower (unbreakable or `nowrap` content) make the
+        // table wider than its container, which it then overflows.
+        let used = intr.max_content.min(avail).max(intr.min_content);
+        if (used - avail).abs() <= 0.5 {
             return;
         }
         let container_width = containing_block.content.width();
         let min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
         let max_w = resolve_optional_length(&style.max_width, container_width).unwrap_or(f32::INFINITY);
-        let w = css_clamp_size(used, min_w, max_w).min(avail);
+        let w = css_clamp_size(used, min_w, max_w).min(avail.max(intr.min_content));
         let (mt, mb) = (self.dimensions.margin.top, self.dimensions.margin.bottom);
         self.solve_horizontal_margins(w, mt, mb, container_width, style);
         self.dimensions.content.size.width = w;

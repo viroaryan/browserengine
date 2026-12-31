@@ -901,6 +901,18 @@ fn distribute_table_columns(
 }
 
 fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree) -> IntrinsicWidth {
+    // An anonymous cell (CSS 2.1 §17.2.1) adds no padding or border: it is as wide as the
+    // widest block it wraps, each measured the way a cell holding its content would be.
+    if cell.node_id().is_none()
+        && cell.display_mode == Display::TableCell
+        && cell.children.iter().any(|c| !c.is_out_of_flow())
+        && cell.children.iter().all(|c| c.is_out_of_flow() || c.is_block_level())
+    {
+        return cell.children.iter().filter(|c| !c.is_out_of_flow()).fold(IntrinsicWidth::default(), |acc, c| {
+            let m = measure_cell_intrinsic(c, table_w, style_tree);
+            IntrinsicWidth { min_content: acc.min_content.max(m.min_content), max_content: acc.max_content.max(m.max_content) }
+        });
+    }
     let mut raw = measure_subtree_intrinsic(cell, style_tree, 0);
     // A cell of text and inline boxes is as wide on one line as the inline layout makes it;
     // the shrink-to-fit estimate shapes its runs the same way, so the line fits exactly.
@@ -935,6 +947,17 @@ pub(crate) fn measure_subtree_intrinsic(
     lbox: &LayoutBox,
     style_tree: &StyleTree,
     depth: usize,
+) -> IntrinsicWidth {
+    measure_subtree_intrinsic_inner(lbox, style_tree, depth, None)
+}
+
+/// `inherited` is the nearest styled ancestor's style: a text box has no style of its
+/// own and is measured in its element's font and `white-space`.
+fn measure_subtree_intrinsic_inner(
+    lbox: &LayoutBox,
+    style_tree: &StyleTree,
+    depth: usize,
+    inherited: Option<&nirvana_style::values::ComputedValues>,
 ) -> IntrinsicWidth {
     if depth > 24 {
         return IntrinsicWidth {
@@ -975,16 +998,17 @@ pub(crate) fn measure_subtree_intrinsic(
         && lbox.children.is_empty()
         && !lbox.is_replaced()
     {
-        let preserve = style.is_some_and(|s| s.white_space.preserves_spaces());
+        let tstyle = style.or(inherited);
+        let preserve = tstyle.is_some_and(|s| s.white_space.preserves_spaces());
         let trimmed = if preserve { txt.as_str() } else { txt.trim() };
         if trimmed.is_empty() {
             return IntrinsicWidth::default();
         }
         let default_font = nirvana_font::default_resolved();
-        let font = style.map_or(&default_font, |s| &s.font);
-        let font_size = style.map_or(14.0, |s| s.font_size);
-        let ls = style.map_or(0.0, |s| s.letter_spacing);
-        let wraps = style.is_none_or(|s| s.white_space.wraps());
+        let font = tstyle.map_or(&default_font, |s| &s.font);
+        let font_size = tstyle.map_or(14.0, |s| s.font_size);
+        let ls = tstyle.map_or(0.0, |s| s.letter_spacing);
+        let wraps = tstyle.is_none_or(|s| s.white_space.wraps());
 
         // The spaces at either end separate this text from the boxes beside it on the
         // line, so they count toward the one-line width; a space too many only leaves a
@@ -1062,7 +1086,7 @@ pub(crate) fn measure_subtree_intrinsic(
     if lbox.display_mode == Display::TableRow {
         let mut sum = IntrinsicWidth::default();
         for cell in lbox.children.iter().filter(|c| !c.is_out_of_flow()) {
-            let c = measure_subtree_intrinsic(cell, style_tree, depth + 1);
+            let c = measure_subtree_intrinsic_inner(cell, style_tree, depth + 1, style.or(inherited));
             sum.min_content += c.min_content;
             sum.max_content += c.max_content;
         }
@@ -1092,7 +1116,7 @@ pub(crate) fn measure_subtree_intrinsic(
             if child.is_out_of_flow() {
                 continue;
             }
-            let c = measure_subtree_intrinsic(child, style_tree, depth + 1);
+            let c = measure_subtree_intrinsic_inner(child, style_tree, depth + 1, style.or(inherited));
             if is_flex_row && style.is_none_or(|s| !s.flex_wrap) {
                 min_w += c.min_content;
             } else {
@@ -1120,7 +1144,7 @@ pub(crate) fn measure_subtree_intrinsic(
             if child.is_out_of_flow() {
                 continue;
             }
-            let c = measure_subtree_intrinsic(child, style_tree, depth + 1);
+            let c = measure_subtree_intrinsic_inner(child, style_tree, depth + 1, style.or(inherited));
             min_w = min_w.max(c.min_content);
             max_w = max_w.max(c.max_content);
         }

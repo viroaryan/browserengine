@@ -2521,6 +2521,7 @@ fn apply_declaration(
                     computed.table_group = match lk.as_str() {
                         "table-header-group" => 1,
                         "table-footer-group" => 2,
+                        "table-caption" => 3,
                         _ => 0,
                     };
                 }
@@ -2529,7 +2530,8 @@ fn apply_declaration(
                     "inline-table" | "flow-root" | "block" | "list-item" | "inline" | "inline-block"
                         | "inline-flex" | "flex" | "grid" | "inline-grid" | "table" | "table-row-group"
                         | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
-                        | "contents" | "none" | "-webkit-box" | "-webkit-inline-box"
+                        | "contents" | "none" | "-webkit-box" | "-webkit-inline-box" | "table-caption"
+                        | "table-column" | "table-column-group"
                 );
                 if known {
                     computed.webkit_box = 0;
@@ -2606,6 +2608,15 @@ fn apply_declaration(
                         computed.display = Display::TableCell;
                         computed.is_grid = false;
                     }
+                    // A caption is a block box of the table (its own formatting context).
+                    "table-caption" => {
+                        computed.display = Display::Block;
+                        computed.is_grid = false;
+                        computed.flow_root = true;
+                    }
+                    // Columns and column groups make no box of their own; their widths are
+                    // read from the `<col>` elements (CSS 2.1 §17.3).
+                    "table-column" | "table-column-group" => computed.display = Display::None,
                     "contents" => {
                         computed.display = Display::Contents;
                         computed.is_grid = false;
