@@ -166,3 +166,10 @@ localStorage and IndexedDB stay with their origin (another port reads nothing),
 cookies (Set-Cookie and `document.cookie`) go only to the host that set them, and
 private tabs share no cookies or storage with normal tabs in either direction. All
 held; the tests keep it that way.
+
+## Round 15: full run on main (c. 10:50 UTC)
+
+clippy (all targets, all features) 0 warnings; rustdoc 0; release tests 3,742 pass,
+0 fail; debug tests 3,742 pass, 0 fail. JNI exports: 115 checked, all catch panics
+except `MseBridge.nativeSwitchTime`, now wrapped like the others (a panic unwinding into
+Java aborts the app).

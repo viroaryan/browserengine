@@ -120,12 +120,17 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeRead(
 /// Start time of the period that the last `-2` from `nativeRead` on this thread announced.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeSwitchTime(_env: JNIEnv, _class: JClass) -> jdouble {
-    let reader_id = LAST_SWITCH_READER.with(|c| c.get());
-    switch_registry()
-        .lock()
-        .ok()
-        .and_then(|mut reg| reg.consume_switch_time(reader_id).ok().flatten())
-        .unwrap_or(f64::NAN)
+    // Like every export here, a panic must not unwind into Java (it would abort the app).
+    catch_unwind(|| {
+        let reader_id = LAST_SWITCH_READER.with(|c| c.get());
+        switch_registry()
+            .lock()
+            .ok()
+            .and_then(|mut reg| reg.consume_switch_time(reader_id).ok().flatten())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(f64::NAN)
 }
 
 /// `{"tracks":[{"mime":"video/mp4; codecs=..","ranges":[[s,e],..]}],"duration":d,"ended":b}`,
