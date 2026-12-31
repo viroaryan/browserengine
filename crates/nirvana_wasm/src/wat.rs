@@ -137,6 +137,10 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, WasmError> {
         while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'(' && b[i] != b')' && b[i] != b'"' && b[i] != b';' {
             i += 1;
         }
+        if i == start {
+            // A lone `;` (not `;;` or `;)`) starts nothing: stop instead of looping on it.
+            return Err(WasmError::Wat(format!("unexpected character `{}`", c as char)));
+        }
         let atom = std::str::from_utf8(&b[start..i])
             .map_err(|_| WasmError::Wat("invalid utf-8 in atom".into()))?;
         out.push(Tok::Atom(atom.to_string()));
@@ -355,6 +359,7 @@ fn compile_module_sexpr(root: &SExpr) -> Result<RawModule, WasmError> {
             let func_spec = list
                 .get(k)
                 .and_then(as_list)
+                .filter(|l| l.first().and_then(as_atom) == Some("func"))
                 .ok_or_else(|| WasmError::Wat("expected (func ...) inside (type ...)".into()))?;
             let (ft, _) = parse_func_sig(&func_spec[1..])?;
             let idx = env.raw.types.len() as u32;

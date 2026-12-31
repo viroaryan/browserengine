@@ -22,6 +22,9 @@ nirvana_glyph = { path = "../crates/nirvana_glyph" }
 nirvana_style = { path = "../crates/nirvana_style" }
 nirvana_layout = { path = "../crates/nirvana_layout" }
 priti12 = { path = "../crates/priti12" }
+nirvana_wasm = { path = "../crates/nirvana_wasm" }
+nirvana_shader = { path = "../crates/nirvana_shader" }
+nirvana_webgl = { path = "../crates/nirvana_webgl" }
 
 [[bin]]
 name = "html_parse"
@@ -145,6 +148,27 @@ bench = false
 [[bin]]
 name = "js_compile"
 path = "fuzz_targets/js_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm_module"
+path = "fuzz_targets/wasm_module.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm_text"
+path = "fuzz_targets/wasm_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shader_compile"
+path = "fuzz_targets/shader_compile.rs"
 test = false
 doc = false
 bench = false

@@ -6902,6 +6902,74 @@ impl<'a> WgslValidator<'a> {
         arg_tys: &[WgslType],
         span: Span,
     ) -> Option<WgslType> {
+        let ty = self.type_constructor_target(callee, template_args, arg_tys, span)?;
+        let via_alias = self.type_aliases.contains_key(callee);
+        match &ty {
+            WgslType::Mat(cols, rows, _) => {
+                self.check_matrix_constructor_args(callee, *cols, *rows, arg_tys, span);
+            }
+            WgslType::Vec(n, _) if via_alias && arg_tys.len() > 1 => {
+                let count: u32 = arg_tys
+                    .iter()
+                    .map(|t| match t {
+                        WgslType::Vec(k, _) => u32::from(*k),
+                        _ => 1,
+                    })
+                    .sum();
+                if count != u32::from(*n) {
+                    self.errors.push(WgslError::error(
+                        DiagnosticPhase::TypeChecker,
+                        span,
+                        format!("`{callee}` constructor expects {n} components, got {count}"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        Some(ty)
+    }
+
+    /// A matrix constructor takes nothing (zero value), one matrix of the same shape,
+    /// `cols` column vectors of `rows` components, or `cols * rows` scalars.
+    fn check_matrix_constructor_args(
+        &mut self,
+        callee: &str,
+        cols: u8,
+        rows: u8,
+        arg_tys: &[WgslType],
+        span: Span,
+    ) {
+        let ok = match arg_tys {
+            [] => true,
+            [WgslType::Mat(c, r, _)] => *c == cols && *r == rows,
+            _ if arg_tys.len() == usize::from(cols) => arg_tys
+                .iter()
+                .all(|t| matches!(t, WgslType::Vec(k, _) if *k == rows)),
+            _ if arg_tys.len() == usize::from(cols) * usize::from(rows) => {
+                arg_tys.iter().all(WgslType::is_scalar)
+            }
+            _ => false,
+        };
+        if !ok {
+            self.errors.push(WgslError::error(
+                DiagnosticPhase::TypeChecker,
+                span,
+                format!(
+                    "`{callee}` constructor expects {cols} column vectors of {rows} components \
+                     or {} scalars",
+                    usize::from(cols) * usize::from(rows)
+                ),
+            ));
+        }
+    }
+
+    fn type_constructor_target(
+        &mut self,
+        callee: &str,
+        template_args: &[WgslTemplateArg],
+        arg_tys: &[WgslType],
+        span: Span,
+    ) -> Option<WgslType> {
         match callee {
             "bool" => Some(WgslType::Bool),
             "i32" => Some(WgslType::I32),

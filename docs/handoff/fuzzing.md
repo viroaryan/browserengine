@@ -60,6 +60,27 @@ rasterizing). 17 targets in all; CI's `fuzz-smoke` job passed on main.
 | media_containers | 15 min | 25M | 930 |
 | media_text, images, fonts (rerun after fixes) | 10 min | | clean |
 
+## Round 3 (31 Dec): ~45 minute runs, no new crashes
+
+page_render cov 25,754, js_eval 25,143, js_compile (new) 13,414, image_decode 5,675.
+
+## Round 4 (31 Dec): WebAssembly and shaders, 3 bugs fixed
+
+New targets: `wasm_module`, `wasm_text`, `shader_compile` (20 in all). Seeds: the WAT
+strings in the crates' tests (and their binaries), and the GLSL/WGSL in shader tests.
+
+| Where | Input | Effect | Fix |
+|---|---|---|---|
+| `nirvana_shader` WGSL compiler | `mat4x4<f32>(vec4<f32>())` (too few columns) | panic in SPIR-V code generation | type checker checks matrix constructor arguments (also through `alias`) |
+| `nirvana_wasm` WAT tokenizer | a lone `;` | endless loop, 2 GB of empty tokens | parse error |
+| `nirvana_wasm` WAT parser | `(module (type ()))` | panic (slice past an empty list) | `(type ...)` must hold `(func ...)` |
+
+| Target | Run | cov |
+|---|---|---|
+| wasm_module | 15 min, ~18M inputs | 4,941 |
+| shader_compile | 15 min | 13,103 |
+| wasm_text | rerun after fixes | |
+
 ## Next
 
 - Hours-long runs on page_render, js_eval and image_decode (the slowest and widest).

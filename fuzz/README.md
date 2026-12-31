@@ -21,6 +21,12 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `net_binary` | HPACK, Huffman, DNS-over-HTTPS messages, zstd |
 | `http1_response` | the real HTTP/1 client (`nirvana_net::h1::read_response`) over a loopback socket |
 | `adblock_rules` | filter-list parsing, the blocking engine and cosmetic CSS |
+| `page_render` | HTML + CSS through style, layout, display list and paint on a small canvas |
+| `glyph_raster` | `nirvana_glyph` font loading, metrics, kerning and glyph rasterizing |
+| `js_compile` | `priti12` parser + bytecode compiler for scripts and modules |
+| `wasm_module` | `nirvana_wasm` decode, validate, compile, disassemble, then instantiate and call exports under fuel |
+| `wasm_text` | `nirvana_wasm::parse_wat` + `Module::from_wat` (WebAssembly text format) |
+| `shader_compile` | WebGL GLSL ES translation, GLSL to SPIR-V (`nirvana_shader::compile`), WGSL to SPIR-V |
 
 ## CI
 
