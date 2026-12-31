@@ -146,11 +146,15 @@ pub(crate) fn flow_inline_box(
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
 ) {
-    let style = lbox
-        .pseudo_style()
-        .cloned()
-        .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id).cloned()))
-        .unwrap_or_else(|| parent_style.clone());
+    // Borrowed from the style tree (or the parent) rather than copied: a computed style
+    // is a large struct and this runs once per inline box. A pseudo element's style lives
+    // on the box itself, which is changed below, so that one is copied.
+    let style: std::borrow::Cow<'_, ComputedValues> = match lbox.pseudo_style() {
+        Some(p) => std::borrow::Cow::Owned(p.clone()),
+        None => std::borrow::Cow::Borrowed(
+            lbox.node_id().and_then(|id| style_tree.get_style(id)).unwrap_or(parent_style),
+        ),
+    };
 
     if lbox.is_line_break {
         // The break ends a line box at least one strut tall, so a line holding only a
@@ -456,7 +460,7 @@ pub(crate) fn flow_inline_box(
             } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
                 // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
                 // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
-                let mut left_style = style.clone();
+                let mut left_style = style.clone().into_owned();
                 left_style.text_align = TextAlign::Left;
                 lbox.layout_block_or_inline_children(&left_style, style_tree);
             } else {

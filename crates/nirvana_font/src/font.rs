@@ -61,9 +61,11 @@ impl InnerCache {
 static INNER_CACHE: Mutex<InnerCache> = Mutex::new(InnerCache::new(24 * 1024 * 1024));
 
 fn inner_key(data: &[u8], collection_index: u32) -> InnerKey {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    data.hash(&mut h);
+    use std::hash::Hasher;
+    // A word-at-a-time hash: font files are hundreds of KB and these are our own cache
+    // keys (the length and index are part of the key too).
+    let mut h = nirvana_core::IdHasher::default();
+    h.write(data);
     (h.finish(), data.len(), collection_index)
 }
 

@@ -218,8 +218,8 @@ fn rem_px() -> f32 {
 /// Maps DOM elements to their fully computed CSS styles.
 #[derive(Debug, Clone, Default)]
 pub struct StyleTree {
-    styles: HashMap<Id<Node>, Arc<ComputedValues>>,
-    pseudo: HashMap<(Id<Node>, PseudoKind), ComputedValues>,
+    styles: nirvana_core::IdMap<Id<Node>, Arc<ComputedValues>>,
+    pseudo: nirvana_core::IdMap<(Id<Node>, PseudoKind), ComputedValues>,
     /// The page's `@counter-style` rules over the predefined styles; `None` when the page
     /// has none.
     counter_styles: Option<Arc<crate::counter_style::CounterStyleRegistry>>,
@@ -1170,7 +1170,7 @@ fn compute_pseudos_into<'r, 'a>(
     matched_buf: &mut Vec<MatchedDecl<'a>>,
     elem_arc: &Arc<ComputedValues>,
     next_vars: &VarScope,
-    pseudos_out: &mut HashMap<(Id<Node>, PseudoKind), ComputedValues>,
+    pseudos_out: &mut nirvana_core::IdMap<(Id<Node>, PseudoKind), ComputedValues>,
 ) {
     if index.before.total > 0
         && let Some(style) = compute_pseudo_style(
@@ -1272,7 +1272,7 @@ fn style_subtree_local<'a>(
     index: &RuleIndex<'a>,
 ) -> SubtreeStyles {
     let mut local_styles: Vec<(Id<Node>, Arc<ComputedValues>)> = Vec::with_capacity(32);
-    let mut local_pseudos: HashMap<(Id<Node>, PseudoKind), ComputedValues> = HashMap::new();
+    let mut local_pseudos: nirvana_core::IdMap<(Id<Node>, PseudoKind), ComputedValues> = nirvana_core::IdMap::default();
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
     let mut stack: Vec<StyleTask> =

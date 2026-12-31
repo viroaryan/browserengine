@@ -15,7 +15,7 @@ pub mod media_embed;
 pub mod media_source;
 pub mod wpt_stress_harness;
 
-pub use arena::{Arena, Id};
+pub use arena::{Arena, Id, IdBuildHasher, IdHasher, IdMap};
 pub use color::{ColorError, Rgba};
 pub use geometry::{Point, Rect, Size};
 pub use radii::Radii;

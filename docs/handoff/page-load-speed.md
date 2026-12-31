@@ -112,6 +112,23 @@ the round (warm): first paint 656 ms, fully loaded 1,120 ms.
 Results (warm): first paint 656 -> 582 ms, fully loaded 1,120 -> 1,044 ms; commit on the
 web-font pages 44-54 -> 34-37 ms.
 
+## Round 4 (Dec 31): style lookups and inline boxes
+
+Wall-clock numbers on the shared build machine got noisy (load average above 2 with
+nothing of ours running), so this round was measured in instructions (callgrind, warm
+load of the encyclopedia page, two loads per run).
+
+- `StyleTree` kept its per-element styles in `HashMap`s with SipHash; layout and paint
+  look styles up hundreds of thousands of times per page (398k lookups, 45M
+  instructions in hashing alone). New `nirvana_core::IdHasher` / `IdMap` (the FxHash mix,
+  one multiply per word) for maps keyed by arena ids; `StyleTree` uses it.
+- `flow_inline_box` copied the whole computed style (1.7 KB) for every inline box; it now
+  borrows it from the style tree (`Cow`), copying only a pseudo element's own style.
+- The web-font parse cache key uses the same word-at-a-time hash instead of SipHash.
+
+Results: `layout_document_with_context` 310M -> 241M instructions (-22%),
+`build_display_list_full_with_viewport` 68M -> 51M (-25%), whole run -3%.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
