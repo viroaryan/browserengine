@@ -298,7 +298,7 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                 if is_checkable(dom, node_id) {
                     dom.checkedness(node_id)
                 } else if dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option")) {
-                    dom.get_attribute(node_id, "selected").is_some()
+                    dom.option_is_selected(node_id)
                 } else {
                     false
                 }

@@ -327,7 +327,8 @@ fn matches_compound(dom: &DomTree, node_id: NodeId, compound: &str) -> bool {
                         i += 1;
                     }
                 }
-                if pseudo.eq_ignore_ascii_case("checked") && !(dom.checkedness(node_id) || dom.get_attribute(node_id, "selected").is_some()) {
+                let is_option = dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option"));
+                if pseudo.eq_ignore_ascii_case("checked") && !(if is_option { dom.option_is_selected(node_id) } else { dom.checkedness(node_id) }) {
                     return false;
                 } else if pseudo.eq_ignore_ascii_case("disabled") && dom.get_attribute(node_id, "disabled").is_none() {
                     return false;

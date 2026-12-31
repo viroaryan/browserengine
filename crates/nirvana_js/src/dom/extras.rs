@@ -194,6 +194,38 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         global_set(vm, name, Value::Object(f));
     }
 
+    // Select and option state (HTML §4.10.7, §4.10.10): selectedness lives in the DOM
+    // tree, the `selected` attribute is only the default.
+    // __nirvanaSelectedOptions(select) -> [option...], __nirvanaSelectOptions(select) -> [option...]
+    for (name, all) in [("__nirvanaSelectedOptions", false), ("__nirvanaSelectOptions", true)] {
+        let h = handle.clone();
+        let f = host_fn(vm, name, 1, move |vm, _this, args, _| {
+            let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(array(vm, Vec::new())) };
+            let ids = if all { h.dom.borrow().select_options(id) } else { h.dom.borrow().selected_options(id) };
+            let mut out = Vec::with_capacity(ids.len());
+            for o in ids {
+                out.push(wrap(vm, &h, Some(o))?);
+            }
+            Ok(array(vm, out))
+        });
+        global_set(vm, name, Value::Object(f));
+    }
+    // __nirvanaOptionSelected(option) -> bool; __nirvanaSetOptionSelected(option, on)
+    let h = handle.clone();
+    let opt_get = host_fn(vm, "__nirvanaOptionSelected", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool(h.dom.borrow().option_is_selected(id)))
+    });
+    global_set(vm, "__nirvanaOptionSelected", Value::Object(opt_get));
+    let h = handle.clone();
+    let opt_set = host_fn(vm, "__nirvanaSetOptionSelected", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        h.dom.borrow_mut().set_option_selected(id, arg(args, 1).truthy());
+        crate::dom::element::mark(&h);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetOptionSelected", Value::Object(opt_set));
+
     // __nirvanaUserActivation() -> [isActive, hasBeenActive]
     let h = handle.clone();
     let activation = host_fn(vm, "__nirvanaUserActivation", 0, move |vm, _this, _args, _| {

@@ -1041,6 +1041,15 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
         if has_value_mode(&dom, id) {
             return Ok(js_str(&dom.control_value(id).unwrap_or_default()));
         }
+        // A select's value is its first selected option's; an option's is its text when
+        // it has no value attribute.
+        if is_tag(&dom, id, "select") {
+            let v = dom.selected_options(id).first().map(|&o| option_value(&dom, o)).unwrap_or_default();
+            return Ok(js_str(&v));
+        }
+        if is_tag(&dom, id, "option") {
+            return Ok(js_str(&option_value(&dom, id)));
+        }
         Ok(js_str(dom.get_attribute(id, "value").unwrap_or("")))
     });
     let setter = host_fn(vm, "value", 1, move |vm, this, args, _| {
@@ -1053,6 +1062,14 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
                 let is_textarea = dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
                 let v = if is_textarea { val.replace("\r\n", "\n").replace('\r', "\n") } else { val.replace(['\r', '\n'], "") };
                 dom.set_control_value(id, &v);
+            } else if is_tag(&dom, id, "select") {
+                // The first option with that value is selected, every other one is not.
+                let mut found = false;
+                for o in dom.select_options(id) {
+                    let on = !found && option_value(&dom, o) == val;
+                    found |= on;
+                    dom.set_checkedness(o, on);
+                }
             } else {
                 let _ = dom.set_attribute(id, "value", &val);
             }
@@ -1063,11 +1080,58 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
     (getter, setter)
 }
 
+/// The `type` IDL attribute of form controls (HTML: limited to known values, with a
+/// default): `select-one`/`select-multiple`, a button's `submit`/`reset`/`button`, an
+/// input's known type or `text`. None for other elements, which reflect the attribute.
+fn control_type(dom: &nirvana_dom::DomTree, id: NodeId) -> Option<String> {
+    let raw = dom.get_attribute(id, "type").map(|t| t.trim().to_ascii_lowercase());
+    if is_tag(dom, id, "select") {
+        return Some(if dom.get_attribute(id, "multiple").is_some() { "select-multiple" } else { "select-one" }.into());
+    }
+    if is_tag(dom, id, "button") {
+        return Some(match raw.as_deref() {
+            Some(t @ ("reset" | "button")) => t.to_string(),
+            _ => "submit".into(),
+        });
+    }
+    if is_tag(dom, id, "input") {
+        const KNOWN: &[&str] = &[
+            "hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time",
+            "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button",
+        ];
+        return Some(match raw {
+            Some(t) if KNOWN.contains(&t.as_str()) => t,
+            _ => "text".into(),
+        });
+    }
+    if is_tag(dom, id, "textarea") {
+        return Some("textarea".into());
+    }
+    None
+}
+
+fn is_tag(dom: &nirvana_dom::DomTree, id: NodeId, tag: &str) -> bool {
+    dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+}
+
+/// An option's value: its `value` attribute, else its text with whitespace collapsed.
+pub(crate) fn option_value(dom: &nirvana_dom::DomTree, option: NodeId) -> String {
+    match dom.get_attribute(option, "value") {
+        Some(v) => v.to_string(),
+        None => collect_text_content(dom, option).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
+
 fn make_attr_accessor(vm: &mut Vm, handle: DomHandle, attr: &'static str) -> (ObjRef, ObjRef) {
     let h = handle.clone();
     let getter = host_fn(vm, attr, 0, move |vm, this, _args, _| {
         let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
         let dom = h.dom.borrow();
+        if attr == "type"
+            && let Some(t) = control_type(&dom, id)
+        {
+            return Ok(js_str(&t));
+        }
         if let Some(v) = dom.get_attribute(id, attr) {
             return Ok(js_str(v));
         }

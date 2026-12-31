@@ -623,11 +623,100 @@ impl DomTree {
     }
 
     /// Whether a checkbox or radio button is checked now (its attribute until it changed).
+    /// For an `<option>` this is its selectedness (the `selected` attribute until it
+    /// changed); [`Self::selected_options`] applies the select element's rules on top.
     pub fn checkedness(&self, id: NodeId) -> bool {
-        self.control_checked
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| self.get_attribute(id, "checked").is_some())
+        self.control_checked.get(&id).copied().unwrap_or_else(|| {
+            let attr = if self.is_tag(id, "option") { "selected" } else { "checked" };
+            self.get_attribute(id, attr).is_some()
+        })
+    }
+
+    fn is_tag(&self, id: NodeId, tag: &str) -> bool {
+        self.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+    }
+
+    /// A `<select>`'s options in tree order: its `<option>` children and those of its
+    /// `<optgroup>` children (HTML "list of options").
+    pub fn select_options(&self, select: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for c in self.children(select) {
+            if self.is_tag(c, "option") {
+                out.push(c);
+            } else if self.is_tag(c, "optgroup") {
+                out.extend(self.children(c).into_iter().filter(|&g| self.is_tag(g, "option")));
+            }
+        }
+        out
+    }
+
+    /// Whether an option cannot be chosen: its own `disabled`, or its optgroup's.
+    pub fn option_disabled(&self, option: NodeId) -> bool {
+        self.get_attribute(option, "disabled").is_some()
+            || self.parent(option).is_some_and(|p| self.is_tag(p, "optgroup") && self.get_attribute(p, "disabled").is_some())
+    }
+
+    /// The options selected now, after HTML's selectedness setting algorithm: a single
+    /// `<select>` (no `multiple`, no `size` above 1) shows exactly one, the last selected
+    /// one, or the first that is not disabled when none is.
+    pub fn selected_options(&self, select: NodeId) -> Vec<NodeId> {
+        let options = self.select_options(select);
+        let selected: Vec<NodeId> = options.iter().copied().filter(|&o| self.checkedness(o)).collect();
+        let multiple = self.get_attribute(select, "multiple").is_some();
+        let size = self.get_attribute(select, "size").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
+        if multiple {
+            return selected;
+        }
+        if let Some(&last) = selected.last() {
+            return vec![last];
+        }
+        // The first enabled option shows when nothing was chosen yet; once script or the
+        // user has set the selection (to nothing, e.g. `value = "no match"`), it stays empty.
+        let chosen = options.iter().any(|o| self.control_checked.contains_key(o));
+        if size <= 1
+            && !chosen
+            && let Some(first) = options.iter().copied().find(|&o| !self.option_disabled(o))
+        {
+            return vec![first];
+        }
+        Vec::new()
+    }
+
+    /// The `<select>` an option belongs to (directly or through an optgroup).
+    pub fn option_select(&self, option: NodeId) -> Option<NodeId> {
+        let p = self.parent(option)?;
+        if self.is_tag(p, "select") {
+            Some(p)
+        } else if self.is_tag(p, "optgroup") {
+            self.parent(p).filter(|&s| self.is_tag(s, "select"))
+        } else {
+            None
+        }
+    }
+
+    /// Whether an option is selected now, by its select's rules (`:checked`, `selected`).
+    pub fn option_is_selected(&self, option: NodeId) -> bool {
+        match self.option_select(option) {
+            Some(sel) => self.selected_options(sel).contains(&option),
+            None => self.checkedness(option),
+        }
+    }
+
+    /// Selects `option` (or deselects it). In a single select, selecting one deselects
+    /// the others (HTML: setting `selected` or `selectedIndex`).
+    pub fn set_option_selected(&mut self, option: NodeId, on: bool) {
+        let select = self.option_select(option);
+        if on
+            && let Some(sel) = select
+            && self.get_attribute(sel, "multiple").is_none()
+        {
+            for o in self.select_options(sel) {
+                if o != option {
+                    self.set_checkedness(o, false);
+                }
+            }
+        }
+        self.set_checkedness(option, on);
     }
 
     /// Sets a checkbox's or radio button's checkedness (sets its dirty checkedness flag).
@@ -642,7 +731,14 @@ impl DomTree {
     pub fn reset_control_state(&mut self, id: NodeId) {
         let a = self.control_values.remove(&id).is_some();
         let b = self.control_checked.remove(&id).is_some();
-        if a || b {
+        // A select resets its options to their `selected` attributes.
+        let mut c = false;
+        if self.is_tag(id, "select") {
+            for o in self.select_options(id) {
+                c |= self.control_checked.remove(&o).is_some();
+            }
+        }
+        if a || b || c {
             self.touch();
         }
     }

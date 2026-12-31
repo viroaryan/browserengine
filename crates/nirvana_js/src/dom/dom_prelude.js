@@ -1480,11 +1480,7 @@
   }
   function ctlValue(el) {
     var tag = ctlTag(el);
-    if (tag === 'select') {
-      var o = el.querySelectorAll('option');
-      for (var i = 0; i < o.length; i++) if (o[i].hasAttribute('selected') || o[i].selected) return o[i].getAttribute('value') !== null ? o[i].getAttribute('value') : o[i].textContent;
-      return o.length && !el.hasAttribute('multiple') ? (o[0].getAttribute('value') !== null ? o[0].getAttribute('value') : o[0].textContent) : '';
-    }
+    if (tag === 'select') return el.value;
     var v = el.value;
     return v == null ? '' : String(v);
   }
@@ -1741,12 +1737,8 @@
         if (type === 'file') { out.push([name, '']); continue; }
         out.push([name, (type === 'checkbox' || type === 'radio') ? (el.getAttribute('value') === null ? 'on' : el.value) : String(el.value == null ? '' : el.value)]);
       } else if (tag === 'select') {
-        var opts = el.querySelectorAll('option');
-        var picked = false;
-        for (var j = 0; j < opts.length; j++) {
-          if (opts[j].hasAttribute('selected')) { out.push([name, opts[j].getAttribute('value') !== null ? opts[j].getAttribute('value') : opts[j].textContent]); picked = true; if (!el.hasAttribute('multiple')) break; }
-        }
-        if (!picked && opts.length && !el.hasAttribute('multiple')) out.push([name, opts[0].getAttribute('value') !== null ? opts[0].getAttribute('value') : opts[0].textContent]);
+        var chosen = el.selectedOptions;
+        for (var j = 0; j < chosen.length; j++) if (!chosen[j].disabled) out.push([name, chosen[j].value]);
       } else if (tag === 'textarea') {
         out.push([name, String(el.value == null ? el.textContent : el.value)]);
       }
@@ -1796,17 +1788,60 @@
       if (selState) selState['delete'](el);
     });
   });
-  getter(SelP, 'options', function () { return this.querySelectorAll('option'); });
-  getter(SelP, 'length', function () { return this.querySelectorAll('option').length; });
-  getter(SelP, 'selectedIndex', function () {
-    var o = this.querySelectorAll('option');
-    for (var i = 0; i < o.length; i++) if (o[i].hasAttribute('selected')) return i;
-    return o.length ? 0 : -1;
-  }, function (idx) {
-    var o = this.querySelectorAll('option');
-    for (var i = 0; i < o.length; i++) { if (i === +idx) o[i].setAttribute('selected', ''); else o[i].removeAttribute('selected'); }
+  // Selectedness lives in the engine (`selected` is only the default, `defaultSelected`).
+  var selOpts = g.__nirvanaSelectOptions, selSelected = g.__nirvanaSelectedOptions;
+  var optGet = g.__nirvanaOptionSelected, optSet = g.__nirvanaSetOptionSelected;
+  function listOf(arr) {
+    if (typeof g.__nirvanaStaticList === 'function') return g.__nirvanaStaticList(arr);
+    arr.item = function (i) { return this[i] || null; };
+    return arr;
+  }
+  function optionsOf(sel) { return typeof selOpts === 'function' ? selOpts(sel) : Array.prototype.slice.call(sel.querySelectorAll('option')); }
+  getter(SelP, 'options', function () {
+    var arr = optionsOf(this);
+    arr.item = function (i) { return this[i] || null; };
+    arr.namedItem = function (n) { for (var i = 0; i < this.length; i++) if (this[i].id === n || this[i].getAttribute('name') === n) return this[i]; return null; };
+    var self = this;
+    arr.add = function (o, b) { self.add(o, b); };
+    arr.remove = function (i) { self.remove(i); };
+    Object.defineProperty(arr, 'selectedIndex', { get: function () { return self.selectedIndex; }, set: function (v) { self.selectedIndex = v; } });
+    return arr;
   });
-  getter(SelP, 'selectedOptions', function () { return this.querySelectorAll('option[selected]'); });
+  getter(SelP, 'length', function () { return optionsOf(this).length; });
+  getter(SelP, 'selectedIndex', function () {
+    var o = optionsOf(this), s = typeof selSelected === 'function' ? selSelected(this) : [];
+    if (!s.length) return -1;
+    return o.indexOf(s[0]);
+  }, function (idx) {
+    var o = optionsOf(this);
+    idx = +idx;
+    for (var i = 0; i < o.length; i++) if (typeof optSet === 'function') optSet(o[i], false);
+    if (idx >= 0 && idx < o.length && typeof optSet === 'function') optSet(o[idx], true);
+  });
+  getter(SelP, 'selectedOptions', function () { return listOf(typeof selSelected === 'function' ? selSelected(this) : []); });
+  getter(SelP, 'type', function () { return this.hasAttribute('multiple') ? 'select-multiple' : 'select-one'; });
+  def(SelP, 'remove', function (i) {
+    if (arguments.length === 0) { if (this.parentNode) this.parentNode.removeChild(this); return; }
+    var o = optionsOf(this)[i | 0];
+    if (o && o.parentNode) o.parentNode.removeChild(o);
+  });
+  var OptP = tagProtos.option;
+  if (OptP) {
+    getter(OptP, 'selected', function () { return typeof optGet === 'function' ? optGet(this) : this.hasAttribute('selected'); },
+      function (v) { if (typeof optSet === 'function') optSet(this, !!v); });
+    getter(OptP, 'defaultSelected', function () { return this.hasAttribute('selected'); },
+      function (v) { if (v) this.setAttribute('selected', ''); else this.removeAttribute('selected'); });
+    getter(OptP, 'index', function () {
+      var p = this.parentNode;
+      if (p && p.tagName === 'OPTGROUP') p = p.parentNode;
+      if (!p || p.tagName !== 'SELECT') return 0;
+      return optionsOf(p).indexOf(this);
+    });
+    getter(OptP, 'text', function () { return String(this.textContent).replace(/\s+/g, ' ').trim(); },
+      function (v) { this.textContent = v; });
+    getter(OptP, 'label', function () { var l = this.getAttribute('label'); return l !== null ? l : this.text; },
+      function (v) { this.setAttribute('label', v); });
+  }
   def(SelP, 'add', function (opt, before) { if (before && before.parentNode === this) this.insertBefore(opt, before); else this.appendChild(opt); });
   def(SelP, 'item', function (i) { return this.querySelectorAll('option')[i] || null; });
   ['a', 'option', 'title'].forEach(function (t) {

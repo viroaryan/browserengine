@@ -221,13 +221,29 @@ Tests: nirvana_js/tests/dialogs_test.rs (2), js_dialog answer parsing unit test.
   MainActivity opens a tab of the same kind (private stays private) and navigates.
 Tests: nirvana_js/tests/window_open_test.rs (2).
 
+## Round 14 (Dec 31)
+- Select/option selectedness lives in the DOM tree like checkedness (round 2): the
+  `selected` attribute is only `defaultSelected`. `DomTree::{select_options,
+  selected_options, option_is_selected, set_option_selected, option_disabled,
+  option_select}`; `checkedness` of an option defaults from `selected`;
+  `reset_control_state(select)` restores its options. A single select with nothing
+  chosen shows its first enabled option until script or the user set the selection.
+  Readers switched: layout shown text (`tree_builder.rs`), form submission (all selected
+  options, disabled left out), `:checked` (style matcher, incremental flags, JS selector).
+  JS: `select.value` get/set and `option.value` (text fallback) in Rust
+  (`make_value_accessor`), `selectedIndex`, `selectedOptions`, `options` (with optgroups),
+  `option.selected/defaultSelected/index/text/label`, `select.remove`; `type` for
+  select/button/input/textarea is the HTML-limited value (`control_type`).
+- Found: the Android app has no picker for `<select>` (tapping one does nothing). Next.
+Tests: nirvana_js/tests/select_test.rs (2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
 - CSS multi-column (`nirvana_layout/multicol.rs`; style has no column-* properties).
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
-- JS fakes: select default selectedness, popovers / dialog top layer
+- JS fakes: popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
   text tracks, Selection.modify,
   XHR upload events, CanvasPattern.setTransform.

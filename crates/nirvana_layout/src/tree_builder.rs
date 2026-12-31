@@ -997,6 +997,10 @@ fn append_display_contents_children(
 }
 
 fn find_selected_option_text(dom: &DomTree, select_id: Id<Node>) -> String {
+    // The option the select shows now (script and the user can change it).
+    if let Some(&shown) = dom.selected_options(select_id).first() {
+        return collect_descendant_text(dom, shown).trim().to_string();
+    }
     let mut first_opt = None;
     let mut stack = dom.children(select_id);
     stack.reverse();

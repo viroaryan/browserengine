@@ -314,8 +314,11 @@ fn collect_form_controls(
                         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, child));
                     out.push((name.to_string(), val));
                 } else if tag.eq_ignore_ascii_case("select") {
-                    if let Some(v) = find_selected_option_value(dom, child) {
-                        out.push((name.to_string(), v));
+                    // Every selected option (several for `multiple`), disabled ones left out.
+                    for opt in dom.selected_options(child) {
+                        if !dom.option_disabled(opt) {
+                            out.push((name.to_string(), option_value(dom, opt)));
+                        }
                     }
                 } else if tag.eq_ignore_ascii_case("button") && submitter_id == Some(child) {
                     let v = dom.get_attribute(child, "value").unwrap_or("");
@@ -327,23 +330,11 @@ fn collect_form_controls(
     }
 }
 
-fn find_selected_option_value(dom: &DomTree, select_id: NodeId) -> Option<String> {
-    let mut first_opt = None;
-    for child in dom.children(select_id) {
-        if dom.tag_name(child).is_some_and(|t| t.eq_ignore_ascii_case("option")) {
-            let val = dom
-                .get_attribute(child, "value")
-                .map(String::from)
-                .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, child).trim().to_string());
-            if first_opt.is_none() {
-                first_opt = Some(val.clone());
-            }
-            if dom.get_attribute(child, "selected").is_some() {
-                return Some(val);
-            }
-        }
-    }
-    first_opt
+/// An option's value: its `value` attribute, or its text.
+fn option_value(dom: &DomTree, option: NodeId) -> String {
+    dom.get_attribute(option, "value")
+        .map(String::from)
+        .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, option).trim().to_string())
 }
 
 /// Toggles an `<input type="checkbox">` or `<input type="radio">` in-place. Returns `true` if toggled.
