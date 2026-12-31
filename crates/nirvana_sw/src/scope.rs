@@ -96,11 +96,14 @@ pub fn is_secure_sw_url(url: &Url) -> bool {
         return true;
     }
     if url.scheme() == "http" {
+        // Secure Contexts §3.2: localhost names and every loopback address (all of
+        // 127.0.0.0/8, and ::1 however it is written).
         let host = url.host().unwrap_or("");
+        let v6 = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
         return host == "localhost"
-            || host == "127.0.0.1"
-            || host == "[::1]"
-            || host.ends_with(".localhost");
+            || host.ends_with(".localhost")
+            || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+            || v6.and_then(|h| h.parse::<std::net::Ipv6Addr>().ok()).is_some_and(|ip| ip.is_loopback());
     }
     false
 }

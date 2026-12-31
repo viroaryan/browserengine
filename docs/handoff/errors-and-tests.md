@@ -226,3 +226,24 @@ Results on the branch: clippy (all targets, all features) 0; debug tests 3,763 p
   filters after it still run on it) instead of blurring a 1024-pixel buffer. A close
   variant went from 26 s to 0.55 s per frame, the stress page from 0.79 s to 0.10 s.
   Test in `nirvana_gfx/tests/scroll_rendering_test.rs`.
+
+## Round 18: thin-tested crates (service workers, web workers)
+
+Ranked crates by code lines per test: `nirvana_workers` (580), `nirvana_sw` (549) and
+`nirvana_a11y` (456) had the fewest tests.
+
+- **URL parser and `%2e`** (`nirvana_url/src/parser.rs`): URL Standard §4.1 counts
+  `%2e` as a dot in a path segment (`%2e%2e`, `.%2e`, `%2e.` are `..`, any case). The
+  parser left them alone, so `/app/%2e%2e/` passed a service worker's max-scope check as
+  inside `/app/` while a server that decodes it sees `/`. Fixed for every URL. Test in
+  `url_join_test.rs`.
+- **Service workers on loopback** (`nirvana_sw/src/scope.rs`): only `127.0.0.1` counted,
+  but Secure Contexts §3.2 makes all of 127.0.0.0/8 (and `::1` in any spelling) local.
+  New `nirvana_sw/tests/scope_rules_test.rs`, 8 tests on scope, origin, max scope,
+  `Service-Worker-Allowed`, encoded slashes, fragments and longest-prefix matching.
+- **Structured clone of `Error`** (`nirvana_workers/src/clone.rs`): the receiver rebuilt
+  an error by calling `globalThis[name](message)` with the sender's `name`, so an error
+  named "Function" arrived as a function made from the sender's text, and "Worker",
+  "WebSocket" or "EventSource" would have been built from it in the receiver's origin.
+  HTML §2.7.3 keeps only the seven built-in names; both sides now do that (records also
+  come from disk and IPC). `clone_error_names_test.rs`.

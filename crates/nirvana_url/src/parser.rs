@@ -327,22 +327,38 @@ fn default_port_for_scheme(scheme: &str) -> u16 {
     }
 }
 
+/// URL Standard §4.1: a single-dot segment is `.` or `%2e`, any case.
+fn is_single_dot(seg: &str) -> bool {
+    seg == "." || seg.eq_ignore_ascii_case("%2e")
+}
+
+/// URL Standard §4.1: a double-dot segment is `..`, `.%2e`, `%2e.` or `%2e%2e`, any case.
+/// Servers decode `%2e`, so a `/app/%2e%2e/` left alone would name `/` to them while
+/// reading as inside `/app/` here.
+fn is_double_dot(seg: &str) -> bool {
+    matches!(seg.len(), 2 | 4 | 6) && {
+        let s = seg.to_ascii_lowercase();
+        matches!(s.as_str(), ".." | ".%2e" | "%2e." | "%2e%2e")
+    }
+}
+
 /// Normalizes path segments removing '.' and resolving '..' dot segments.
 fn normalize_path(raw: &str) -> String {
     let starts_with_slash = raw.starts_with('/');
     let raw_segments: Vec<&str> = raw.split('/').collect();
     let ends_with_slash = raw.ends_with('/')
-        || raw_segments.last().is_some_and(|s| *s == "." || *s == "..");
+        || raw_segments.last().is_some_and(|s| is_single_dot(s) || is_double_dot(s));
 
     let mut normalized: Vec<&str> = Vec::new();
 
     for seg in raw_segments {
-        match seg {
-            "" | "." => continue,
-            ".." => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
+        if seg.is_empty() || is_single_dot(seg) {
+            continue;
+        }
+        if is_double_dot(seg) {
+            normalized.pop();
+        } else {
+            normalized.push(seg);
         }
     }
 

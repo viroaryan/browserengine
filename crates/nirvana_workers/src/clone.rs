@@ -177,6 +177,10 @@ pub enum CloneNode {
     },
 }
 
+/// The error names a clone keeps (HTML §2.7.3); any other becomes "Error".
+const BUILTIN_ERROR_NAMES: &[&str] =
+    &["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"];
+
 /// Interfaces whose objects serialize through the realm's platform hook.
 const PLATFORM_INTERFACES: &[&str] = &[
     "DOMPointReadOnly",
@@ -510,10 +514,12 @@ impl<'a> SerCtx<'a> {
 
                 // 8. Error
                 if tag == "[object Error]" {
+                    let dom_exception = is_dom_exception(vm, *obj);
                     let name = vm.get(val, "name").ok().and_then(|v| vm.to_string(&v).ok()).map(|s| s.to_string()).unwrap_or_else(|| "Error".into());
+                    // HTML §2.7.3: any name but the seven built-in ones becomes "Error".
+                    let name = if dom_exception || BUILTIN_ERROR_NAMES.contains(&name.as_str()) { name } else { "Error".into() };
                     let message = vm.get(val, "message").ok().and_then(|v| vm.to_string(&v).ok()).map(|s| s.to_string()).unwrap_or_default();
                     let stack = vm.get(val, "stack").ok().and_then(|v| (!v.is_undefined()).then(|| vm.to_string(&v).ok()).flatten()).map(|s| s.to_string());
-                    let dom_exception = is_dom_exception(vm, *obj);
                     let id = self.reserve_node(*obj)?;
                     self.nodes[id as usize] = CloneNode::Error { name, message, stack, dom_exception };
                     return Ok(CloneVal::Node(id));
@@ -622,6 +628,10 @@ pub fn structured_deserialize(vm: &mut Vm, record: &SerializedRecord) -> Result<
                 let err = if let Some(ctor) = dom_ctor {
                     vm.construct(&ctor, &[Value::str(message), Value::str(name)]).unwrap_or_else(|_| vm.new_object())
                 } else {
+                    // Only a built-in error constructor: the record may come from another
+                    // origin, from disk or over IPC, and `globalThis[name](message)` would
+                    // otherwise build whatever global it names (`Function`, `Worker`, ...).
+                    let name = if BUILTIN_ERROR_NAMES.contains(&name.as_str()) { name.as_str() } else { "Error" };
                     let ctor = vm
                         .get(&g, name)
                         .ok()
