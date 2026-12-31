@@ -65,6 +65,25 @@ on Android it replaces Bionic's hardened Scudo allocator (a security trade-off f
 browser) and it has not been built with the NDK yet (no NDK in the cloud workspace).
 `nirvana_android` tests pass with it on (769 pass, 1 known font failure).
 
+## Round 3: NEON / SIMD, profiled first (no code change)
+
+Callgrind on `load_bench` (one page) and on `performance_bench_test`
+`test_horizontal_flex_carousel_and_fixed_header_clearance` (load + 20 scroll frames):
+
+| Hot spot | Share of instructions | Kind of fix | Owner |
+|---|---|---|---|
+| malloc/free | ~20% of a page load | allocator (round 2, opt-in) | languages |
+| `priti12` regex compile from the `nirvana_js` preludes, almost all in `CharSet::close_over_case` (scans the whole case-fold table for each literal char of an `/i` regex) | 6.3% of a page load, 7.7% of the scroll test | algorithm: binary-search the sorted fold table, or cache prelude regexes across VMs | JS engine |
+| `Radii::inside_distance` per pixel (rounded borders/clips, via `rounded_rect_coverage_radii`) | 18.8% of the scroll test, +2.8% `max_radius` | span-based coverage per row (only corner pixels need the curve), then batch the curve maths 8 lanes at a time so LLVM emits NEON/SSE | rendering |
+| fontdue glyph outlines on first paint | ~4.5% | glyph cache | rendering |
+
+No plain pixel loop (fills, blends) shows up above ~3%, so hand-written NEON
+intrinsics would add arm64-only code for no measured gain right now. The rounded-corner
+coverage is the one SIMD candidate, and it needs the per-row algorithm change first.
+A faster `Radii::contains` was tried and reverted: correct (checked on 100k+ points
+against `inside_distance`), but no measured change, since the hot calls need the
+coverage distance, not the yes/no test.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
