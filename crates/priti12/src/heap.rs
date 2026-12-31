@@ -608,6 +608,9 @@ pub struct ProxyData {
 pub(crate) enum ObjectKind {
     Ordinary,
     Array(Vec<Val>),
+    /// An Array exotic object too large or too sparse for dense storage: every element
+    /// is an ordinary own property and only the `length` (at most 2^32 - 1) is kept here.
+    SparseArray(u32),
     Closure {
         code: Rc<FunctionCode>,
         ctx: Option<CtxRef>,
@@ -1213,7 +1216,7 @@ impl Heap {
         next
     }
 
-    fn convert_to_dict(&mut self, o: ObjRef) {
+    pub(crate) fn convert_to_dict(&mut self, o: ObjRef) {
         let obj = &mut self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             if obj.dict.is_none() {

@@ -276,6 +276,8 @@ enum Resolved {
 }
 
 struct FnState {
+    /// See `FunctionCode::unmapped_args`.
+    unmapped_args: bool,
     code: Vec<Op>,
     lines: Vec<u32>,
     cols: Vec<u32>,
@@ -683,6 +685,7 @@ impl Compiler {
             chain_jumps: Vec::new(),
             src_span: None,
             label_floor: std::cell::Cell::new(0),
+            unmapped_args: false,
         });
     }
 
@@ -720,6 +723,7 @@ impl Compiler {
             length,
             nlocals: f.nlocals,
             strict: f.strict,
+            unmapped_args: f.unmapped_args,
             is_arrow,
             is_constructor,
             is_class_constructor,
@@ -1743,6 +1747,7 @@ impl Compiler {
             length,
             nlocals: 0,
             strict: func.strict,
+            unmapped_args: !func.strict && !simple_params(&func.params),
             is_arrow: false,
             is_constructor: true,
             is_class_constructor: false,
@@ -1966,6 +1971,7 @@ impl Compiler {
             self.emit(Op::Pop);
         }
         if make_arguments {
+            self.f().unmapped_args = !func.strict && !simple_params(&func.params);
             self.emit(Op::CreateArguments);
             if let Some((m, _)) = &margs {
                 // Later parameters with a repeated name win (§10.4.4.6 step 15).
@@ -2121,6 +2127,7 @@ impl Compiler {
             length: code.length,
             nlocals: code.nlocals,
             strict: code.strict,
+            unmapped_args: code.unmapped_args,
             is_arrow: false,
             is_constructor: false,
             is_class_constructor: false,
@@ -2290,6 +2297,7 @@ impl Compiler {
                     length: base.length,
                     nlocals: base.nlocals,
                     strict: true,
+                    unmapped_args: false,
                     is_arrow: false,
                     is_constructor: true,
                     is_class_constructor: true,
@@ -6314,4 +6322,9 @@ mod lazy_tests {
         assert_eq!(envs.len(), 2);
         assert!(Rc::ptr_eq(&envs[0], &envs[1]));
     }
+}
+
+/// IsSimpleParameterList: plain identifiers only, with no default and no rest.
+fn simple_params(params: &[crate::ast::Param]) -> bool {
+    params.iter().all(|p| !p.rest && p.default.is_none() && matches!(p.pattern, crate::ast::Pattern::Ident(..)))
 }

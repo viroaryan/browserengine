@@ -3411,8 +3411,9 @@ impl Vm {
                     }
                     Ok(Some(res))
                 } else {
-                    let nt = if new_target == f { target } else { new_target };
-                    self.prepare_construct(Val::Object(target), args, nt, stop)
+                    // Construct(target, args, newTarget): newTarget stays the proxy, so the
+                    // new object's prototype is read through the proxy's `get` trap.
+                    self.prepare_construct(Val::Object(target), args, new_target, stop)
                 }
             }
             _ => not_ctor(self, &callee),
@@ -3440,7 +3441,7 @@ impl Vm {
         let Val::Object(mut o) = *v else { return Ok(false) };
         loop {
             match &self.heap.get(o).kind {
-                ObjectKind::Array(_) => return Ok(true),
+                ObjectKind::Array(_) | ObjectKind::SparseArray(_) => return Ok(true),
                 ObjectKind::Proxy(pd) => {
                     if pd.revoked.get() {
                         return Err(self.type_error_v("Cannot perform 'IsArray' on a proxy that has been revoked"));
@@ -5938,7 +5939,7 @@ impl Vm {
     }
 
     pub(crate) fn make_arguments_object(&mut self, fi: usize) -> ObjRef {
-        let strict = self.frames[fi].code.strict;
+        let strict = self.frames[fi].code.strict || self.frames[fi].code.unmapped_args;
         let callee = self.frames[fi].callee;
         let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
         let len = self.frame_args(fi).len();
@@ -8672,11 +8673,91 @@ impl Vm {
         Ok(())
     }
 
+    /// The `length` of an Array exotic object, dense or sparse; `None` for anything else.
+    pub(crate) fn array_length(&self, o: ObjRef) -> Option<usize> {
+        match &self.heap.get(o).kind {
+            ObjectKind::Array(el) => Some(el.len()),
+            ObjectKind::SparseArray(n) => Some(*n as usize),
+            _ => None,
+        }
+    }
+
+    /// Whether `o` is an Array exotic object (dense or sparse), not looking through proxies.
+    pub(crate) fn is_array_obj(&self, o: ObjRef) -> bool {
+        matches!(self.heap.get(o).kind, ObjectKind::Array(_) | ObjectKind::SparseArray(_))
+    }
+
+    /// Whether writing index `i` into a dense array of length `len` should switch it to
+    /// sparse storage: past [`MAX_DENSE_ELEMENTS`], or a gap of a million holes that is
+    /// also most of the array (like `ids[123456789] = x`).
+    fn should_go_sparse(len: usize, i: usize) -> bool {
+        i >= MAX_DENSE_ELEMENTS || (i >= len + (1 << 20) && i / 4 >= len)
+    }
+
+    /// Moves a dense array's elements into ordinary own properties (in dictionary mode),
+    /// so it can hold indices and a length up to 2^32 - 1 without a slot for every index.
+    pub(crate) fn make_sparse(&mut self, o: ObjRef) {
+        let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind else { return };
+        let el = std::mem::take(el);
+        self.heap.get_mut(o).kind = ObjectKind::SparseArray(el.len() as u32);
+        self.heap.convert_to_dict(o);
+        for (i, v) in el.into_iter().enumerate() {
+            if !matches!(v, Val::Empty) {
+                self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(v));
+            }
+        }
+    }
+
+    /// Sets a sparse array's `length` field (the caller has checked writability).
+    fn set_sparse_len(&mut self, o: ObjRef, n: usize) {
+        if let ObjectKind::SparseArray(len) = &mut self.heap.get_mut(o).kind {
+            *len = n as u32;
+        }
+    }
+
+    /// ArraySetLength's deletion loop for a sparse array: removes the index properties
+    /// at `new_len` and above, highest first, stopping at a non-configurable one. Returns
+    /// the length the array ends up with (above `new_len` when a deletion failed).
+    fn sparse_truncate(&mut self, o: ObjRef, new_len: usize) -> usize {
+        let Some(cur) = self.array_length(o) else { return new_len };
+        let mut idx: Vec<(usize, Rc<str>)> = self
+            .heap
+            .own_prop_keys(o, false)
+            .into_iter()
+            .filter_map(|k| array_index(&k).filter(|&i| i >= new_len && i < cur).map(|i| (i, k)))
+            .collect();
+        idx.sort_by_key(|e| std::cmp::Reverse(e.0));
+        for (i, k) in idx {
+            if self.heap.get_prop(o, &k).is_some_and(|p| !p.configurable) {
+                self.set_sparse_len(o, i + 1);
+                return i + 1;
+            }
+            self.heap.remove_prop(o, &k);
+        }
+        self.set_sparse_len(o, new_len);
+        new_len
+    }
+
+    /// A new, empty sparse array of length `len` (`new Array(4294967295)`).
+    pub(crate) fn new_sparse_array_v(&mut self, len: usize) -> Val {
+        let a = self.new_array_v(Vec::new());
+        if let Val::Object(o) = a {
+            self.make_sparse(o);
+            self.set_sparse_len(o, len);
+        }
+        a
+    }
+
     /// Defines an own enumerable data property (CreateDataProperty).
     pub(crate) fn define_v(&mut self, o: ObjRef, key: Rc<str>, v: Val) {
+        if let ObjectKind::Array(el) = &self.heap.get(o).kind
+            && let Some(i) = array_index(&key)
+            && Self::should_go_sparse(el.len(), i)
+        {
+            self.make_sparse(o);
+        }
         if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind
             && let Some(i) = array_index(&key)
-            && i < MAX_DENSE_ELEMENTS
         {
             if i >= el.len() {
                 el.resize(i + 1, Val::Empty);
@@ -8684,7 +8765,14 @@ impl Vm {
             el[i] = v;
             return;
         }
+        let grow = match (&self.heap.get(o).kind, array_index(&key)) {
+            (ObjectKind::SparseArray(n), Some(i)) if i >= *n as usize => Some(i + 1),
+            _ => None,
+        };
         self.heap.insert_prop(o, key, Property::data(v));
+        if let Some(n) = grow {
+            self.set_sparse_len(o, n);
+        }
     }
 
     pub(crate) fn define_hidden_v(&mut self, o: ObjRef, key: &str, v: Val) {
@@ -8904,6 +8992,7 @@ impl Vm {
                     return el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned().map(Slot::Data);
                 }
             }
+            ObjectKind::SparseArray(n) if key == "length" => return Some(Slot::Data(Val::Number(*n as f64))),
             ObjectKind::StringBox(s) => {
                 if key == "length" {
                     return Some(Slot::Data(Val::Number(utf16_len(s) as f64)));
@@ -8928,11 +9017,8 @@ impl Vm {
             self.ensure_prototype(o);
         }
         if let Some(p) = self.heap.get_prop(o, key) {
-            if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) && key == "length" {
-                let len = match &self.heap.get(o).kind {
-                    ObjectKind::Array(el) => el.len() as f64,
-                    _ => 0.0,
-                };
+            if key == "length" && let Some(len) = self.array_length(o) {
+                let len = len as f64;
                 return Some(Property { slot: Slot::Data(Val::Number(len)), enumerable: false, writable: p.writable, configurable: false });
             }
             return Some(p);
@@ -9614,17 +9700,16 @@ impl Vm {
             return self.readonly(strict, &key);
         }
         // Arrays: indices and length (respecting custom overrides, writability, extensibility, and proto setters).
-        if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) {
+        if self.is_array_obj(o) {
             if let Some(i) = array_index(&key)
                 && self.heap.get_prop_slot(o, &key).is_none()
             {
-                let (cur_len, len_writable, extensible) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable), self.heap.get(o).extensible),
-                    _ => unreachable!(),
-                };
+                let cur_len = self.array_length(o).unwrap_or(0);
+                let len_writable = self.heap.get_prop(o, "length").is_none_or(|p| p.writable);
+                let extensible = self.heap.get(o).extensible;
                 if i < cur_len {
-                    let is_hole = matches!(&self.heap.get(o).kind, ObjectKind::Array(el) if matches!(el[i], Val::Empty));
-                    if !is_hole {
+                    let present = matches!(&self.heap.get(o).kind, ObjectKind::Array(el) if !matches!(el[i], Val::Empty));
+                    if present {
                         if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind {
                             el[i] = v;
                         }
@@ -9664,8 +9749,15 @@ impl Vm {
                     }
                     return Ok(());
                 }
-                if i >= MAX_DENSE_ELEMENTS {
-                    return Err(self.range_error_v("Invalid array length: too large for this engine"));
+                if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) && Self::should_go_sparse(cur_len, i) {
+                    self.make_sparse(o);
+                }
+                if matches!(self.heap.get(o).kind, ObjectKind::SparseArray(_)) {
+                    self.heap.insert_prop(o, key, Property::data(v));
+                    if i >= cur_len {
+                        self.set_sparse_len(o, i + 1);
+                    }
+                    return Ok(());
                 }
                 if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind {
                     if i >= el.len() {
@@ -9692,15 +9784,24 @@ impl Vm {
                     return Err(self.range_error_v("Invalid array length"));
                 }
                 // Read only now: the coercions above may have changed `length`.
-                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
-                    _ => return self.set_v(&Val::Object(o), key, v, strict),
+                let Some(cur_len) = self.array_length(o) else {
+                    return self.set_v(&Val::Object(o), key, v, strict);
                 };
-                if !len_writable {
+                if self.heap.get_prop(o, "length").is_some_and(|p| !p.writable) {
                     return self.readonly(strict, "length");
                 }
                 let target = n as usize;
-                self.check_dense_len(target)?;
+                if target > MAX_DENSE_ELEMENTS {
+                    self.make_sparse(o);
+                }
+                if matches!(self.heap.get(o).kind, ObjectKind::SparseArray(_)) {
+                    if target >= cur_len {
+                        self.set_sparse_len(o, target);
+                    } else if self.sparse_truncate(o, target) > target {
+                        return self.readonly(strict, "length");
+                    }
+                    return Ok(());
+                }
                 if target < cur_len {
                     let mut actual_len = target;
                     let mut remove_keys = Vec::new();
@@ -9856,6 +9957,15 @@ impl Vm {
     /// move each one into the property map as a frozen data property (leaving a hole), and
     /// make `length` non-writable. Reads of a hole already fall back to the property map.
     pub(crate) fn freeze_array_elements(&mut self, o: ObjRef) {
+        if let ObjectKind::SparseArray(len) = self.heap.get(o).kind {
+            // The elements are already properties; only `length` needs a frozen descriptor.
+            self.heap.insert_prop(
+                o,
+                Rc::from("length"),
+                Property { slot: Slot::Data(Val::Number(len as f64)), enumerable: false, writable: false, configurable: false },
+            );
+            return;
+        }
         let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind else { return };
         let len = el.len();
         let moved: Vec<(usize, Val)> =
@@ -9879,7 +9989,7 @@ impl Vm {
         match &self.heap.get(o).kind {
             // String exotic objects: `length` and the index properties are non-configurable.
             ObjectKind::StringBox(s) if key == "length" || array_index(key).is_some_and(|i| i < utf16_len(s)) => return false,
-            ObjectKind::Array(_) if key == "length" => return false,
+            ObjectKind::Array(_) | ObjectKind::SparseArray(_) if key == "length" => return false,
             _ => {}
         }
         if let Some(valid) = self.ta_numeric_key(o, key) {
@@ -10052,7 +10162,12 @@ impl Vm {
             cur = self.heap.get(c).proto;
         }
         let Some(recv) = receiver.as_object() else { return Ok(false) };
-        if matches!(self.heap.get(recv).kind, ObjectKind::Proxy(_)) {
+        // OrdinarySetWithOwnDescriptor step 2.c-e: a receiver other than the target gets
+        // the value through its own [[GetOwnProperty]] and [[DefineOwnProperty]], so an
+        // accessor or read-only property there refuses the write and no setter runs.
+        if matches!(self.heap.get(recv).kind, ObjectKind::Proxy(_))
+            || (recv != target && self.ta_numeric_key(recv, &k).is_none())
+        {
             let key_v = Val::String(k);
             let existing = self.get_own_property_descriptor_v(recv, &key_v)?;
             let desc = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
@@ -10176,6 +10291,11 @@ impl Vm {
         Ok(self.heap.get(o).proto)
     }
 
+    /// Whether `o` is %Object.prototype% of this or another realm.
+    fn is_object_prototype(&self, o: ObjRef) -> bool {
+        o == self.realm.object_proto || self.realms.iter().flatten().any(|r| r.realm.object_proto == o)
+    }
+
     pub(crate) fn set_proto_of_v(&mut self, o: ObjRef, proto: Option<ObjRef>) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "setPrototypeOf")?;
@@ -10192,7 +10312,8 @@ impl Vm {
         if self.heap.get(o).proto == proto {
             return Ok(true);
         }
-        if !self.heap.get(o).extensible {
+        if !self.heap.get(o).extensible || self.is_object_prototype(o) {
+            // %Object.prototype% is an immutable prototype exotic object (§10.4.7).
             return Ok(false);
         }
         let mut p = proto;
@@ -10401,7 +10522,7 @@ impl Vm {
         let mut value = value;
         if let (Some(v), Some(k)) = (&value, &str_key)
             && &**k == "length"
-            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && self.is_array_obj(o)
             && !matches!(v, Val::Number(_))
         {
             let v = v.clone();
@@ -10415,7 +10536,7 @@ impl Vm {
         }
         if let (Some(Val::Number(n)), Some(k)) = (&value, &str_key)
             && &**k == "length"
-            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && self.is_array_obj(o)
             && crate::numconv::to_uint32(*n) as f64 != *n
         {
             return Err(self.range_error_v("Invalid array length"));
@@ -10560,12 +10681,10 @@ impl Vm {
             }
             return Ok(true);
         }
-        if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) {
+        if self.is_array_obj(o) {
             if &*k == "length" {
-                let (cur_len, cur_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
-                    _ => unreachable!(),
-                };
+                let cur_len = self.array_length(o).unwrap_or(0);
+                let cur_writable = self.heap.get_prop(o, "length").is_none_or(|p| p.writable);
                 let new_writable = writable.unwrap_or(cur_writable);
                 let new_len = if has_value && let Slot::Data(v) = &prop.slot {
                     let n = match v {
@@ -10581,11 +10700,25 @@ impl Vm {
                     if !cur_writable && target != cur_len {
                         return Ok(false);
                     }
-                    self.check_dense_len(target)?;
+                    if target > MAX_DENSE_ELEMENTS {
+                        self.make_sparse(o);
+                    }
                     target
                 } else {
                     cur_len
                 };
+                if matches!(self.heap.get(o).kind, ObjectKind::SparseArray(_)) {
+                    let actual_len = if new_len < cur_len { self.sparse_truncate(o, new_len) } else { new_len };
+                    self.set_sparse_len(o, actual_len);
+                    if !new_writable {
+                        self.heap.insert_prop(
+                            o,
+                            Rc::from("length"),
+                            Property { slot: Slot::Data(Val::Number(actual_len as f64)), enumerable: false, writable: false, configurable: false },
+                        );
+                    }
+                    return Ok(actual_len == new_len);
+                }
                 if new_len < cur_len {
                     // Do not delete non-configurable indexed overrides in `heap`.
                     let mut actual_len = new_len;
@@ -10635,17 +10768,22 @@ impl Vm {
                 return Ok(true);
             }
             if let Some(i) = array_index(&k) {
-                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
-                    _ => unreachable!(),
-                };
+                let cur_len = self.array_length(o).unwrap_or(0);
+                let len_writable = self.heap.get_prop(o, "length").is_none_or(|p| p.writable);
                 if i >= cur_len && !len_writable {
                     return Ok(false);
                 }
-                if i >= cur_len {
-                    if i >= MAX_DENSE_ELEMENTS {
-                        return Err(self.range_error_v("Invalid array length: too large for this engine"));
+                if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) && i >= cur_len && Self::should_go_sparse(cur_len, i) {
+                    self.make_sparse(o);
+                }
+                if matches!(self.heap.get(o).kind, ObjectKind::SparseArray(_)) {
+                    self.heap.insert_prop(o, k, prop);
+                    if i >= cur_len {
+                        self.set_sparse_len(o, i + 1);
                     }
+                    return Ok(true);
+                }
+                if i >= cur_len {
                     if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind {
                         el.resize(i + 1, Val::Empty);
                     }
@@ -10772,22 +10910,69 @@ impl Vm {
         let mut out: Vec<Rc<str>> = Vec::new();
         match &obj.kind {
             ObjectKind::Array(el) => {
-                for (i, v) in el.iter().enumerate() {
-                    if !matches!(v, Val::Empty) {
-                        out.push(Rc::from(i.to_string()));
+                // Dense elements and index properties (frozen or accessor elements) in one
+                // ascending run, then `length`, then the other string keys.
+                let mut indexed: Vec<(usize, Rc<str>)> = Vec::new();
+                let mut named = Vec::new();
+                for k in self.heap.own_prop_keys(o, only_enumerable) {
+                    match array_index(&k) {
+                        Some(i) => indexed.push((i, k)),
+                        None if &*k == "length" => {}
+                        None => named.push(k),
                     }
                 }
+                if indexed.is_empty() {
+                    out.extend(el.iter().enumerate().filter(|(_, v)| !matches!(v, Val::Empty)).map(|(i, _)| index_key(i as u64)));
+                } else {
+                    indexed.extend(el.iter().enumerate().filter(|(_, v)| !matches!(v, Val::Empty)).map(|(i, _)| (i, index_key(i as u64))));
+                    indexed.sort_by_key(|(i, _)| *i);
+                    out.extend(indexed.into_iter().map(|(_, k)| k));
+                }
                 if !only_enumerable {
                     out.push(Rc::from("length"));
                 }
+                out.extend(named);
+                return out;
             }
             ObjectKind::StringBox(s) => {
-                for i in 0..utf16_len(s) {
-                    out.push(Rc::from(i.to_string()));
+                // The string's indices, then index properties above them, ascending, then
+                // `length` and the other string keys (§10.4.3.3).
+                let n = utf16_len(s);
+                out.extend((0..n).map(|i| index_key(i as u64)));
+                let mut indexed: Vec<(usize, Rc<str>)> = Vec::new();
+                let mut named = Vec::new();
+                for k in self.heap.own_prop_keys(o, only_enumerable) {
+                    match array_index(&k) {
+                        Some(i) => indexed.push((i, k)),
+                        None => named.push(k),
+                    }
                 }
+                indexed.sort_by_key(|(i, _)| *i);
+                out.extend(indexed.into_iter().map(|(_, k)| k));
                 if !only_enumerable {
                     out.push(Rc::from("length"));
                 }
+                out.extend(named);
+                return out;
+            }
+            ObjectKind::SparseArray(_) => {
+                // Index properties ascending, then `length`, then the other string keys.
+                let mut indexed: Vec<(usize, Rc<str>)> = Vec::new();
+                let mut named = Vec::new();
+                for k in self.heap.own_prop_keys(o, only_enumerable) {
+                    match array_index(&k) {
+                        Some(i) => indexed.push((i, k)),
+                        None if &*k == "length" => {}
+                        None => named.push(k),
+                    }
+                }
+                indexed.sort_by_key(|(i, _)| *i);
+                out.extend(indexed.into_iter().map(|(_, k)| k));
+                if !only_enumerable {
+                    out.push(Rc::from("length"));
+                }
+                out.extend(named);
+                return out;
             }
             ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
                 if let Some(len) = self.typed_array_len(*kind, *buffer, *byte_offset, *length) {
@@ -11615,13 +11800,14 @@ impl Vm {
         }
         let mut keys = Vec::new();
         for k in self.own_keys(o, false) {
-            let enumerable = match &self.heap.get(o).kind {
-                ObjectKind::Array(_) | ObjectKind::StringBox(_) | ObjectKind::TypedArray { .. }
-                    if &*k != "length" && array_index(&k).is_some() =>
-                {
-                    true
-                }
-                _ => self.heap.get_prop_slot(o, &k).is_some_and(|(_, a, _)| a.enumerable),
+            // An element stored as a property (defined with attributes) has its own
+            // `enumerable`; dense elements, string indices and typed array elements are enumerable.
+            let enumerable = match self.heap.get_prop_slot(o, &k) {
+                Some((_, a, _)) => a.enumerable,
+                None => matches!(
+                    self.heap.get(o).kind,
+                    ObjectKind::Array(_) | ObjectKind::StringBox(_) | ObjectKind::TypedArray { .. }
+                ) && array_index(&k).is_some(),
             };
             if enumerable {
                 keys.push(k);
@@ -12323,6 +12509,7 @@ impl Vm {
                             mark_obj(pd.handler, &mut obj_marks, &mut obj_work);
                         }
                         ObjectKind::Ordinary
+                        | ObjectKind::SparseArray(_)
                         | ObjectKind::Native { .. }
                         | ObjectKind::HostFn { .. }
                         | ObjectKind::Error

@@ -793,7 +793,7 @@ impl ObjectKindBucket {
     pub(crate) fn classify(kind: &ObjectKind) -> Self {
         match kind {
             ObjectKind::Ordinary => Self::Ordinary,
-            ObjectKind::Array(_) => Self::Array,
+            ObjectKind::Array(_) | ObjectKind::SparseArray(_) => Self::Array,
             ObjectKind::Closure { .. } | ObjectKind::Bound { .. } => Self::Closure,
             ObjectKind::Native { .. } | ObjectKind::HostFn { .. } => Self::NativeOrHost,
             ObjectKind::Map(_) | ObjectKind::Set(_) => Self::MapOrSet,

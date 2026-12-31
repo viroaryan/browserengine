@@ -357,7 +357,7 @@ fn object_is_frozen(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
     {
         return Ok(Val::Bool(false));
     }
-    if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)) && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable) {
+    if vm.is_array_obj(o) && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable) {
         return Ok(Val::Bool(false));
     }
     Ok(Val::Bool(vm.heap.all_props_frozen(o)))
@@ -538,7 +538,11 @@ fn object_define_property(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<Obj
     let Val::Object(o) = arg(args, 0) else {
         return Err(vm.type_error_v("Object.defineProperty called on non-object"));
     };
-    let key = arg(args, 1);
+    // ToPropertyKey runs before the descriptor is looked at (§20.1.2.4 step 2).
+    let key = match arg(args, 1) {
+        k @ (Val::Symbol(_) | Val::String(_)) => k,
+        k => Val::String(vm.to_property_key_v(&k)?),
+    };
     let desc = arg(args, 2);
     if !vm.define_own_property_v(o, &key, &desc)? {
         return Err(vm.type_error_v("Cannot define property on object"));
@@ -701,7 +705,7 @@ fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
             let is_proxy = matches!(obj.kind, ObjectKind::Proxy(_));
             let is_arguments = obj.is_arguments;
             let kind_tag = match &obj.kind {
-                ObjectKind::Array(_) => "Array",
+                ObjectKind::Array(_) | ObjectKind::SparseArray(_) => "Array",
                 ObjectKind::Error => "Error",
                 ObjectKind::BooleanBox(_) => "Boolean",
                 ObjectKind::NumberBox(_) => "Number",
@@ -1106,8 +1110,11 @@ fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
             return Err(vm.range_error_v("Invalid array length"));
         }
-        vm.check_dense_len(*n as usize)?;
-        vm.new_array_v(vec![Val::Empty; *n as usize])
+        if *n as usize > crate::vm::MAX_DENSE_ELEMENTS {
+            vm.new_sparse_array_v(*n as usize)
+        } else {
+            vm.new_array_v(vec![Val::Empty; *n as usize])
+        }
     } else {
         vm.new_array_v(args.to_vec())
     };
@@ -2015,7 +2022,14 @@ impl Sink {
     fn finish(self, vm: &mut Vm, n: usize) -> R {
         match self {
             Sink::Vec(mut out) => {
-                vm.check_dense_len(n)?;
+                if n > MAX_DENSE {
+                    let a = vm.new_array_v(out);
+                    if let Val::Object(o) = a {
+                        vm.make_sparse(o);
+                        set_length(vm, o, n as f64)?;
+                    }
+                    return Ok(a);
+                }
                 out.resize(n, Val::Empty);
                 Ok(vm.new_array_v(out))
             }
@@ -3566,6 +3580,50 @@ fn fixed_half_up(ax: f64, d: usize) -> String {
 }
 
 /// Rust's `{:e}` output (`1.5e3`, `2e-7`) in JavaScript's form (`1.5e+3`, `2e-7`).
+/// `x` (finite) in Rust's `{:.*e}` form with `d` digits after the point, rounding an exact
+/// tie away from zero as toExponential and toPrecision require (both pick the larger `n`);
+/// Rust's own formatting rounds ties to even, so `(25).toExponential(0)` came out "2e+1".
+fn sci_half_up(x: f64, d: usize) -> String {
+    let near = format!("{:.*e}", d, x);
+    if x == 0.0 {
+        return near;
+    }
+    // Only a value whose next digit rounds to 5 can sit exactly halfway.
+    let probe = format!("{:.*e}", d + 1, x);
+    if !probe.split_once('e').is_some_and(|(m, _)| m.ends_with('5')) {
+        return near;
+    }
+    // 800 digits hold the exact decimal expansion of any double.
+    let exact = format!("{:.800e}", x.abs());
+    let Some((m, e)) = exact.split_once('e') else { return near };
+    let Ok(mut exp) = e.parse::<i32>() else { return near };
+    let digits: Vec<u8> = m.bytes().filter(u8::is_ascii_digit).collect();
+    if digits.get(d + 1) != Some(&b'5') || digits[d + 2..].iter().any(|&b| b != b'0') {
+        return near;
+    }
+    let mut kept = digits[..=d].to_vec();
+    let mut i = kept.len();
+    loop {
+        if i == 0 {
+            kept.insert(0, b'1');
+            kept.pop();
+            exp += 1;
+            break;
+        }
+        i -= 1;
+        if kept[i] == b'9' {
+            kept[i] = b'0';
+        } else {
+            kept[i] += 1;
+            break;
+        }
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    let first = kept[0] as char;
+    let rest = std::str::from_utf8(&kept[1..]).unwrap_or("");
+    if d == 0 { format!("{sign}{first}e{exp}") } else { format!("{sign}{first}.{rest}e{exp}") }
+}
+
 fn js_exponent(s: String) -> String {
     match s.split_once('e') {
         Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
@@ -3587,7 +3645,7 @@ fn number_to_exponential(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
     }
     let x = if x == 0.0 { 0.0 } else { x };
     let s = match digits {
-        Some(d) => format!("{:.*e}", d as usize, x),
+        Some(d) => sci_half_up(x, d as usize),
         None => format!("{x:e}"),
     };
     Ok(Val::String(Rc::from(js_exponent(s))))
@@ -3609,12 +3667,13 @@ fn number_to_precision(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>
     let p = p as usize;
     let x = if x == 0.0 { 0.0 } else { x };
     // Exponent of the value once rounded to `p` significant digits.
-    let sci = format!("{:.*e}", p - 1, x);
+    let sci = sci_half_up(x, p - 1);
     let e: i32 = sci.split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
     let out = if e < -6 || e >= p as i32 {
         js_exponent(sci)
     } else {
-        format!("{:.*}", (p as i32 - 1 - e).max(0) as usize, x)
+        let body = fixed_half_up(x.abs(), (p as i32 - 1 - e).max(0) as usize);
+        if x < 0.0 { format!("-{body}") } else { body }
     };
     Ok(Val::String(Rc::from(out)))
 }
@@ -4217,7 +4276,7 @@ impl JsonWriter {
             &inner_owned
         };
         let is_array = match &vm.heap.get(o).kind {
-            ObjectKind::Array(_) => true,
+            ObjectKind::Array(_) | ObjectKind::SparseArray(_) => true,
             ObjectKind::Proxy(_) => vm.is_array_v(&v)?,
             _ => false,
         };

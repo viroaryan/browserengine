@@ -571,6 +571,10 @@ pub struct FunctionCode {
     pub length: u32,
     pub nlocals: u32,
     pub strict: bool,
+    /// A sloppy function with a non-simple parameter list (defaults, destructuring or a
+    /// rest parameter): its `arguments` object is unmapped, so `callee` is the
+    /// %ThrowTypeError% accessor as in strict code (§10.4.4.6).
+    pub unmapped_args: bool,
     pub is_arrow: bool,
     /// Ordinary functions get a `prototype` object and can be called with `new`.
     pub is_constructor: bool,
@@ -658,6 +662,7 @@ impl FunctionCode {
             length: self.length,
             nlocals: self.nlocals,
             strict: self.strict,
+            unmapped_args: self.unmapped_args,
             is_arrow: self.is_arrow,
             is_constructor: self.is_constructor,
             is_class_constructor: self.is_class_constructor,
