@@ -945,6 +945,58 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// The picker for a `<select>` the user just tapped, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeSelectPicker(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, |engine| engine.take_select_picker()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Applies the user's pick from the select picker: option indices joined by commas
+/// (empty for none). Returns true when the selection changed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeChooseSelectOptions(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    chosen: JString,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text: String = match env.get_string(&chosen) {
+            Ok(s) => s.into(),
+            Err(_) => return 0,
+        };
+        let indices: Vec<usize> = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        let changed = with_engine_mut(engine_ptr, |engine| engine.choose_select_options(&indices)).unwrap_or(false);
+        changed as jboolean
+    }));
+    result.unwrap_or(0)
+}
+
+/// Closes the select picker without a pick.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCancelSelectPicker(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.cancel_select_picker());
+    }));
+}
+
 /// Follows the system's light/dark theme for `prefers-color-scheme`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetPrefersDark(

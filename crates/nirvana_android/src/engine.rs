@@ -243,6 +243,10 @@ pub struct NirvanaEngine {
     hovered_element: Option<NodeId>,
     /// Element named by the URL fragment (`:target`).
     target_element: Option<NodeId>,
+    /// A `<select>` the user tapped, waiting for the app to show its picker; then the one
+    /// whose picker is open, until the pick comes back.
+    pending_select_picker: Option<NodeId>,
+    open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
     display_list: Option<std::rc::Rc<DisplayList>>,
     /// Where the last navigation's fetch time went (see `PreparedNavigation::load_breakdown`).
@@ -568,6 +572,8 @@ impl NirvanaEngine {
             render_count: 0,
             hovered_element: None,
             target_element: None,
+            pending_select_picker: None,
+            open_select_picker: None,
             display_list: None,
             last_load_breakdown: String::new(),
             late_web_fonts: None,
@@ -1823,6 +1829,8 @@ impl NirvanaEngine {
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
+        self.pending_select_picker = None;
+        self.open_select_picker = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -2215,6 +2223,8 @@ impl NirvanaEngine {
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
+        self.pending_select_picker = None;
+        self.open_select_picker = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -4299,6 +4309,8 @@ impl NirvanaEngine {
                         changed_control = Some(target_id);
                     } else if crate::interaction::toggle_details_if_summary(&mut dom, result.node_id) {
                         native_dom_changed = true;
+                    } else if let Some(sel) = crate::interaction::tapped_select(&dom, target_id) {
+                        self.pending_select_picker = Some(sel);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -4310,6 +4322,8 @@ impl NirvanaEngine {
                         changed_control = Some(target_id);
                     } else if crate::interaction::toggle_details_if_summary(dom, result.node_id) {
                         native_dom_changed = true;
+                    } else if let Some(sel) = crate::interaction::tapped_select(dom, target_id) {
+                        self.pending_select_picker = Some(sel);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -5863,12 +5877,56 @@ impl NirvanaEngine {
             .is_some_and(|js| js.pending_network() > 0)
     }
 
-    /// Consumes a pending script-initiated navigation (`location.href = ...`), if any.
     /// URLs the page opened with `window.open` during a tap, for the app to open in new tabs.
     pub fn take_new_tab_requests(&self) -> Vec<String> {
         self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
     }
 
+    /// The picker for a `<select>` the user just tapped, as JSON (see
+    /// [`crate::interaction::select_picker_json`]), or None. The select stays open until
+    /// [`Self::choose_select_options`] or [`Self::cancel_select_picker`].
+    pub fn take_select_picker(&mut self) -> Option<String> {
+        let sel = self.pending_select_picker.take()?;
+        let json = match self.shared_dom {
+            Some(ref shared) => crate::interaction::select_picker_json(&shared.borrow(), sel),
+            None => crate::interaction::select_picker_json(self.dom.as_ref()?, sel),
+        };
+        self.open_select_picker = Some(sel);
+        Some(json)
+    }
+
+    /// Closes an open picker without a pick.
+    pub fn cancel_select_picker(&mut self) {
+        self.open_select_picker = None;
+    }
+
+    /// Applies the user's pick (option indices in list order) to the open select, fires
+    /// `input` and `change` when the selection changed, and repaints. Returns whether it
+    /// changed. Does nothing when no picker is open (the page navigated meanwhile).
+    pub fn choose_select_options(&mut self, chosen: &[usize]) -> bool {
+        let Some(sel) = self.open_select_picker.take() else { return false };
+        let changed = if let Some(ref shared) = self.shared_dom {
+            let changed = crate::interaction::apply_select_choice(&mut shared.borrow_mut(), sel, chosen);
+            if changed {
+                self.dom = Some(shared.borrow().clone());
+            }
+            changed
+        } else if let Some(ref mut dom) = self.dom {
+            crate::interaction::apply_select_choice(dom, sel, chosen)
+        } else {
+            false
+        };
+        if changed {
+            if let Some(ref mut js) = self.js_runtime {
+                let _ = js.dispatch_event(sel, "input");
+                let _ = js.dispatch_event(sel, "change");
+            }
+            self.render_guarded();
+        }
+        changed
+    }
+
+    /// Consumes a pending script-initiated navigation (`location.href = ...`), if any.
     pub fn take_js_navigation(&mut self) -> Option<String> {
         self.js_runtime
             .as_mut()
