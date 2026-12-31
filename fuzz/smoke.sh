@@ -9,9 +9,12 @@ cargo +nightly fuzz build -O
 status=0
 for target in $(cargo +nightly fuzz list); do
     echo "==> ${target} (${SECS}s)"
+    # js_eval runs whole scripts under the sanitizer; see fuzz_targets/js_eval.rs.
+    limit=10
+    if [ "${target}" = "js_eval" ]; then limit=60; fi
     mkdir -p "corpus/${target}"
     if ! cargo +nightly fuzz run -O "${target}" -- \
-        -max_total_time="${SECS}" -timeout=10 -rss_limit_mb=2048 -max_len=65536 \
+        -max_total_time="${SECS}" -timeout="${limit}" -rss_limit_mb=2048 -max_len=65536 \
         -print_final_stats=1 2>&1 | tail -n 25; then
         echo "::error::fuzz target ${target} failed (see fuzz/artifacts/${target}/)"
         status=1

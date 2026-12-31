@@ -141,3 +141,10 @@ path = "fuzz_targets/glyph_raster.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "js_compile"
+path = "fuzz_targets/js_compile.rs"
+test = false
+doc = false
+bench = false
