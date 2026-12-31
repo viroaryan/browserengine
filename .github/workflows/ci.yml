@@ -40,6 +40,10 @@ jobs:
       - name: Clippy (all workspace targets)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # Optional features (priti12 op-stats, the mimalloc allocator) must build too.
+      - name: Clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
       - name: Release workspace test suite
         run: cargo test --release --workspace --no-fail-fast
 

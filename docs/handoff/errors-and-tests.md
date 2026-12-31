@@ -116,3 +116,12 @@ failed, all in `nirvana_gfx::layer::composite_in`: a layer transform that maps c
 beyond `i32` saturated the casts and the one-pixel margin overflowed. Now saturating;
 regression test in `nirvana_gfx/tests/layer_region_test.rs`. Rerun: 5,000 pass, slowest
 page 3.2 s. `NIRVANA_STRESS_VERBOSE=1` now keeps the panic message and location.
+
+## Round 7: optional features, storage stress
+
+- `cargo clippy --all-features` failed: 3 clippy errors in `priti12/src/op_stats.rs`
+  (feature `op-stats`, never built in CI). Fixed; CI now runs clippy with all features
+  (also covers the `mimalloc` allocator feature).
+- `NIRVANA_BTREE_CASES=150` with overflow checks and debug assertions on in release:
+  all pass (storage B-tree against a model map, in memory and on disk, plus corrupted
+  files). Nothing to fix.

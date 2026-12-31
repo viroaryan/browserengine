@@ -5,9 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::mem::Discriminant;
 
+/// Count of each consecutive pair of op kinds, with one example of each op.
+type PairCounts = HashMap<(Discriminant<Op>, Discriminant<Op>), (u64, Op, Op)>;
+
 thread_local! {
     static COUNTS: RefCell<HashMap<Discriminant<Op>, (u64, Op)>> = RefCell::new(HashMap::new());
-    static PAIRS: RefCell<HashMap<(Discriminant<Op>, Discriminant<Op>), (u64, Op, Op)>> = RefCell::new(HashMap::new());
+    static PAIRS: RefCell<PairCounts> = RefCell::new(HashMap::new());
     static PREV: Cell<Option<Op>> = const { Cell::new(None) };
 }
 
@@ -34,7 +37,7 @@ fn name(op: &Op) -> String {
 pub fn snapshot() -> Vec<(u64, String)> {
     COUNTS.with(|c| {
         let mut v: Vec<_> = c.borrow().values().map(|(n, op)| (*n, name(op))).collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.sort_by_key(|e| std::cmp::Reverse(e.0));
         v
     })
 }
@@ -43,7 +46,7 @@ pub fn snapshot() -> Vec<(u64, String)> {
 pub fn pairs() -> Vec<(u64, String)> {
     PAIRS.with(|c| {
         let mut v: Vec<_> = c.borrow().values().map(|(n, a, b)| (*n, format!("{} {}", name(a), name(b)))).collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.sort_by_key(|e| std::cmp::Reverse(e.0));
         v
     })
 }
