@@ -626,6 +626,8 @@ class NirvanaView @JvmOverloads constructor(
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                // Report the tap as a click, so accessibility services see it.
+                performClick()
                 val wasFocused = synchronized(engineLock) { _engine?.isInputFocused == true }
                 val (hit, isInputFocused, baseHref) = synchronized(engineLock) {
                     val eng = _engine ?: return false
@@ -880,6 +882,10 @@ class NirvanaView @JvmOverloads constructor(
             }
         }
     }
+
+    // Taps reach the page through the gesture detector; this keeps the click
+    // accessibility event that a plain View sends.
+    override fun performClick(): Boolean = super.performClick()
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val handled = gestureDetector.onTouchEvent(event)

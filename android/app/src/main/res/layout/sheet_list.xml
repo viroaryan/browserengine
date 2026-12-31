@@ -27,7 +27,8 @@
             android:id="@+id/ivSheetHeaderIcon"
             android:layout_width="20dp"
             android:layout_height="20dp"
-            android:src="@drawable/ic_bookmarks" />
+            android:src="@drawable/ic_bookmarks"
+            android:importantForAccessibility="no" />
 
         <TextView
             android:id="@+id/tvSheetTitle"

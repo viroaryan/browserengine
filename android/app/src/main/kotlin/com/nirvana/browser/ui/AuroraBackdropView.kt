@@ -38,6 +38,10 @@ class AuroraBackdropView @JvmOverloads constructor(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    // The glow shader only changes with the size or the palette, so it is built once per
+    // change instead of on every frame.
+    private var glowKey: List<Any>? = null
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat().coerceAtLeast(1f)
@@ -48,15 +52,19 @@ class AuroraBackdropView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
         // Subtle, barely perceptible ambient radial depth behind the brand header
-        val radius = (w * 0.85f).coerceAtLeast(1f)
-        glowPaint.shader = RadialGradient(
-            w * 0.5f,
-            h * 0.14f,
-            radius,
-            palette.backdropGlowCenter,
-            palette.backdropGlowEdge,
-            Shader.TileMode.CLAMP
-        )
+        val key = listOf(w, h, palette.backdropGlowCenter, palette.backdropGlowEdge)
+        if (key != glowKey) {
+            glowKey = key
+            val radius = (w * 0.85f).coerceAtLeast(1f)
+            glowPaint.shader = RadialGradient(
+                w * 0.5f,
+                h * 0.14f,
+                radius,
+                palette.backdropGlowCenter,
+                palette.backdropGlowEdge,
+                Shader.TileMode.CLAMP
+            )
+        }
         canvas.drawRect(0f, 0f, w, h * 0.65f, glowPaint)
     }
 }

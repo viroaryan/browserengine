@@ -2,6 +2,7 @@ package com.nirvana.browser.ui.media
 
 import android.app.Activity
 import android.app.Dialog
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -623,6 +624,9 @@ object VideoPlayerDialog {
 
         private lateinit var dialogRoot: FrameLayout
 
+        // The double-tap listener returns false, so every touch still reaches PlayerView,
+        // which handles its own clicks and accessibility; lint can't see through that.
+        @SuppressLint("ClickableViewAccessibility")
         private fun buildUi(address: String) {
             val root = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
             dialogRoot = root

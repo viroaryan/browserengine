@@ -1,5 +1,6 @@
 package com.nirvana.browser.ui.media
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -43,6 +44,9 @@ import org.json.JSONObject
  * ([onPageScrolled]) and not only the next list of videos.
  */
 @OptIn(UnstableApi::class)
+// Built in code with its callbacks, never inflated from XML, so the layout-tool
+// constructors would have nothing to connect to.
+@SuppressLint("ViewConstructor")
 class InlineVideoLayer(
     context: Context,
     /** Engine surface pixels to this layer's pixels. */
