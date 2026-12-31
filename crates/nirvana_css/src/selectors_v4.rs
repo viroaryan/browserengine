@@ -3220,7 +3220,7 @@ impl<'a> SupportsParser<'a> {
         }
 
         // `selector(...)` function
-        if self.rest().len() >= 9 && self.rest()[..9].eq_ignore_ascii_case("selector(") {
+        if self.rest().len() >= 9 && self.rest().as_bytes()[..9].eq_ignore_ascii_case(b"selector(") {
             self.pos += 8; // leave '(' for balanced reader
             let inner = self.consume_parens()?;
             return Ok(SupportsCondition::Selector(inner.to_string()));

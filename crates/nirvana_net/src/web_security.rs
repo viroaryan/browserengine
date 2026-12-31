@@ -1091,7 +1091,7 @@ impl CspSourceExpr {
 
         // 'nonce-<base64>' (case-sensitive payload!)
         if token.len() > 8
-            && token[..7].eq_ignore_ascii_case("'nonce-")
+            && token.as_bytes()[..7].eq_ignore_ascii_case(b"'nonce-")
             && token.ends_with('\'')
         {
             return Self::Nonce(token[7..token.len() - 1].to_string());

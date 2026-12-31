@@ -4690,7 +4690,7 @@ impl NirvanaEngine {
             }
             for raw_src in &ff.src_urls {
                     let trimmed = raw_src.trim();
-                    if trimmed.len() < 16 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+                    if trimmed.len() < 16 || !trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
                         continue;
                     }
                     if is_unsupported_font_format(trimmed) {
@@ -5747,7 +5747,7 @@ impl NirvanaEngine {
     pub fn take_script_navigation(&mut self) -> Option<String> {
         let raw = self.take_js_navigation()?;
         let trimmed = raw.trim();
-        if trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("javascript:") {
+        if trimmed.len() >= 11 && trimmed.as_bytes()[..11].eq_ignore_ascii_case(b"javascript:") {
             return None;
         }
         if let Some(frag) = crate::interaction::extract_same_page_fragment(trimmed, self.current_url.as_deref()) {

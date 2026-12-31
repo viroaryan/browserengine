@@ -2552,7 +2552,7 @@ impl<'a> NumericExprParser<'a> {
             // Check CSS Math constants pi / e
             let rem = &self.src[start..];
             if rem.len() >= 2
-                && rem[..2].eq_ignore_ascii_case("pi")
+                && rem.as_bytes()[..2].eq_ignore_ascii_case(b"pi")
                 && !rem.as_bytes().get(2).is_some_and(u8::is_ascii_alphanumeric)
             {
                 self.pos = start + 2;
