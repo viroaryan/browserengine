@@ -20,6 +20,8 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `net_headers` | Set-Cookie, cookie/HTTP dates, Vary, CSP (1 and 3), HSTS, SRI, Accept-CH, Content-Disposition, Content-Range |
 | `net_binary` | HPACK, Huffman, DNS-over-HTTPS messages, zstd |
 | `http1_response` | the real HTTP/1 client (`nirvana_net::h1::read_response`) over a loopback socket |
+| `websocket_frames` | the real WebSocket client (`nirvana_net::WsClient`) after a real upgrade handshake over a loopback socket |
+| `net_streams` | server-sent events (`SseParser`) and chunked transfer decoding, fed in pieces |
 | `adblock_rules` | filter-list parsing, the blocking engine and cosmetic CSS |
 | `page_render` | HTML + CSS through style, layout, display list and paint on a small canvas |
 | `glyph_raster` | `nirvana_glyph` font loading, metrics, kerning and glyph rasterizing |

@@ -211,3 +211,17 @@ path = "fuzz_targets/svg_image.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "websocket_frames"
+path = "fuzz_targets/websocket_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_streams"
+path = "fuzz_targets/net_streams.rs"
+test = false
+doc = false
+bench = false

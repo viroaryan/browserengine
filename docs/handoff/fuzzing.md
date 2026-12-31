@@ -121,13 +121,16 @@ every input builds a fresh runtime; run it with `-fork=N`. Seeds: the scripts in
 in 8 minutes, more than 25,916 in 30 minutes without it. `smoke.sh` passes it to every
 `js_*` target and `dom_script`.
 
-## Rounds 9-10 (31 Dec): name list runs and SVG, no new crashes
+## Rounds 9-11 (31 Dec): name list runs, SVG, WebSocket and streams, no new crashes
 
 | Target | Run | cov |
 |---|---|---|
 | js_eval with the word list | 15 min | 26,656 |
 | dom_script with the word list | 30 min on 2 cores | 46,626 |
-| svg_image (new, 25 in all; seeds: repo SVGs and test strings) | 15 min | 8,905 |
+| svg_image (new; seeds: repo SVGs and test strings) | 15 min | 9,113 |
+| page_render | 30 min on 2 cores, 0.56M | 29,001 |
+| websocket_frames (new) | 10 min | 599 |
+| net_streams (new, 27 in all) | 5 min, 2.6M | 263 |
 
 ## Found along the way (for the page-load speed work)
 
