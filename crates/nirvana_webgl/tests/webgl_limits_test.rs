@@ -152,3 +152,69 @@ fn a_minified_one_line_shader_keeps_its_attributes_uniforms_and_varyings() {
     assert_eq!(ctx.get_error(), gl::NO_ERROR);
     assert_eq!(ctx.read_pixels(4, 4, 1, 1), vec![0, 255, 0, 255]);
 }
+
+/// Compiles `body` into a fragment shader, links it and draws a full-screen triangle with
+/// it, on a 1 MiB stack. Returns whether it compiled.
+fn draw_with_fragment_body(body: String) -> bool {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || {
+            let mut ctx = WebGlContext::new(4, 4);
+            let vs = ctx.create_shader(gl::VERTEX_SHADER).unwrap();
+            ctx.shader_source(vs, VS);
+            ctx.compile_shader(vs);
+            let fs = ctx.create_shader(gl::FRAGMENT_SHADER).unwrap();
+            ctx.shader_source(fs, &format!("precision mediump float;\nvoid main() {{\n{body}\n}}\n"));
+            ctx.compile_shader(fs);
+            if !ctx.get_shader_compile_status(fs) {
+                assert!(!ctx.get_shader_info_log(fs).is_empty());
+                return false;
+            }
+            let prog = ctx.create_program();
+            ctx.attach_shader(prog, vs);
+            ctx.attach_shader(prog, fs);
+            ctx.link_program(prog);
+            ctx.use_program(Some(prog));
+            let vbo = ctx.create_buffer();
+            ctx.bind_buffer(gl::ARRAY_BUFFER, Some(vbo));
+            let tri: Vec<u8> = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            ctx.buffer_data(gl::ARRAY_BUFFER, &tri);
+            ctx.enable_vertex_attrib_array(0);
+            ctx.vertex_attrib_pointer(0, 2, gl::FLOAT, false, 0, 0);
+            ctx.draw_arrays(gl::TRIANGLES, 0, 3);
+            true
+        })
+        .unwrap()
+        .join()
+        .expect("compiling or drawing the shader overflowed the stack or panicked")
+}
+
+#[test]
+fn deeply_nested_shaders_fail_to_compile_instead_of_overflowing_the_stack() {
+    // 300 nested parentheses used to close the browser: four recursive passes (two
+    // parsers, the SPIR-V code generator and the interpreter) follow the nesting.
+    for n in [300usize, 100_000] {
+        let parens = format!("gl_FragColor = vec4({}1.0{});", "(".repeat(n), ")".repeat(n));
+        assert!(!draw_with_fragment_body(parens), "{n} parentheses");
+        let sum = format!("gl_FragColor = vec4({});", vec!["0.001"; n].join(" + "));
+        assert!(!draw_with_fragment_body(sum), "{n}-term sum");
+        let negs = format!("gl_FragColor = vec4({}1.0);", "-".repeat(n));
+        assert!(!draw_with_fragment_body(negs), "{n} minus signs");
+        let blocks = format!("{}gl_FragColor = vec4(1.0);{}", "{".repeat(n), "}".repeat(n));
+        assert!(!draw_with_fragment_body(blocks), "{n} nested blocks");
+        let ifs = format!("{}gl_FragColor = vec4(1.0);", "if (true) ".repeat(n));
+        assert!(!draw_with_fragment_body(ifs), "{n} chained ifs");
+    }
+}
+
+#[test]
+fn shaders_at_the_nesting_limits_still_compile_and_draw() {
+    let parens = format!("gl_FragColor = vec4({}1.0{});", "(".repeat(60), ")".repeat(60));
+    assert!(draw_with_fragment_body(parens));
+    let sum = format!("gl_FragColor = vec4({});", vec!["0.001"; 250].join(" + "));
+    assert!(draw_with_fragment_body(sum));
+    let ifs = format!("{}gl_FragColor = vec4(1.0);", "if (true) ".repeat(60));
+    assert!(draw_with_fragment_body(ifs));
+    let blocks = format!("{}gl_FragColor = vec4(1.0);{}", "{".repeat(60), "}".repeat(60));
+    assert!(draw_with_fragment_body(blocks));
+}

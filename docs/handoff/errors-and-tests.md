@@ -306,3 +306,25 @@ binary died with "memory allocation of 4000000000000000000 bytes failed".
   isolation, adblock and storage can disagree about what one site is. `web_security`'s
   list lacks `github.io`, so its SameSite and CHIPS keys treat alice.github.io and
   bob.github.io as one site (its `ChipsCookieJar` has no callers today).
+
+## Round 22: deep shaders
+
+A page's WebGL shader is parsed by `nirvana_shader` (to SPIR-V) and again by
+`nirvana_webgl::shader_eval` (the software interpreter), and both, plus the SPIR-V code
+generator, recurse once per nesting level. On a 1 MiB stack (release) 300 nested
+parentheses overflowed it, as did a 1,000-term sum, 1,000 nested blocks and 1,000
+chained `if`s: a stack overflow aborts the process, so any page could close the browser.
+
+- `nirvana_webgl/src/glsl_es.rs` `check_complexity` runs after preprocessing, before any
+  parser: more than 64 nested brackets (`MAX_SHADER_NESTING`), 256 operators in one
+  statement (`MAX_STATEMENT_OPERATORS`) or 64 brace-less `if`/`for`/`while`/`else` in one
+  statement (`MAX_STATEMENT_CONTROL`) fail compilation with an info log. Tests in
+  `webgl_limits_test.rs` compile and draw at the limits on a 1 MiB debug stack, and fail
+  past them.
+- `nirvana_shader` GLSL parser: `MAX_NESTING` (256) counts nested expressions and
+  statements and the length of operator chains (`a + b + c` nests one level per
+  operator). The WGSL parser already had `MAX_PARSE_DEPTH` (128) but its binary-operator
+  loops did not count, so a long sum overflowed the validator's `infer_expr`; each
+  operator in a chain now enters a level. `nirvana_shader/tests/nesting_limit_test.rs`.
+- IndexedDB keys (`nirvana_storage/src/key.rs`) were read against IndexedDB 3.0 §2.4 and
+  §2.5 (type order, array comparison, NaN, key path identifiers): nothing to fix.

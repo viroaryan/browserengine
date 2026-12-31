@@ -243,6 +243,62 @@ fn expand_macros(line: &str, defines: &HashMap<String, String>) -> String {
     out
 }
 
+/// Deepest bracket nesting a shader may use.
+pub const MAX_SHADER_NESTING: usize = 64;
+/// Most operators one statement may hold (ANGLE refuses past a similar expression
+/// complexity), and most `if`/`for`/`while`/`else` one statement may chain without braces.
+pub const MAX_STATEMENT_OPERATORS: usize = 256;
+pub const MAX_STATEMENT_CONTROL: usize = 64;
+
+/// Refuses a shader whose nesting the parsers, checker, compiler and interpreter (all
+/// recursive) would have to follow to a depth the stack cannot hold. A page's shader with
+/// 300 nested parentheses, a 1,000-term sum or a long `if (a) if (b) ...` chain overflowed
+/// the stack and closed the browser; GLSL ES 1.00 and the WebGL conformance tests let a
+/// compiler fail such a shader instead.
+fn check_complexity(src: &str) -> Result<(), String> {
+    let b = src.as_bytes();
+    let (mut depth, mut ops, mut control) = (0usize, 0usize, 0usize);
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if matches!(&src[start..i], "if" | "for" | "while" | "else" | "do") {
+                control += 1;
+                if control > MAX_STATEMENT_CONTROL {
+                    return Err("ERROR: statement nests too many if/for/while without braces".into());
+                }
+            }
+            continue;
+        }
+        match c {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_SHADER_NESTING {
+                    return Err(format!("ERROR: shader nests brackets deeper than {MAX_SHADER_NESTING}"));
+                }
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'^' | b'~' | b'?' => {
+                ops += 1;
+                if ops > MAX_STATEMENT_OPERATORS {
+                    return Err(format!("ERROR: statement has more than {MAX_STATEMENT_OPERATORS} operators"));
+                }
+            }
+            _ => {}
+        }
+        if matches!(c, b';' | b'{' | b'}') {
+            ops = 0;
+            control = 0;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Puts every top-level statement on a line of its own: the declarations below are read
 /// a line at a time, and a minified shader (`attribute vec2 p; void main() { ... }` on one
 /// line) otherwise lost every attribute, uniform and varying after the first.
@@ -301,6 +357,7 @@ pub fn translate_glsl_es(
     varying_locations: Option<&HashMap<String, u32>>,
 ) -> Result<TranslatedShader, String> {
     let preprocessed = preprocess_glsl_es(source)?;
+    check_complexity(&preprocessed)?;
     let mut attributes = Vec::new();
     let mut uniforms = Vec::new();
     let mut varyings = Vec::new();

@@ -3362,6 +3362,13 @@ impl WgslParser {
     }
 
     fn parse_logical_or(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_logical_or_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_logical_or_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_logical_and()?;
         while self.eat(&WgslTokenKind::PipePipe).is_some() {
             let rhs = self.parse_logical_and()?;
@@ -3374,11 +3381,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_logical_and(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_logical_and_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_logical_and_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_bitwise_or()?;
         while self.eat(&WgslTokenKind::AmpAmp).is_some() {
             let rhs = self.parse_bitwise_or()?;
@@ -3391,11 +3407,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_bitwise_or(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_bitwise_or_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_bitwise_or_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_bitwise_xor()?;
         while self.eat(&WgslTokenKind::Pipe).is_some() {
             let rhs = self.parse_bitwise_xor()?;
@@ -3408,11 +3433,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_bitwise_xor(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_bitwise_xor_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_bitwise_xor_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_bitwise_and()?;
         while self.eat(&WgslTokenKind::Caret).is_some() {
             let rhs = self.parse_bitwise_and()?;
@@ -3425,11 +3459,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_bitwise_and(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_bitwise_and_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_bitwise_and_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_relational()?;
         while self.eat(&WgslTokenKind::Amp).is_some() {
             let rhs = self.parse_relational()?;
@@ -3442,6 +3485,8 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
@@ -3471,6 +3516,13 @@ impl WgslParser {
     }
 
     fn parse_shift(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_shift_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_shift_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_additive()?;
         loop {
             let op = match self.peek_kind() {
@@ -3489,11 +3541,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_additive(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_additive_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_additive_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_multiplicative()?;
         loop {
             let op = match self.peek_kind() {
@@ -3512,11 +3573,20 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }
 
     fn parse_multiplicative(&mut self) -> Result<WgslExpr, WgslError> {
+        let depth = self.depth;
+        let out = self.parse_multiplicative_chain();
+        self.depth = depth;
+        out
+    }
+
+    fn parse_multiplicative_chain(&mut self) -> Result<WgslExpr, WgslError> {
         let mut lhs = self.parse_unary()?;
         loop {
             let op = match self.peek_kind() {
@@ -3536,6 +3606,8 @@ impl WgslParser {
                 },
                 span,
             );
+            // `a + b + c` nests one level per operator; later passes recurse that deep.
+            self.enter_recursion(span)?;
         }
         Ok(lhs)
     }

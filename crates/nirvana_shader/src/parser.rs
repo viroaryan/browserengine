@@ -7,7 +7,7 @@ use crate::lexer::{Tok, Token};
 type R<T> = Result<T, CompileError>;
 
 pub fn parse(tokens: &[Token]) -> R<Unit> {
-    let mut p = Parser { t: tokens, i: 0 };
+    let mut p = Parser { t: tokens, i: 0, depth: 0 };
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
         if let Some(item) = p.item()? {
@@ -44,9 +44,18 @@ pub fn type_name(s: &str) -> Option<TypeName> {
 const IGNORED_QUALIFIERS: &[&str] =
     &["highp", "mediump", "lowp", "smooth", "centroid", "writeonly", "restrict", "coherent", "volatile", "invariant", "precise"];
 
+/// How deeply expressions and statements may nest. A page's shader is parsed, checked and
+/// compiled by recursive passes, so without a limit 300 nested parentheses (or a sum of
+/// 1,000 terms) overflowed the stack and took the whole browser down. GLSL ES 1.00 §4.1.9
+/// and the WebGL conformance suite let a compiler refuse such a shader; ANGLE does the same.
+pub const MAX_NESTING: usize = 256;
+
 struct Parser<'a> {
     t: &'a [Token],
     i: usize,
+    /// Current nesting of expressions and statements, plus the length of the operator
+    /// chain being built, which nests the tree just as deeply.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -64,6 +73,17 @@ impl Parser<'_> {
             self.i += 1;
         }
     }
+    /// Runs `f` one nesting level deeper, refusing past [`MAX_NESTING`].
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_NESTING {
+            return self.err("expression or statement nested too deeply");
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
     fn err<T>(&self, msg: impl Into<String>) -> R<T> {
         let p = self.pos();
         Err(CompileError { line: p.line, col: p.col, message: msg.into() })
@@ -351,6 +371,10 @@ impl Parser<'_> {
     }
 
     fn stmt(&mut self) -> R<Stmt> {
+        self.nested(Self::stmt_inner)
+    }
+
+    fn stmt_inner(&mut self) -> R<Stmt> {
         let pos = self.pos();
         if self.eat("{") {
             return Ok(Stmt::Block(self.stmts_until_brace()?));
@@ -429,6 +453,10 @@ impl Parser<'_> {
     }
 
     fn assign(&mut self) -> R<Expr> {
+        self.nested(Self::assign_inner)
+    }
+
+    fn assign_inner(&mut self) -> R<Expr> {
         let lhs = self.ternary()?;
         let pos = self.pos();
         let op = match self.peek() {
@@ -491,19 +519,38 @@ impl Parser<'_> {
 
     fn binary(&mut self, min: u8) -> R<Expr> {
         let mut lhs = self.unary()?;
+        let base = self.depth;
         while let Some((op, prec)) = self.binop() {
             if prec < min {
                 break;
             }
+            // Each operator in a chain puts the tree one level deeper (`a + b + c` is
+            // `(a + b) + c`), and the passes after parsing recurse that deep.
+            if self.depth >= MAX_NESTING {
+                self.depth = base;
+                return self.err("expression nested too deeply");
+            }
+            self.depth += 1;
             let pos = self.pos();
             self.bump();
-            let rhs = self.binary(prec + 1)?;
+            let rhs = match self.binary(prec + 1) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.depth = base;
+                    return Err(e);
+                }
+            };
             lhs = Expr { pos, kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)) };
         }
+        self.depth = base;
         Ok(lhs)
     }
 
     fn unary(&mut self) -> R<Expr> {
+        self.nested(Self::unary_inner)
+    }
+
+    fn unary_inner(&mut self) -> R<Expr> {
         let pos = self.pos();
         let op = match self.peek() {
             Tok::Punct("-") => Some(UnOp::Neg),
