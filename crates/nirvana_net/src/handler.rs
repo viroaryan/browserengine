@@ -25,6 +25,17 @@ pub trait ProtocolHandler: Send + Sync + std::fmt::Debug {
 
     /// Sends a navigation request with a body: a form submitted with `method=post`
     /// (HTML §4.10.21.3 "submit as entity body"). Only network schemes take a body.
+    /// A GET navigation whose redirect targets pass through `rewrite` before they are
+    /// followed. Handlers that do not follow redirects themselves ignore it.
+    fn fetch_navigation_rewriting(
+        &self,
+        url: &Url,
+        headers: &[(&str, &str)],
+        _rewrite: &crate::client::RedirectRewrite,
+    ) -> Result<Response, NetError> {
+        self.fetch_with_headers(url, headers)
+    }
+
     fn send_navigation_with_body(
         &self,
         url: &Url,

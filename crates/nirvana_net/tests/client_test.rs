@@ -22,6 +22,7 @@ fn opts() -> Options {
         total_timeout: Duration::from_secs(5),
         body_limit: 1 << 20,
         max_redirects: 5,
+        redirect_rewrite: None,
     }
 }
 

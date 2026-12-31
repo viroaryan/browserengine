@@ -13,6 +13,7 @@ fn main() {
         total_timeout: Duration::from_secs(15),
         body_limit: 25 << 20,
         max_redirects: 10,
+        redirect_rewrite: None,
     };
     let headers = vec![("User-Agent".to_string(), "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile Safari/537.36".to_string())];
     for arg in std::env::args().skip(1) {

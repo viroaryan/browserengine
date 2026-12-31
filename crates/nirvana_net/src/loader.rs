@@ -57,7 +57,18 @@ impl ResourceLoader {
 
     /// Fetches a resource with custom request headers (e.g. `Cookie: ...`).
     pub fn fetch_with_headers(&self, url: &Url, headers: &[(&str, &str)]) -> Result<Response, NetError> {
-        self.fetch_internal(url, headers, false)
+        self.fetch_internal(url, headers, false, None)
+    }
+
+    /// A navigation fetch whose redirect targets pass through `rewrite` before they are
+    /// followed (tracking-parameter stripping). Cached like [`Self::fetch_with_headers`].
+    pub fn fetch_navigation_rewriting(
+        &self,
+        url: &Url,
+        headers: &[(&str, &str)],
+        rewrite: &crate::client::RedirectRewrite,
+    ) -> Result<Response, NetError> {
+        self.fetch_internal(url, headers, false, Some(rewrite))
     }
 
     /// Sends a navigation with a request body (a POSTed form). Never answered from or stored
@@ -80,10 +91,16 @@ impl ResourceLoader {
 
     /// Fetches a subresource with tighter deadline budgets so slow trackers/CDNs cannot stall page load.
     pub fn fetch_fast_with_headers(&self, url: &Url, headers: &[(&str, &str)]) -> Result<Response, NetError> {
-        self.fetch_internal(url, headers, true)
+        self.fetch_internal(url, headers, true, None)
     }
 
-    fn fetch_internal(&self, url: &Url, headers: &[(&str, &str)], fast: bool) -> Result<Response, NetError> {
+    fn fetch_internal(
+        &self,
+        url: &Url,
+        headers: &[(&str, &str)],
+        fast: bool,
+        rewrite: Option<&crate::client::RedirectRewrite>,
+    ) -> Result<Response, NetError> {
         let url_str = url.as_str();
         let has_auth = headers
             .iter()
@@ -133,6 +150,8 @@ impl ResourceLoader {
             all.extend(extra.iter().map(|(k, v)| (*k, v.as_str())));
             if fast {
                 handler.fetch_fast_with_headers(url, &all)
+            } else if let Some(rw) = rewrite {
+                handler.fetch_navigation_rewriting(url, &all, rw)
             } else {
                 handler.fetch_with_headers(url, &all)
             }

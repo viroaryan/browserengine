@@ -6851,6 +6851,7 @@ impl SearchTransport for HttpClientTransport {
             total_timeout: timeout + Duration::from_secs(2),
             body_limit,
             max_redirects: 8,
+            redirect_rewrite: None,
         };
 
         let shared_client = client::shared();

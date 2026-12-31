@@ -67,6 +67,17 @@ pub enum IpFamily {
     Any,
 }
 
+/// Rewrites the address a redirect points to before it is followed (for example to strip
+/// tracking parameters from a navigation). Applied only to hops that are sent as GET.
+#[derive(Clone)]
+pub struct RedirectRewrite(pub Arc<dyn Fn(&Url) -> Url + Send + Sync>);
+
+impl std::fmt::Debug for RedirectRewrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RedirectRewrite")
+    }
+}
+
 /// Per-request limits.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -79,6 +90,8 @@ pub struct Options {
     pub total_timeout: Duration,
     pub body_limit: usize,
     pub max_redirects: u32,
+    /// Rewrites each GET redirect target before it is followed.
+    pub redirect_rewrite: Option<RedirectRewrite>,
 }
 
 /// A decoded response.
@@ -226,6 +239,10 @@ impl Client {
                         body = None;
                         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
                     }
+                    let next = match &opts.redirect_rewrite {
+                        Some(rewrite) if method == "GET" => (rewrite.0)(&next),
+                        _ => next,
+                    };
                     // Credentials never follow a redirect to another host.
                     if next.host() != url.host() {
                         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("authorization"));

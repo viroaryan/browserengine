@@ -68,6 +68,13 @@ pub fn parse_line(line: &str) -> Option<FilterRule> {
 
         for opt in options_str.split(',') {
             let opt = opt.trim();
+            if is_non_blocking_modifier(opt) {
+                // This engine only blocks or allows. A rule that rewrites, strips or
+                // disables instead (`$removeparam`, `$csp`, `$redirect-rule`, `$badfilter`,
+                // `@@...$generichide`, ...) is not a block or allow rule: read as one it
+                // would block (or allow) every request to its site.
+                return None;
+            }
             if opt.eq_ignore_ascii_case("script") {
                 content_types |= ContentType::SCRIPT;
             } else if opt.eq_ignore_ascii_case("image") {
@@ -139,6 +146,39 @@ pub fn parse_line(line: &str) -> Option<FilterRule> {
         third_party,
         action,
     }))
+}
+
+/// Options that turn a network filter into something other than a plain block or allow
+/// (uBlock Origin and AdGuard modifiers).
+fn is_non_blocking_modifier(opt: &str) -> bool {
+    let name = opt.split_once('=').map_or(opt, |(n, _)| n).trim().to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "removeparam"
+            | "queryprune"
+            | "redirect-rule"
+            | "csp"
+            | "header"
+            | "removeheader"
+            | "replace"
+            | "permissions"
+            | "urltransform"
+            | "uritransform"
+            | "urlskip"
+            | "cookie"
+            | "badfilter"
+            | "elemhide"
+            | "ehide"
+            | "generichide"
+            | "ghide"
+            | "specifichide"
+            | "shide"
+            | "genericblock"
+            | "jsinject"
+            | "content"
+            | "extension"
+            | "stealth"
+    )
 }
 
 /// Parses multi-line filter list text (e.g. EasyList contents).

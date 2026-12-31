@@ -1,7 +1,7 @@
 //! HTTP/HTTPS protocol handler on the engine's own client (`client`), with IPv4-first
 //! fallback and short deadlines for subresources.
 
-use crate::client::{self, ClientError, IpFamily, Options, Reply};
+use crate::client::{self, ClientError, IpFamily, Options, RedirectRewrite, Reply};
 use crate::error::NetError;
 use crate::handler::ProtocolHandler;
 use crate::response::Response;
@@ -48,6 +48,7 @@ fn options(family: IpFamily, fast: bool, body_limit: usize) -> Options {
         total_timeout: Duration::from_secs(total),
         body_limit,
         max_redirects: 10,
+        redirect_rewrite: None,
     }
 }
 
@@ -74,12 +75,31 @@ fn should_retry_alt_ip(err: &ClientError, method: &str, fast: bool) -> bool {
 
 impl HttpHandler {
     fn run(&self, method: &str, url: &Url, headers: &[(String, String)], body: Option<Vec<u8>>, fast: bool, limit: usize) -> Result<Response, NetError> {
+        self.run_rewriting(method, url, headers, body, fast, limit, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_rewriting(
+        &self,
+        method: &str,
+        url: &Url,
+        headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+        fast: bool,
+        limit: usize,
+        rewrite: Option<&RedirectRewrite>,
+    ) -> Result<Response, NetError> {
         let use_any_first = self.prefer_any_ip.load(Ordering::Relaxed);
         let (first, second) = if use_any_first { (IpFamily::Any, IpFamily::Ipv4Only) } else { (IpFamily::Ipv4Only, IpFamily::Any) };
         let client = client::shared();
-        match client.send(method, url, headers, body.clone(), &options(first, fast, limit)) {
+        let opts = |family| {
+            let mut o = options(family, fast, limit);
+            o.redirect_rewrite = rewrite.cloned();
+            o
+        };
+        match client.send(method, url, headers, body.clone(), &opts(first)) {
             Ok(r) => Ok(to_response(r)),
-            Err(err) if should_retry_alt_ip(&err, method, fast) => match client.send(method, url, headers, body, &options(second, fast, limit)) {
+            Err(err) if should_retry_alt_ip(&err, method, fast) => match client.send(method, url, headers, body, &opts(second)) {
                 Ok(r) => {
                     self.prefer_any_ip.store(!use_any_first, Ordering::Relaxed);
                     Ok(to_response(r))
@@ -167,6 +187,16 @@ impl ProtocolHandler for HttpHandler {
 
     fn fetch_fast_with_headers(&self, url: &Url, req_headers: &[(&str, &str)]) -> Result<Response, NetError> {
         self.fetch_internal(url, req_headers, true)
+    }
+
+    fn fetch_navigation_rewriting(
+        &self,
+        url: &Url,
+        req_headers: &[(&str, &str)],
+        rewrite: &RedirectRewrite,
+    ) -> Result<Response, NetError> {
+        let headers = navigation_headers(req_headers, false);
+        self.run_rewriting("GET", url, &headers, None, false, 25 * 1024 * 1024, Some(rewrite))
     }
 
     fn send_navigation_with_body(

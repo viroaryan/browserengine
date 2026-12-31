@@ -117,7 +117,25 @@ Tests: nirvana_android/tests/form_post_test.rs (4, one with a local HTTP server)
 Tests: nirvana_android/tests/omnibox_history_test.rs (2) + lib test (JSON escaping),
 nirvana_storage vault_fts_history_test `csprng_from_entropy_uses_fresh_os_randomness`.
 
+## Round 6 (Dec 31)
+- Bug: the ad block rule parser (`nirvana_adblock/parser.rs`) ignored options it did not
+  know, so `||site^$removeparam=x`, `$csp=`, `$redirect-rule=`, `$badfilter` became block
+  rules for the whole site, and `@@||site^$generichide` / `$elemhide` became allow-everything
+  rules. Rules with those modifiers are now skipped (`is_non_blocking_modifier`).
+- Tracking parameters come off GET navigations while ad blocking is on: `UrlTrackerStripper`
+  (built-in utm_*/fbclid/gclid/... list, test-only before) plus the user's own
+  `$removeparam` rules through `ShieldFilterEngine`. Engine: `TrackingParamStripper` in
+  `fetch_navigation_offline_safe` strips the first URL, manual redirect hops and meta
+  refresh targets. Redirects the network client follows itself go through the new
+  `client::Options.redirect_rewrite` (`nirvana_net::RedirectRewrite`, GET hops only) via
+  `ResourceLoader::fetch_navigation_rewriting` / `ProtocolHandler::fetch_navigation_rewriting`.
+  POST navigations and 307/308 re-POSTs are left alone.
+Tests: nirvana_android/tests/tracking_params_test.rs (5, local HTTP server),
+nirvana_adblock adblock_test `rules_that_rewrite_instead_of_block_are_not_read_as_block_rules`.
+
 ## Backlog (not live today)
+- Android app: 26 unused resources found by lint (errors/tests thread, Dec 31). Wire in or
+  remove; pull main first, that thread is moving UI text into strings.xml.
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
@@ -167,6 +185,7 @@ Audit of the code behind `platform_services_hub.rs` (real logic unless noted):
 - engine.rs `web_platform` bridge: stored, never called; `browser_ux` only for 2 DevTools calls.
 
 Order: 1 execCommand + ElementInternals + POST forms; 2 omnibox history search (Rust index via
-JNI, Kotlin store stays source of truth); 3 privacy shield after should_block, behind a pref;
+JNI, Kotlin store stays source of truth); 3 privacy shield after should_block (removeparam done in round 6; redirect surrogates, CSP,
+CNAME next);
 4 GPU multi-page atlas; 5 PDF viewer after JPEG + font fixes; 6 MV3 DNR, then content scripts;
 7 vault after OS CSPRNG + KDF validation; 8 WebCodecs on MediaCodec; WebRTC last (real DTLS).

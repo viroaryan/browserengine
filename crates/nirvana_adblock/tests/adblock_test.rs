@@ -130,3 +130,30 @@ fn test_builtin_ruleset_blocks_known_trackers() {
     assert!(engine.should_block(&taboola_url, Some("https://mysite.com"), ContentType(ContentType::SCRIPT)));
     assert_eq!(engine.blocked_count(), 3);
 }
+
+#[test]
+fn rules_that_rewrite_instead_of_block_are_not_read_as_block_rules() {
+    for rule in [
+        "||example.com^$removeparam=utm_source",
+        "||example.com^$csp=script-src 'none'",
+        "||example.com^$redirect-rule=noopjs",
+        "||ads.example.com^$badfilter",
+        "@@||news.example^$generichide",
+        "@@||shop.example^$elemhide",
+        "||example.com^$header=via:1.1 google",
+        "||example.com^$replace=/a/b/",
+    ] {
+        assert!(parse_line(rule).is_none(), "{rule}");
+    }
+    // Plain block and allow rules, with their usual options, still parse.
+    for rule in ["||ads.example.com^$script,third-party", "@@||cdn.example^$image", "||track.example^$domain=a.com|~b.com"] {
+        assert!(parse_line(rule).is_some(), "{rule}");
+    }
+    let mut engine = AdBlockEngine::empty();
+    engine.add_rule("||example.com^$removeparam=utm_source");
+    let url = Url::parse("https://example.com/page?utm_source=x").unwrap();
+    assert!(!engine.should_block(&url, Some("https://example.com"), ContentType(ContentType::OTHER)));
+    // The same pattern as a plain rule does block.
+    engine.add_rule("||example.com^");
+    assert!(engine.should_block(&url, Some("https://example.com"), ContentType(ContentType::OTHER)));
+}

@@ -40,6 +40,7 @@ pub use dns_prefetch::{
 pub use error::NetError;
 pub use handler::{DataUriHandler, FileHandler, ProtocolHandler};
 pub use http::HttpHandler;
+pub use client::RedirectRewrite;
 pub use loader::ResourceLoader;
 pub use response::Response;
 pub use sandbox::{BlockReason, RequestKind, SandboxCounters, SecurityGate};

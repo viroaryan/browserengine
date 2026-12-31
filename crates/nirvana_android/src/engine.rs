@@ -6761,6 +6761,61 @@ fn escape_html(input: &str) -> String {
 
 /// Executes full HTTP document fetch, redirects, meta-refresh, and concurrent CSS/Image/JS prefetching
 /// without holding any lock on `NirvanaEngine`.
+/// With ad blocking on, a GET navigation's address loses its tracking query parameters
+/// (utm_*, fbclid, gclid and the rest of the built-in list) and whatever the user's own
+/// `$removeparam` rules name: before it is requested and on every redirect hop, so the
+/// tracker never sees them and the address bar shows the clean URL.
+struct TrackingParamStripper {
+    rules: Option<nirvana_adblock::ShieldFilterEngine>,
+}
+
+impl TrackingParamStripper {
+    fn for_navigation(snap: &NavSnapshot) -> Option<std::sync::Arc<Self>> {
+        if !snap.adblock_enabled {
+            return None;
+        }
+        let removeparam: Vec<&str> = snap
+            .custom_ad_rules
+            .iter()
+            .map(String::as_str)
+            .filter(|r| r.contains("removeparam") || r.contains("queryprune"))
+            .collect();
+        let rules = (!removeparam.is_empty()).then(|| {
+            let mut rules = nirvana_adblock::ShieldFilterEngine::new();
+            rules.load_filter_list(&removeparam.join("\n"));
+            rules.compile();
+            rules
+        });
+        Some(std::sync::Arc::new(Self { rules }))
+    }
+
+    fn strip(&self, url: &Url) -> Url {
+        use nirvana_adblock::{ResourceTypeMask, UrlTrackerStripper};
+        static BUILTIN: std::sync::OnceLock<UrlTrackerStripper> = std::sync::OnceLock::new();
+        if !matches!(url.scheme(), "http" | "https") || url.query().is_none_or(str::is_empty) {
+            return url.clone();
+        }
+        let stripper = BUILTIN.get_or_init(UrlTrackerStripper::new);
+        let out = match &self.rules {
+            None => stripper.strip_url(&url.as_str()),
+            Some(rules) => {
+                let host = url.host().unwrap_or("").to_string();
+                stripper.strip_url_with_engine(&url.as_str(), &host, ResourceTypeMask(ResourceTypeMask::DOCUMENT), rules)
+            }
+        };
+        if !out.was_modified {
+            return url.clone();
+        }
+        Url::parse(&out.cleaned_url).unwrap_or_else(|_| url.clone())
+    }
+
+    /// The same stripping for redirects the network client follows itself.
+    fn as_redirect_rewrite(self: &std::sync::Arc<Self>) -> nirvana_net::RedirectRewrite {
+        let me = self.clone();
+        nirvana_net::RedirectRewrite(std::sync::Arc::new(move |u: &Url| me.strip(u)))
+    }
+}
+
 pub fn fetch_navigation_offline_safe(
     url_str: &str,
     snap: &NavSnapshot,
@@ -6780,6 +6835,12 @@ pub fn fetch_navigation_offline_safe(
     // Host only: a full URL can carry personal data (THREAT-MODEL.md I15).
     NirvanaEngine::log_android(&format!("navigate: {}", log_host(&effective_url_str)));
     let mut url = Url::parse(&effective_url_str).map_err(|e| format!("Invalid URL: {e}"))?;
+    let tracking = TrackingParamStripper::for_navigation(snap);
+    let strip_get = |u: &Url, get: bool| match (&tracking, get) {
+        (Some(t), true) => t.strip(u),
+        _ => u.clone(),
+    };
+    url = strip_get(&url, snap.post.is_none());
 
     // Blocked-scheme list: a navigation must land on a fetchable scheme.
     if !nirvana_net::sandbox::is_navigable_scheme(url.scheme()) {
@@ -6838,7 +6899,10 @@ pub fn fetch_navigation_offline_safe(
             h.push(("Origin", origin.as_str()));
             snap.loader.post_with_headers(&hop_url, &h, &post.content_type, &post.body)
         }
-        _ => snap.loader.fetch_with_headers(&hop_url, &req_headers),
+        _ => match &tracking {
+            Some(t) => snap.loader.fetch_navigation_rewriting(&hop_url, &req_headers, &t.as_redirect_rewrite()),
+            None => snap.loader.fetch_with_headers(&hop_url, &req_headers),
+        },
     }
     .map_err(|e| format!("Network error: {e}"))?;
 
@@ -6868,7 +6932,9 @@ pub fn fetch_navigation_offline_safe(
                 snap.counters.add_blocked_schemes(1);
                 break;
             }
-            hop_url = next_url;
+            // 307 and 308 repeat a POST below; every other hop is a GET.
+            let get = snap.post.is_none() || !matches!(resp.status, 307 | 308);
+            hop_url = strip_get(&next_url, get);
             let mut next_h: Vec<(&str, &str)> = vec![("User-Agent", ua)];
             if snap.do_not_track {
                 next_h.push(("DNT", "1"));
@@ -6905,6 +6971,7 @@ pub fn fetch_navigation_offline_safe(
             && let Ok(next_url) = url.join(&refresh_target)
             && next_url.as_str() != url.as_str()
         {
+            let next_url = strip_get(&next_url, true);
             let mut next_h: Vec<(&str, &str)> = vec![("User-Agent", ua)];
             if snap.do_not_track {
                 next_h.push(("DNT", "1"));
