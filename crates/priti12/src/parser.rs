@@ -77,16 +77,24 @@ pub fn parse_module(src: &str) -> PResult<Program> {
     Parser::new(src, true)?.parse_program()
 }
 
-const RESERVED: &[&str] = &[
-    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-    "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in",
-    "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try",
-    "typeof", "var", "void", "while", "with",
-];
+/// Reserved words (always), as a `match` so the check is a length switch and one compare.
+fn is_reserved_word(name: &str) -> bool {
+    matches!(
+        name,
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do"
+            | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" | "function" | "if"
+            | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" | "switch" | "this"
+            | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with"
+    )
+}
 
-const STRICT_RESERVED: &[&str] = &[
-    "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield",
-];
+/// Words reserved only in strict mode code.
+fn is_strict_reserved_word(name: &str) -> bool {
+    matches!(
+        name,
+        "implements" | "interface" | "let" | "package" | "private" | "protected" | "public" | "static" | "yield"
+    )
+}
 
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -285,7 +293,7 @@ impl<'a> Parser<'a> {
             TokenKind::Str { .. } => "string".into(),
             TokenKind::Number(_) | TokenKind::BigInt(_) => "number".into(),
             TokenKind::Template { .. } => "template".into(),
-            TokenKind::RegExp { .. } => "regular expression".into(),
+            TokenKind::RegExp(_) => "regular expression".into(),
             TokenKind::PrivateName(n) => format!("'#{n}'"),
         };
         self.err(self.tok.span, format!("{what}, found {found}"))
@@ -323,8 +331,8 @@ impl<'a> Parser<'a> {
     // Identifiers
 
     fn is_reserved(&self, name: &str) -> bool {
-        RESERVED.contains(&name)
-            || (self.ctx.strict && STRICT_RESERVED.contains(&name))
+        is_reserved_word(name)
+            || (self.ctx.strict && is_strict_reserved_word(name))
             || (name == "yield" && self.ctx.yield_kw)
             || (name == "await" && (self.ctx.await_kw || self.module || self.ctx.in_static_block))
     }
@@ -543,7 +551,7 @@ impl<'a> Parser<'a> {
                 // identifier (`for (let in o)`): neither word can be a binding name.
                 !(name == "in" || name == "instanceof")
                     && (!next.newline_before
-                        || !RESERVED.contains(&name.as_str())
+                        || !is_reserved_word(name)
                         || name == "yield"
                         || name == "await")
             }
@@ -771,7 +779,7 @@ impl<'a> Parser<'a> {
         self.advance()?;
         let label = if !self.tok.newline_before
             && let TokenKind::Ident { name, .. } = &self.tok.kind
-            && !RESERVED.contains(&name.as_str())
+            && !is_reserved_word(name)
         {
             let name = name.clone();
             self.advance()?;
@@ -910,7 +918,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Stmt::Try {
             block,
-            handler,
+            handler: handler.map(Box::new),
             finalizer,
             span: self.span_from(start),
         })
@@ -967,14 +975,14 @@ impl<'a> Parser<'a> {
                         }
                     }
                     let target = decl.decls.into_iter().next().map(|d| d.target).ok_or_else(|| self.err(start, "empty declaration"))?;
-                    return self.for_in_of_rest(start, ForHead::Var(kind, target), is_of, is_await);
+                    return self.for_in_of_rest(start, ForHead::Var(kind, Box::new(target)), is_of, is_await);
                 }
                 for d in &decl.decls {
                     if d.init.is_none() && (kind == VarKind::Const || is_using || !matches!(d.target, Pattern::Ident(..))) {
                         return Err(self.err(d.span, "missing initializer in declaration"));
                     }
                 }
-                init = Some(ForInit::Var(decl));
+                init = Some(ForInit::Var(Box::new(decl)));
             } else {
                 let expr_start = self.tok.clone();
                 let expr = self.expression_no_in_or_lhs()?;
@@ -989,7 +997,7 @@ impl<'a> Parser<'a> {
                         return Err(self.err(expr_start.span, "for-of may not start with 'async'"));
                     }
                     let pat = self.expr_to_pattern(expr, false)?;
-                    return self.for_in_of_rest(start, ForHead::Pattern(pat), is_of, is_await);
+                    return self.for_in_of_rest(start, ForHead::Pattern(Box::new(pat)), is_of, is_await);
                 }
                 self.check_no_cover_init(&expr)?;
                 init = Some(ForInit::Expr(Box::new(expr)));
@@ -1025,7 +1033,7 @@ impl<'a> Parser<'a> {
             // `for (using x = r; ...)`: the resources live as long as the whole loop.
             let Some(ForInit::Var(d)) = init else { unreachable!() };
             let looped = Stmt::For { init: None, test, update, body: Box::new(body), span };
-            return Ok(Stmt::Block(lower_using_scope(vec![Stmt::Var(d), looped]), span));
+            return Ok(Stmt::Block(lower_using_scope(vec![Stmt::Var(*d), looped]), span));
         }
         Ok(Stmt::For {
             init,
@@ -1088,13 +1096,15 @@ impl<'a> Parser<'a> {
             self.check_for_head_names(&[p], &body)?;
         }
         let mut left = left;
-        if let ForHead::Var(kind @ (VarKind::Using | VarKind::AwaitUsing), Pattern::Ident(name, nspan)) = &left {
+        if let ForHead::Var(kind @ (VarKind::Using | VarKind::AwaitUsing), pat) = &left
+            && let Pattern::Ident(name, nspan) = &**pat
+        {
             // `for (using x of xs) body`: each iteration's value is disposed when that
             // iteration ends.
             let is_async = *kind == VarKind::AwaitUsing;
             let add = add_resource_stmt(is_async, name, *nspan);
             body = Stmt::Block(wrap_dispose(vec![add, body], is_async, span), span);
-            left = ForHead::Var(VarKind::Const, Pattern::Ident(name.clone(), *nspan));
+            left = ForHead::Var(VarKind::Const, Box::new(Pattern::Ident(name.clone(), *nspan)));
         }
         Ok(if is_of {
             Stmt::ForOf {
@@ -1472,7 +1482,7 @@ impl<'a> Parser<'a> {
             collect_pattern_names(&p.pattern, &mut names);
         }
         for (n, s) in names {
-            if n == "eval" || n == "arguments" || STRICT_RESERVED.contains(&n.as_str()) {
+            if n == "eval" || n == "arguments" || is_strict_reserved_word(&n) {
                 return Err(self.err(s, format!("'{}' is not a valid parameter name in strict mode", n.as_str())));
             }
         }
@@ -1942,7 +1952,7 @@ impl<'a> Parser<'a> {
                     return Err(self.err(start, "string export names need 'from'"));
                 }
                 for (local, _) in &specifiers {
-                    if RESERVED.contains(&local.as_str()) || STRICT_RESERVED.contains(&local.as_str()) || local == "await" {
+                    if is_reserved_word(local) || is_strict_reserved_word(local) || local == "await" {
                         return Err(self.err(start, format!("cannot export reserved word '{local}'")));
                     }
                 }
@@ -2572,7 +2582,7 @@ impl<'a> Parser<'a> {
                     return Err(self.err(self.tok.span, "tagged template in an optional chain"));
                 }
                 let (quasis, exprs) = self.template(true)?;
-                expr = Expr::TaggedTemplate { tag: Box::new(expr), quasis, exprs, span: self.span_from(start) };
+                expr = Expr::TaggedTemplate { tag: Box::new(expr), quasis: quasis.into(), exprs: exprs.into(), span: self.span_from(start) };
             } else {
                 break;
             }
@@ -2626,7 +2636,7 @@ impl<'a> Parser<'a> {
                 callee = Expr::Member { object: Box::new(callee), prop: computed_member_prop(e), optional: false, span: self.span_from(start) };
             } else if matches!(self.tok.kind, TokenKind::Template { .. }) {
                 let (quasis, exprs) = self.template(true)?;
-                callee = Expr::TaggedTemplate { tag: Box::new(callee), quasis, exprs, span: self.span_from(start) };
+                callee = Expr::TaggedTemplate { tag: Box::new(callee), quasis: quasis.into(), exprs: exprs.into(), span: self.span_from(start) };
             } else if self.is(Punct::QuestionDot) {
                 return Err(self.err(self.tok.span, "optional chain in a 'new' expression"));
             } else {
@@ -2741,22 +2751,23 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Template { .. } => {
                 let (quasis, exprs) = self.template(false)?;
-                Ok(Expr::Template { quasis, exprs, span: self.span_from(start) })
+                Ok(Expr::Template { quasis: quasis.into(), exprs, span: self.span_from(start) })
             }
             TokenKind::Punct(Punct::Slash | Punct::SlashEq) => {
                 self.peeked = None;
                 let tok = self.tok.clone();
                 let re = self.lexer.rescan_regex(&tok)?;
                 self.tok = re;
-                let TokenKind::RegExp { pattern, flags } = self.tok.kind.clone() else {
+                let TokenKind::RegExp(re) = std::mem::replace(&mut self.tok.kind, TokenKind::Eof) else {
                     return Err(self.err(start, "expected regular expression"));
                 };
+                let (pattern, flags) = *re;
                 // Early error (ES 13.2.7.2): the body and flags must form a valid pattern.
                 if let Err(msg) = validate_regexp(&pattern, &flags) {
                     return Err(self.err(start, format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
                 }
                 self.advance()?;
-                Ok(Expr::RegExp { pattern, flags, span: self.span_from(start) })
+                Ok(Expr::RegExp { pattern: pattern.into(), flags: flags.into(), span: self.span_from(start) })
             }
             TokenKind::Punct(Punct::LParen) => {
                 self.advance()?;
@@ -2822,7 +2833,7 @@ impl<'a> Parser<'a> {
                 }
             }
             TokenKind::PrivateName(_) => Err(self.unexpected("unexpected private name")),
-            TokenKind::RegExp { .. } | TokenKind::Punct(_) | TokenKind::Eof => Err(self.unexpected("unexpected token")),
+            TokenKind::RegExp(_) | TokenKind::Punct(_) | TokenKind::Eof => Err(self.unexpected("unexpected token")),
         }
     }
 
@@ -2830,9 +2841,13 @@ impl<'a> Parser<'a> {
         let mut quasis = Vec::new();
         let mut exprs = Vec::new();
         loop {
-            let TokenKind::Template { cooked, raw, tail } = self.tok.kind.clone() else {
+            if !matches!(self.tok.kind, TokenKind::Template { .. }) {
                 return Err(self.unexpected("expected template"));
+            }
+            let TokenKind::Template { text, tail } = std::mem::replace(&mut self.tok.kind, TokenKind::Eof) else {
+                unreachable!()
             };
+            let (cooked, raw) = *text;
             if cooked.is_none() && !tagged {
                 return Err(self.err(self.tok.span, "invalid escape sequence in template"));
             }
@@ -3554,7 +3569,7 @@ fn dispose_finalizer(is_async: bool, span: Span) -> Vec<Stmt> {
     let awaited = Expr::Await(Box::new(hidden_call("%DisposeTakePending", vec![cap()], span)), span);
     let step = Stmt::Try {
         block: vec![effect_stmt(awaited, span)],
-        handler: Some(set_error_handler(span)),
+        handler: Some(Box::new(set_error_handler(span))),
         finalizer: None,
         span,
     };
@@ -3582,7 +3597,7 @@ fn wrap_dispose(body: Vec<Stmt>, is_async: bool, span: Span) -> Vec<Stmt> {
     let finalizer = dispose_finalizer(is_async, span);
     vec![
         cap_decl(span),
-        Stmt::Try { block: body, handler: Some(set_error_handler(span)), finalizer: Some(finalizer), span },
+        Stmt::Try { block: body, handler: Some(Box::new(set_error_handler(span))), finalizer: Some(finalizer), span },
     ]
 }
 

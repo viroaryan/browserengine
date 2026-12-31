@@ -19,13 +19,14 @@ pub enum TokenKind {
     Str { value: String, legacy_octal: bool },
     /// A template piece. `cooked` is `None` when an escape is invalid (allowed only
     /// in tagged templates). `tail` is true for the final piece.
+    /// `text` is `(cooked, raw)`, boxed so that every token stays small.
     Template {
-        cooked: Option<String>,
-        raw: String,
+        text: Box<(Option<String>, String)>,
         tail: bool,
     },
-    /// A regular expression literal, produced only when the parser asks to rescan `/`.
-    RegExp { pattern: String, flags: String },
+    /// A regular expression literal (`(pattern, flags)`), produced only when the parser
+    /// asks to rescan `/`.
+    RegExp(Box<(String, String)>),
     Punct(Punct),
     Eof,
 }

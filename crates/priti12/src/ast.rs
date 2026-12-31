@@ -54,7 +54,7 @@ pub enum Stmt {
     Throw(Box<Expr>, Span),
     Try {
         block: Vec<Stmt>,
-        handler: Option<CatchClause>,
+        handler: Option<Box<CatchClause>>,
         finalizer: Option<Vec<Stmt>>,
         span: Span,
     },
@@ -117,14 +117,14 @@ pub struct VarDeclarator {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForInit {
-    Var(VarDecl),
+    Var(Box<VarDecl>),
     Expr(Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForHead {
-    Var(VarKind, Pattern),
-    Pattern(Pattern),
+    Var(VarKind, Box<Pattern>),
+    Pattern(Box<Pattern>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -366,20 +366,22 @@ pub enum Expr {
     Number(f64, Span),
     BigInt(String, Span),
     Str(String, Span),
+    // Boxed slices and strings (not `Vec`/`String`) keep these rare variants from making
+    // every `Expr` bigger.
     RegExp {
-        pattern: String,
-        flags: String,
+        pattern: Box<str>,
+        flags: Box<str>,
         span: Span,
     },
     Template {
-        quasis: Vec<TemplatePart>,
+        quasis: Box<[TemplatePart]>,
         exprs: Vec<Expr>,
         span: Span,
     },
     TaggedTemplate {
         tag: Box<Expr>,
-        quasis: Vec<TemplatePart>,
-        exprs: Vec<Expr>,
+        quasis: Box<[TemplatePart]>,
+        exprs: Box<[Expr]>,
         span: Span,
     },
     Array(Vec<Option<ArrayElem>>, Span),
@@ -558,7 +560,7 @@ impl Expr {
             Expr::Template { exprs, .. } => out.append(exprs),
             Expr::TaggedTemplate { tag, exprs, .. } => {
                 bx(tag, out);
-                out.append(exprs);
+                out.extend(std::mem::take(exprs).into_vec());
             }
             Expr::Array(items, _) => {
                 for el in items.drain(..).flatten() {

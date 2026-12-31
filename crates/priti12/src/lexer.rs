@@ -469,6 +469,21 @@ impl<'a> Lexer<'a> {
                 return Ok(TokenKind::Number(text.parse().unwrap_or(f64::NAN)));
             }
         }
+        // Fast path: a short plain integer (`0`, `42`, `1000`) is exact in an f64 and needs
+        // no text. Fractions, exponents, separators, BigInts and long digit runs go below.
+        let bytes = self.src.as_bytes();
+        let mut end = self.pos;
+        let mut value: u64 = 0;
+        while end < bytes.len() && end - self.pos < 15 && bytes[end].is_ascii_digit() {
+            value = value * 10 + u64::from(bytes[end] - b'0');
+            end += 1;
+        }
+        let next = bytes.get(end).copied().unwrap_or(0);
+        if end > self.pos && !next.is_ascii_digit() && !matches!(next, b'.' | b'e' | b'E' | b'n' | b'_') {
+            self.pos = end;
+            self.check_after_number(start)?;
+            return Ok(TokenKind::Number(value as f64));
+        }
         let mut text = String::new();
         self.scan_digits(10, start, &mut text)?;
         let int_only = !matches!(self.peek(), Some('.' | 'e' | 'E'));
@@ -638,11 +653,11 @@ impl<'a> Lexer<'a> {
             match c {
                 '`' => {
                     self.bump();
-                    return Ok(TokenKind::Template { cooked, raw, tail: true });
+                    return Ok(TokenKind::Template { text: Box::new((cooked, raw)), tail: true });
                 }
                 '$' if self.peek_at(1) == Some('{') => {
                     self.pos += 2;
-                    return Ok(TokenKind::Template { cooked, raw, tail: false });
+                    return Ok(TokenKind::Template { text: Box::new((cooked, raw)), tail: false });
                 }
                 '\\' => {
                     let esc_start = self.pos;
@@ -757,7 +772,7 @@ impl<'a> Lexer<'a> {
             flags.push(c);
         }
         Ok(Token {
-            kind: TokenKind::RegExp { pattern, flags },
+            kind: TokenKind::RegExp(Box::new((pattern, flags))),
             span: Span::new(start, self.pos, slash.span.line, slash.span.col),
             newline_before: slash.newline_before,
         })

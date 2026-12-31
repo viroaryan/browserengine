@@ -17,6 +17,40 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 40 (Dec 31 2026): smaller syntax tree, cheaper tokens
+
+Round 39's profile still had parse+compile spending most of its time moving and
+allocating syntax tree nodes and tokens.
+
+1. **Smaller nodes.** `Stmt` was 160 bytes because of `try` (the inline `CatchClause`)
+   and `for` heads; `Stmt::Try.handler` is now `Option<Box<CatchClause>>`,
+   `ForInit::Var` holds `Box<VarDecl>` and `ForHead` holds `Box<Pattern>`: `Stmt` is
+   72 bytes. `Expr` 72 -> 64: `RegExp` keeps `Box<str>`s and the template variants keep
+   boxed slices. Every `Vec<Stmt>`/`Vec<Expr>` and every move of a node is smaller.
+2. **Smaller tokens.** `TokenKind::Template { text: Box<(cooked, raw)>, tail }` and
+   `TokenKind::RegExp(Box<(pattern, flags)>)`: `Token` 80 -> 56 bytes, copied on every
+   `advance`, `peek` and checkpoint. The parser takes those payloads out of the current
+   token instead of cloning them.
+3. **Integers without text.** `scan_number` reads a plain run of up to 15 digits (`0`,
+   `42`, `1000`) straight into an f64; separators, fractions, exponents, BigInts and
+   longer runs take the old path through a `String`.
+4. **Reserved words** are a `match` (`is_reserved_word`, `is_strict_reserved_word`)
+   instead of a linear scan of a 36-word list on every identifier.
+5. **Lazy placeholders** share one `Rc<str>` name between `LazyFn` and its
+   `FunctionCode` and reuse per-thread empty `call_names`/`prop_ic_map` slices (3 fewer
+   allocations per lazily compiled function).
+
+Numbers (callgrind instructions, Round 39 -> Round 40): shop bundle parse+compile
+146.3M -> 127.6M (-12.8%); typescript 3.58G -> 3.34G; d3 355M -> 331M; three-math
+592M -> 560M; prettier 619M -> 591M; lodash 395M -> 384M; babel 9.99G -> 9.88G.
+test262 unchanged in all four directories (JIT on and off).
+
+Tests: `tests/round40_small_nodes_test.rs` (10 cases, expected values from Node).
+
+Next ideas: the compiler's own declaration lists still use `String` names
+(`collect_names`, `(String, BindKind)`), ~4k allocations on the shop bundle; moving them
+to `Name` touches the scope code. The AST is still one allocation per node.
+
 ## Round 39 (Dec 31 2026): shared identifier names, byte-wise punctuators
 
 Profiling the page-load bundles after Round 38 showed about 30% of parse+compile time in

@@ -445,7 +445,7 @@ pub struct LazyFn {
     source: Rc<str>,
     /// The function's span; it starts at its `function` keyword.
     span: crate::span::Span,
-    name: String,
+    name: Rc<str>,
     is_decl: bool,
     unnamed_decl: bool,
     outer_strict: bool,
@@ -1711,11 +1711,12 @@ impl Compiler {
             }
             length += 1;
         }
+        let name: Rc<str> = Rc::from(name);
         let lazy = LazyFn {
             env,
             source: Rc::clone(&source),
             span: func.span,
-            name: name.to_string(),
+            name: Rc::clone(&name),
             is_decl,
             unnamed_decl: is_decl && func.name.is_none(),
             // The parser's view of strictness where the function stands (class bodies and
@@ -1727,8 +1728,12 @@ impl Compiler {
             copy: false,
             local: std::cell::OnceCell::new(),
         };
+        thread_local! {
+            static EMPTY_CALL_NAMES: Rc<[(u32, Rc<str>)]> = Rc::from(Vec::new());
+            static EMPTY_IC_MAP: Rc<[u32]> = Rc::from(Vec::new());
+        }
         Some(Rc::new(FunctionCode {
-            name: Rc::from(name),
+            name,
             code: Vec::new(),
             consts: Vec::new(),
             functions: Vec::new(),
@@ -1751,9 +1756,9 @@ impl Compiler {
             module_url: self.module_url.clone(),
             lines: Vec::new(),
             cols: Vec::new(),
-            call_names: Rc::from(Vec::new()),
+            call_names: EMPTY_CALL_NAMES.with(Rc::clone),
             global_ic: Vec::new(),
-            prop_ic_map: Rc::from(Vec::new()),
+            prop_ic_map: EMPTY_IC_MAP.with(Rc::clone),
             prop_ic: Vec::new(),
             ctx_metas: Vec::new(),
             jit: crate::jit::JitSlot::default(),
@@ -2774,7 +2779,7 @@ impl Compiler {
                 self.expr(e)?;
                 self.emit(Op::Throw);
             }
-            Stmt::Try { block, handler, finalizer, .. } => self.try_stmt(block, handler.as_ref(), finalizer.as_deref())?,
+            Stmt::Try { block, handler, finalizer, .. } => self.try_stmt(block, handler.as_deref(), finalizer.as_deref())?,
             Stmt::While { test, body, .. } => {
                 let j_test = self.emit(Op::Jump(0));
                 let body_start = self.here();
