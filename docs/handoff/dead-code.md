@@ -702,3 +702,12 @@ JNI, Kotlin store stays source of truth); 3 privacy shield after should_block (r
 CNAME next);
 4 GPU multi-page atlas; 5 PDF viewer after JPEG + font fixes; 6 MV3 DNR, then content scripts;
 7 vault after OS CSPRNG + KDF validation; 8 WebCodecs on MediaCodec; WebRTC last (real DTLS).
+
+## Round 38
+
+- Removed `nirvana_js/src/web_observers_nav.rs` (5462 lines) and its test file (20 tests). It was a second, test-only copy of MutationObserver / IntersectionObserver / ResizeObserver / History that nothing in the engine used. A probe confirmed the live observers in the realm are real (records, thresholds, size changes), and session history became real in round 37.
+- `element.style` faked its list: `style.length` was `undefined`, `style[0]` and `style.item()` read nothing and `getPropertyPriority` was missing. They now read the declared longhands from the style attribute through `nirvana_css::cssom::DeclarationBlock` (`length`, `item(i)`, index access through the proxy, `getPropertyPriority`).
+- `KeyboardEvent.which` was always 0. It now falls back to `keyCode`, then `charCode`, as UI Events §B says; `charCode`, `location` and `isComposing` now exist.
+- Test: `nirvana_android/tests/style_length_and_key_which_test.rs` (3).
+- Checked and left for later (big jobs): the JS `URL` class and `nirvana_url` are not WHATWG (no IDNA, no percent-encoding, credentials dropped, hex IPv4 kept); the Navigation API (`window.navigation`) is absent; WebGL `texImage2D` takes only typed arrays; `:valid`/`:invalid` don't match in the Rust style matcher (validity lives only in JS); `OffscreenCanvas`, `createImageBitmap` and `AudioContext` are missing.
+- Stopped here on Aryan's word (Dec 31). Suggested next round when work restarts: the engine has 6 separate "same site?" functions, each with its own public-suffix list (cookies, process isolation, adblock can disagree). Fold them into one.

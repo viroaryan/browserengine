@@ -930,6 +930,34 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             Ok(js_str(&old))
         });
         style.push(("removeProperty", remove));
+        // `length`, `item(i)` and `getPropertyPriority` read the declarations the style
+        // attribute holds, longhands in order (CSSOM §6.6).
+        let h = handle.clone();
+        let len = host_fn(vm, "__styleLength", 0, move |vm, this, _args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(Value::Number(0.0)) };
+            let text = h.dom.borrow().get_attribute(id, "style").unwrap_or("").to_string();
+            Ok(Value::Number(nirvana_css::cssom::declarations::DeclarationBlock::parse(&text).len() as f64))
+        });
+        style.push(("__styleLength", len));
+        let h = handle.clone();
+        let item = host_fn(vm, "item", 1, move |vm, this, args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
+            let i = crate::host::arg_num(vm, args, 0, 0.0);
+            let text = h.dom.borrow().get_attribute(id, "style").unwrap_or("").to_string();
+            let block = nirvana_css::cssom::declarations::DeclarationBlock::parse(&text);
+            let name = if i >= 0.0 && i.is_finite() { block.item(i as usize).unwrap_or("") } else { "" };
+            Ok(js_str(name))
+        });
+        style.push(("item", item));
+        let h = handle.clone();
+        let prio = host_fn(vm, "getPropertyPriority", 1, move |vm, this, args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
+            let prop = arg_str(vm, args, 0)?;
+            let text = h.dom.borrow().get_attribute(id, "style").unwrap_or("").to_string();
+            let block = nirvana_css::cssom::declarations::DeclarationBlock::parse(&text);
+            Ok(js_str(block.get_property_priority(&prop.to_ascii_lowercase())))
+        });
+        style.push(("getPropertyPriority", prio));
     }
 
     let class_list_len = {

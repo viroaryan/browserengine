@@ -21,7 +21,6 @@ pub mod subtle_crypto;
 pub mod sw;
 pub mod timers;
 pub mod wasm;
-pub mod web_observers_nav;
 pub mod webapi;
 pub mod webgl;
 pub mod workers;
@@ -55,18 +54,3 @@ pub use streams_bitmap::{
     WritableStream, WritableStreamDefaultWriter, create_image_bitmap,
 };
 pub use timers::{Timer, TimerQueue};
-pub use web_observers_nav::{
-    CallbackId, DecodePromiseId, DecodePromiseState, DomNodeId, DomRect, DomTreeSnapshot,
-    ElementBoxMetrics, FrameObserverStepResult, HydrationBoundary, HydrationBoundaryState,
-    HydrationBoundaryTracker, HydrationMarkerKind, ImageElementState, ImageId,
-    ImageLifecycleEvent, ImageLoadLifecycleManager, ImageLoadingMode, IntersectionDeliveryBatch,
-    IntersectionLayoutSnapshot, IntersectionObserverEngine, IntersectionObserverEntry,
-    IntersectionObserverInit, MutationDeliveryBatch, MutationObserverInit,
-    MutationObserverRegistry, MutationRecord, MutationRecordType, NavigateEvent, NavigateOptions,
-    NavigationEntryId, NavigationError, NavigationHistoryEntry, NavigationKey, NavigationResult,
-    NavigationType, ObserverId, ResizeCycleOutcome, ResizeDeliveryBatch, ResizeObserverBoxOptions,
-    ResizeObserverEngine, ResizeObserverEntry, ResizeObserverLoopError, ResizeObserverSize,
-    RootMargin, ScriptExecutionMode, ScriptId, ScriptKind, ScriptLifecycleEvent,
-    ScriptLoadCoordinator, ScriptRegistration, ScrollRestoration, SessionHistoryAndNavApi,
-    SessionNavigationEvent, StructuredValue, WebObserversAndNavHost,
-};

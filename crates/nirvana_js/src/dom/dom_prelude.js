@@ -69,6 +69,8 @@
         super(type, init);
         init = init || {};
         for (var k in fields) this[k] = init[k] !== undefined ? init[k] : fields[k];
+        // Legacy `which` (UI Events §B): the key or character code when not given.
+        if ('which' in fields && 'keyCode' in fields && init.which === undefined) this.which = this.keyCode || this.charCode || 0;
       }
     };
     Object.defineProperty(C, 'name', { value: name });
@@ -81,7 +83,7 @@
   var MouseEvent = ev('MouseEvent', UIEvent, { button: 0, buttons: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0, screenX: 0, screenY: 0, offsetX: 0, offsetY: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, relatedTarget: null });
   ev('PointerEvent', MouseEvent, { pointerId: 1, pointerType: 'touch', isPrimary: true, width: 1, height: 1, pressure: 0 });
   ev('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
-  ev('KeyboardEvent', UIEvent, { key: '', code: '', keyCode: 0, which: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false });
+  ev('KeyboardEvent', UIEvent, { key: '', code: '', keyCode: 0, charCode: 0, which: 0, location: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false, isComposing: false });
   ev('FocusEvent', UIEvent, { relatedTarget: null });
   ev('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
   ev('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [] });

@@ -86,6 +86,12 @@ const PROXY_HELPERS: &str = r#"
                 return (typeof p === 'string' && __cssProps[p] === true) || (p in t);
             },
             get(t, p) {
+                if (p === 'length') return t.__styleLength();
+                // style[0], style[1]...: the declared longhands in order.
+                if (typeof p === 'string' && /^(0|[1-9][0-9]*)$/.test(p)) {
+                    var n = t.__styleLength(), i = Number(p);
+                    return i < n ? t.item(i) : undefined;
+                }
                 if (typeof p === 'string' && !(p in t)) {
                     return t.getProperty(p);
                 }
