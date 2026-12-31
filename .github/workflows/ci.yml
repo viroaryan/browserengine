@@ -76,6 +76,21 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: cargo test --workspace --no-fail-fast
 
+  audit:
+    name: Rust Security Advisories (cargo audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      # Fails on any dependency in Cargo.lock with a RustSec vulnerability advisory.
+      # "Unmaintained" notices are printed as warnings and do not fail the job.
+      - name: cargo audit
+        run: cargo audit
+
   rust-android:
     name: Rust for Android (aarch64) Clippy
     runs-on: ubuntu-latest

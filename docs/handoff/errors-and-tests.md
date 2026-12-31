@@ -147,3 +147,14 @@ phone's files, the browser's own data included, as the page. New
 pages may reach `file:`. Used for both redirect paths in `engine.rs`. End-to-end tests
 with a local server in `nirvana_android/tests/redirect_scheme_test.rs` (both failed
 before: the private marker loaded), unit test in `nirvana_net/tests/isolation_test.rs`.
+
+## Rounds 12-13: local-file reads, dependency advisories
+
+- Round 12: `fetch`, `XMLHttpRequest` and `<iframe>` from a web page to `file:` are
+  already blocked by the sandbox; a guard test now keeps it that way
+  (`redirect_scheme_test.rs`).
+- Round 13: `cargo audit` over the 333 locked crates: 0 vulnerabilities. 3
+  "unmaintained" notices: `rustybuzz` 0.20 and `ttf-parser` 0.25 (text shaping and font
+  parsing in `nirvana_font`/`nirvana_glyph`; the maintained successors are HarfRust and
+  skrifa/read-fonts, a font-stream decision) and `paste` (a build-time macro inside the
+  AVIF decoder `sqzer-rav1d`, no runtime code). CI now runs `cargo audit` on every push.
