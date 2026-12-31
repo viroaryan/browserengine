@@ -542,9 +542,19 @@ impl<'a> CssTokenizer<'a> {
             if let Some(k) = abs_px {
                 return Token::Dimension(val * k, DimensionUnit::Px);
             }
-            // Font-relative units that need no font metrics beyond an em estimate.
+            // Lengths of the element's own font, measured once the font is known.
+            let font_rel = match lower.as_str() {
+                "ch" => Some(DimensionUnit::Ch),
+                "ex" => Some(DimensionUnit::Ex),
+                "cap" => Some(DimensionUnit::Cap),
+                "ic" => Some(DimensionUnit::Ic),
+                _ => None,
+            };
+            if let Some(u) = font_rel {
+                return Token::Dimension(val, u);
+            }
+            // Root font-relative units that need no font metrics beyond an estimate.
             let em_rel = match lower.as_str() {
-                "ch" | "ex" | "cap" | "ic" => Some((DimensionUnit::Em, 0.5)),
                 "rlh" => Some((DimensionUnit::Rem, 1.2)),
                 _ => None,
             };

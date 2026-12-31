@@ -408,3 +408,35 @@ pub fn font_for_char(resolved: &ResolvedFont, c: char) -> Arc<FontFace> {
     let fallback = guard.glyph_fallback_chain();
     pick_face(&resolved.face, fallback, c).clone()
 }
+
+/// The font-relative lengths of CSS Values 4 §6.1.1 at `font_size`, in px, for the face
+/// `resolved` picks first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontUnits {
+    /// `ch`: the advance of "0".
+    pub ch: f32,
+    /// `ex`: the x-height.
+    pub ex: f32,
+    /// `cap`: the height of capital letters.
+    pub cap: f32,
+    /// `ic`: the advance of the CJK water ideograph "水".
+    pub ic: f32,
+}
+
+/// Measures [`FontUnits`]. Where the face lacks a value, the spec's fallbacks apply:
+/// 0.5em for `ch` and `ex`, the ascent for `cap`, 1em for `ic`.
+pub fn font_units(resolved: &ResolvedFont, font_size: f32) -> FontUnits {
+    let font = &resolved.face.font;
+    let ch = if font.has_glyph('0') { measure_run(resolved, "0", font_size, 0.0) } else { font_size * 0.5 };
+    let ic = if font.has_glyph('水') { measure_run(resolved, "水", font_size, 0.0) } else { font_size };
+    let (bytes, index) = font.sfnt_data();
+    let face = ttf_parser::Face::parse(bytes, index).ok();
+    let upem = face.as_ref().map_or(1000.0, |f| f.units_per_em() as f32).max(1.0);
+    let scale = font_size / upem;
+    let ex = face.as_ref().and_then(|f| f.x_height()).filter(|h| *h > 0).map_or(font_size * 0.5, |h| h as f32 * scale);
+    let cap = face
+        .as_ref()
+        .and_then(|f| f.capital_height().filter(|h| *h > 0).or(Some(f.ascender())))
+        .map_or(font_size * 0.7, |h| h as f32 * scale);
+    FontUnits { ch, ex, cap, ic }
+}

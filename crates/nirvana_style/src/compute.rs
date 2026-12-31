@@ -35,6 +35,9 @@ thread_local! {
     static ACTIVE_REM_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX) };
     /// Computed line height of the element being styled: what `lh` resolves against.
     static ACTIVE_LH_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX * 1.2) };
+    /// Font choice of the element being styled: what `ch`, `ex`, `cap` and `ic` measure.
+    static ACTIVE_FONT: std::cell::RefCell<(Vec<String>, u16, bool)> =
+        const { std::cell::RefCell::new((Vec::new(), 400, false)) };
 }
 
 /// Measured content-box sizes of query containers, from the last layout.
@@ -1461,6 +1464,13 @@ fn apply_cascaded(
             .is_some_and(|f| f.trim().eq_ignore_ascii_case("monospace"));
         computed.font_size = if mono { base * 13.0 / 16.0 } else { base };
     }
+    // `ch`, `ex`, `cap` and `ic` measure this element's own font.
+    ACTIVE_FONT.with(|f| {
+        let mut f = f.borrow_mut();
+        f.0.clone_from(&computed.font_family);
+        f.1 = computed.font_weight;
+        f.2 = computed.font_style_italic;
+    });
     // `lh` means this element's own line height, so settle `line-height` before the
     // lengths that may use it (`max-height: 3lh`). Inside `line-height` itself, `lh`
     // is the parent's line height.
@@ -2214,6 +2224,7 @@ fn value_to_css(v: &PropertyValue) -> Option<String> {
         PropertyValue::Em(n) => dim(*n, "em"),
         PropertyValue::Rem(n) => dim(*n, "rem"),
         PropertyValue::Lh(n) => dim(*n, "lh"),
+        PropertyValue::FontRel(n, unit) => dim(*n, unit.as_str()),
         PropertyValue::Pt(n) => dim(*n, "pt"),
         PropertyValue::Vw(n) => dim(*n, "vw"),
         PropertyValue::Vh(n) => dim(*n, "vh"),
@@ -3635,6 +3646,14 @@ fn apply_declaration(
                     computed.font_size = (parent_base * em).clamp(1.0, 512.0);
                     computed.keyword_font_size = parent_kw.map(|_| computed.font_size);
                 }
+                // In `font-size` these measure the parent's font.
+                PropertyValue::FontRel(n, unit) if n.is_finite() => {
+                    let px = parent_style.map_or(parent_font_size * n * unit.em_estimate(), |p| {
+                        crate::font_units::font_rel_px(*n, *unit, &p.font_family, p.font_weight, p.font_style_italic, parent_font_size)
+                    });
+                    computed.font_size = px.clamp(1.0, 512.0);
+                    computed.keyword_font_size = None;
+                }
                 PropertyValue::Keyword(k) => {
                     let size = match k.to_ascii_lowercase().as_str() {
                         "xx-small" => Some(9.0),
@@ -4588,6 +4607,10 @@ fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
         PropertyValue::Em(e) => Some(*e * ref_font_size),
         PropertyValue::Rem(r) => Some(*r * rem_px()),
         PropertyValue::Lh(l) => Some(*l * ACTIVE_LH_PX.with(Cell::get)),
+        PropertyValue::FontRel(n, unit) => Some(ACTIVE_FONT.with(|f| {
+            let f = f.borrow();
+            crate::font_units::font_rel_px(*n, *unit, &f.0, f.1, f.2, ref_font_size)
+        })),
         PropertyValue::Pt(pt) => Some(*pt * (4.0 / 3.0)),
         PropertyValue::Vw(vw) => Some(*vw * ACTIVE_VW_PX.with(Cell::get)),
         PropertyValue::Vh(vh) => Some(*vh * ACTIVE_VH_PX.with(Cell::get)),

@@ -815,6 +815,7 @@ impl LayoutBox {
                 let m = last.dimensions.margin.bottom;
                 if m != 0.0 {
                     last.dimensions.margin.bottom = 0.0;
+                    self.own_margin_bottom.get_or_insert(self.dimensions.margin.bottom);
                     self.dimensions.margin.bottom = collapse_margins(self.dimensions.margin.bottom, m);
                     changed = true;
                 }
@@ -901,12 +902,16 @@ impl LayoutBox {
             let right = self.dimensions.content.x() + self.dimensions.content.width();
             let limit = if style.line_clamp > 0 {
                 crate::line_clamp::ClampLimit::Lines(style.line_clamp)
-            } else if let Some(h) = max_h {
-                crate::line_clamp::ClampLimit::Bottom(origin_y + h)
+            } else if let Some(h) = max_h.or_else(|| {
+                // `line-clamp: auto` clamps to the block size the box may take: its
+                // `max-height`, or else its `height`, and never under its `min-height`.
+                resolve_h(&style.height).map(|h| if style.box_sizing_border_box { (h - v_chrome).max(0.0) } else { h.max(0.0) })
+            }) {
+                crate::line_clamp::ClampLimit::Bottom(origin_y + h.max(min_h))
             } else {
                 crate::line_clamp::ClampLimit::Lines(0)
             };
-            crate::line_clamp::apply_line_clamp(self, limit, right)
+            crate::line_clamp::apply_line_clamp(self, limit, right, &crate::line_clamp::Ellipsis::of(style))
         } else {
             None
         };
@@ -922,6 +927,12 @@ impl LayoutBox {
             .iter()
             .filter(|c| !c.is_out_of_flow() && !(c.is_float && block_flow))
             .map(|c| {
+                // A plain inline box's vertical padding, border and margin do not take
+                // room in its line (CSS 2.1 §10.6.1): only its content does.
+                if c.display_mode == Display::Inline && !c.is_replaced() && !c.is_float {
+                    let content = c.dimensions.content;
+                    return content.y() + content.height();
+                }
                 let mb = c.dimensions.margin_box();
                 mb.y() + mb.height()
             })

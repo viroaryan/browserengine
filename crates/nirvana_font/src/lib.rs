@@ -23,7 +23,7 @@ pub use registry::{
     registry, resolve_font,
 };
 pub use run::{
-    PlacedGlyph, font_for_char, line_break_opportunities, measure_run, measure_run_directed,
+    FontUnits, PlacedGlyph, font_for_char, font_units, line_break_opportunities, measure_run, measure_run_directed,
     rasterize_run, rasterize_run_directed, space_width,
 };
 pub use webfont::{

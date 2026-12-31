@@ -22,39 +22,6 @@ pub(crate) fn measure_styled(
 /// as its line (browsers lay out on a 1/64px grid for the same reason).
 pub(crate) const FIT_EPSILON: f32 = 0.02;
 
-/// Truncates `text` cleanly with an ellipsis (`…`) to fit within `max_w` CSS pixels.
-pub(crate) fn truncate_with_ellipsis(
-    text: &str,
-    font: &ResolvedFont,
-    font_size: f32,
-    letter_spacing: f32,
-    rtl: bool,
-    max_w: f32,
-) -> String {
-    let ell = "\u{2026}";
-    let ell_w = measure_styled(font, ell, font_size, letter_spacing, rtl);
-    if max_w <= ell_w {
-        return ell.to_string();
-    }
-    let budget = max_w - ell_w;
-    // Binary search over character boundaries for the longest prefix that fits, so a long
-    // paragraph costs O(n log n) measuring instead of one measure per character.
-    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
-    let (mut lo, mut hi) = (0usize, bounds.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let prefix = &text[..bounds[mid - 1]];
-        if measure_styled(font, prefix, font_size, letter_spacing, rtl) <= budget {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    let mut out = if lo == 0 { String::new() } else { text[..bounds[lo - 1]].to_string() };
-    out.push('\u{2026}');
-    out
-}
-
 /// Lays `text` out from `(sx, sy)` cut to `avail` px with a trailing "…" (CSS Overflow 3
 /// §3.2): whole characters are hidden until the ellipsis fits, and the ellipsis is drawn in
 /// the clipping block's font. Returns the width used.

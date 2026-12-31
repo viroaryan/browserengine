@@ -98,6 +98,10 @@ impl CalcTerms {
             DimensionUnit::Cqmax => t.cq[5] = v,
             // Inside a math function `lh` is taken as the usual 1.2em.
             DimensionUnit::Lh => t.em = v * 1.2,
+            // Font lengths inside a math function take their em estimate.
+            DimensionUnit::Ch | DimensionUnit::Ex => t.em = v * 0.5,
+            DimensionUnit::Cap => t.em = v * 0.7,
+            DimensionUnit::Ic => t.em = v,
             DimensionUnit::Fr => return None,
         }
         Some(t)

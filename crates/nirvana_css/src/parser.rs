@@ -1,6 +1,6 @@
 //! CSS recursive-descent parser converting tokens into AST RuleSets and StyleSheets.
 
-use crate::ast::{
+use crate::ast::{FontRelUnit, 
     ShadowLayer,
     AttrOp, Combinator, CounterStyleRule, CounterStyleToken, Declaration, FontFaceRule, Keyframe, KeyframesRule, GridPlacement, GridTrackDef, PropertyValue,
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
@@ -1989,6 +1989,7 @@ impl CssParser {
                         PropertyValue::Px(_)
                             | PropertyValue::Em(_)
                             | PropertyValue::Lh(_)
+                            | PropertyValue::FontRel(..)
                             | PropertyValue::Rem(_)
                             | PropertyValue::Pt(_)
                             | PropertyValue::Vw(_)
@@ -3105,6 +3106,7 @@ fn parse_box_shadow_layers(tokens: &[Token]) -> Option<Vec<ShadowLayer>> {
             PropertyValue::Px(_)
                 | PropertyValue::Em(_)
                 | PropertyValue::Lh(_)
+                | PropertyValue::FontRel(..)
                 | PropertyValue::Rem(_)
                 | PropertyValue::Pt(_)
                 | PropertyValue::Vw(_)
@@ -3151,7 +3153,7 @@ fn parse_box_shadow_layers(tokens: &[Token]) -> Option<Vec<ShadowLayer>> {
         }
         let zero = PropertyValue::Px(0.0);
         let blur = lengths.get(2).cloned().unwrap_or_else(|| zero.clone());
-        if matches!(blur, PropertyValue::Px(b) | PropertyValue::Em(b) | PropertyValue::Rem(b) | PropertyValue::Pt(b) if b < 0.0) {
+        if matches!(blur, PropertyValue::Px(b) | PropertyValue::Em(b) | PropertyValue::FontRel(b, _) | PropertyValue::Rem(b) | PropertyValue::Pt(b) if b < 0.0) {
             return None;
         }
         let spread = lengths.get(3).cloned().unwrap_or(zero);
@@ -3196,6 +3198,7 @@ fn parse_shadow_layers(tokens: &[Token]) -> Option<PropertyValue> {
                 PropertyValue::Px(p) => nums.push(*p),
                 PropertyValue::Number(n) => nums.push(*n),
                 PropertyValue::Em(e) | PropertyValue::Rem(e) => nums.push(*e * 16.0),
+                PropertyValue::FontRel(e, u) => nums.push(*e * u.em_estimate() * 16.0),
                 PropertyValue::Pt(pt) => nums.push(*pt * (4.0 / 3.0)),
                 PropertyValue::Color(c) => color = Some(*c),
                 PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inset") => is_inset = true,
@@ -3537,6 +3540,10 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Dimension(val, DimensionUnit::Percent) => Some(PropertyValue::Percent(*val)),
         Token::Dimension(val, DimensionUnit::Em) => Some(PropertyValue::Em(*val)),
         Token::Dimension(val, DimensionUnit::Lh) => Some(PropertyValue::Lh(*val)),
+        Token::Dimension(val, DimensionUnit::Ch) => Some(PropertyValue::FontRel(*val, FontRelUnit::Ch)),
+        Token::Dimension(val, DimensionUnit::Ex) => Some(PropertyValue::FontRel(*val, FontRelUnit::Ex)),
+        Token::Dimension(val, DimensionUnit::Cap) => Some(PropertyValue::FontRel(*val, FontRelUnit::Cap)),
+        Token::Dimension(val, DimensionUnit::Ic) => Some(PropertyValue::FontRel(*val, FontRelUnit::Ic)),
         Token::Dimension(val, DimensionUnit::Rem) => Some(PropertyValue::Rem(*val)),
         Token::Dimension(val, DimensionUnit::Pt) => Some(PropertyValue::Pt(*val)),
         Token::Dimension(val, DimensionUnit::Vw) => Some(PropertyValue::Vw(*val)),
@@ -3573,6 +3580,7 @@ fn is_valid_length_or_auto(val: &PropertyValue) -> bool {
         | PropertyValue::Percent(_)
         | PropertyValue::Em(_)
         | PropertyValue::Lh(_)
+        | PropertyValue::FontRel(..)
         | PropertyValue::Rem(_)
         | PropertyValue::Pt(_)
         | PropertyValue::Vw(_)
@@ -4817,6 +4825,9 @@ fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
             DimensionUnit::Px => GradLen::Px(*v),
             DimensionUnit::Percent => GradLen::Percent(*v),
             DimensionUnit::Em => GradLen::Em(*v),
+            DimensionUnit::Ch | DimensionUnit::Ex => GradLen::Em(*v * 0.5),
+            DimensionUnit::Cap => GradLen::Em(*v * 0.7),
+            DimensionUnit::Ic => GradLen::Em(*v),
             // `lh` waits for the element's line height (`Gradient::resolve_lh`).
             DimensionUnit::Lh => GradLen::Unit(*v, *unit),
             DimensionUnit::Rem => GradLen::Rem(*v),
@@ -4845,6 +4856,7 @@ fn value_to_gradlen(v: &PropertyValue) -> Option<crate::ast::GradLen> {
         PropertyValue::Px(v) => GradLen::Px(*v),
         PropertyValue::Percent(v) => GradLen::Percent(*v),
         PropertyValue::Em(v) => GradLen::Em(*v),
+        PropertyValue::FontRel(v, u) => GradLen::Em(*v * u.em_estimate()),
         PropertyValue::Rem(v) => GradLen::Rem(*v),
         PropertyValue::Pt(v) => GradLen::Px(*v * (4.0 / 3.0)),
         PropertyValue::Vw(v) => GradLen::Vw(*v),
@@ -5042,6 +5054,7 @@ fn parse_gradient_stops(parts: &[Vec<Token>], conic: bool) -> Option<Vec<crate::
                 PropertyValue::Number(0.0) => GradLen::Px(0.0),
                 PropertyValue::Px(v) if !conic => GradLen::Px(v),
                 PropertyValue::Em(v) if !conic => GradLen::Em(v),
+                PropertyValue::FontRel(v, u) if !conic => GradLen::Em(v * u.em_estimate()),
                 PropertyValue::Rem(v) if !conic => GradLen::Rem(v),
                 PropertyValue::Pt(v) if !conic => GradLen::Px(v * (4.0 / 3.0)),
                 PropertyValue::Vw(v) if !conic => GradLen::Vw(v),

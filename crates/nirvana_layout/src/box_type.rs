@@ -106,6 +106,9 @@ pub struct LayoutBox {
     /// Bottom of the last line box of this box's inline content, which can lie below
     /// every box on it (the strut's descent under an image).
     pub inline_bottom: Option<f32>,
+    /// This box's own bottom margin, kept when its last child's bottom margin collapsed
+    /// into it, so `line-clamp` can undo that collapse when it hides the child.
+    pub own_margin_bottom: Option<f32>,
 }
 
 /// An outside list marker (CSS Lists 3 §3.1).
@@ -149,6 +152,7 @@ impl LayoutBox {
             shrink_to_fit: false,
             text_baseline: false,
             inline_bottom: None,
+            own_margin_bottom: None,
             fills_container: false,
             table_group: 0,
             no_natural_width: false,
