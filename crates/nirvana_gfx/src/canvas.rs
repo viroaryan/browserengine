@@ -31,6 +31,19 @@ pub struct Canvas {
     pub pixels: Vec<u8>,
     clip_stack: Vec<(u32, u32, u32, u32)>,
     rounded_clip_stack: Vec<Option<crate::effects::RoundedClip>>,
+    /// Changes whenever the rounded clips (or the canvas size) may have changed; values
+    /// come from one process-wide counter, so they are never reused.
+    rounded_gen: u64,
+    /// Per row: `(rounded_gen, a, b)`, the pixels `[a, b)` of the row known to be inside
+    /// every rounded clip of that generation (see `rounded_clip_row_interior`), so
+    /// `put_pixel` tests only the pixels near the curved corners.
+    rounded_rows: Vec<(u64, u32, u32)>,
+}
+
+static ROUNDED_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_rounded_gen() -> u64 {
+    ROUNDED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Canvas {
@@ -46,6 +59,8 @@ impl Canvas {
             pixels: vec![0; size],
             clip_stack: Vec::new(),
             rounded_clip_stack: Vec::new(),
+            rounded_gen: next_rounded_gen(),
+            rounded_rows: Vec::new(),
         }
     }
 
@@ -54,12 +69,14 @@ impl Canvas {
         self.pixels.fill(0);
         self.clip_stack.clear();
         self.rounded_clip_stack.clear();
+        self.rounded_gen = next_rounded_gen();
     }
 
     /// Clears all pixels to an RGBA color and resets the clip stack without reallocating.
     pub fn clear_with_color(&mut self, color: Rgba) {
         self.clip_stack.clear();
         self.rounded_clip_stack.clear();
+        self.rounded_gen = next_rounded_gen();
         if color.r == 0 && color.g == 0 && color.b == 0 && color.a == 0 {
             self.pixels.fill(0);
             return;
@@ -144,11 +161,35 @@ impl Canvas {
         if let Some(slot) = self.rounded_clip_stack.last_mut() {
             *slot = Some(crate::effects::RoundedClip::new(rect, radius));
         }
+        self.rounded_gen = next_rounded_gen();
     }
 
     fn pop_clip(&mut self) {
         self.clip_stack.pop();
-        self.rounded_clip_stack.pop();
+        if self.rounded_clip_stack.pop().flatten().is_some() {
+            self.rounded_gen = next_rounded_gen();
+        }
+    }
+
+    /// Whether `(x, y)` is inside every rounded clip, using the per-row runs of
+    /// [`Self::rounded_rows`] and the exact test only off the run.
+    #[inline]
+    fn inside_rounded_clips_cached(&mut self, x: u32, y: u32) -> bool {
+        let yi = y as usize;
+        if self.rounded_rows.len() != self.height as usize {
+            self.rounded_rows = vec![(0, 0, 0); self.height as usize];
+        }
+        let Some(&(g, a, b)) = self.rounded_rows.get(yi) else {
+            return self.pixel_inside_rounded_clips(x, y);
+        };
+        let (a, b) = if g == self.rounded_gen {
+            (a, b)
+        } else {
+            let (a, b) = self.rounded_clip_row_interior(y, 0, self.width);
+            self.rounded_rows[yi] = (self.rounded_gen, a, b);
+            (a, b)
+        };
+        (x >= a && x < b) || self.pixel_inside_rounded_clips(x, y)
     }
 
     #[inline]
@@ -159,6 +200,93 @@ impl Canvas {
             }
         }
         true
+    }
+
+    /// The pixels `[a, b)` of row `y`, within `[x0, x1)`, that lie inside every active
+    /// rounded clip, so they need no per-pixel test: a rounded rectangle (elliptical
+    /// corners) is convex, so each clip's inside pixels on a row form one run, found by
+    /// binary search from the clip's middle with the same test `put_pixel` uses. Pixels
+    /// outside the run still get the exact per-pixel test. `a >= b` when no run is known.
+    fn rounded_clip_row_interior(&self, y: u32, x0: u32, x1: u32) -> (u32, u32) {
+        let (mut a, mut b) = (x0, x1);
+        for rc in self.rounded_clip_stack.iter().flatten() {
+            let lo = (rc.x0.floor().max(0.0) as u32).min(self.width);
+            let hi = (rc.x1.ceil().max(0.0) as u32).min(self.width);
+            if lo >= hi {
+                return (x0, x0);
+            }
+            let mid = lo + (hi - lo) / 2;
+            if !rc.contains_pixel(mid, y) {
+                return (x0, x0);
+            }
+            // Leftmost inside pixel: inside at `mid`, search [lo, mid].
+            let (mut l, mut r) = (lo, mid);
+            while l < r {
+                let m = l + (r - l) / 2;
+                if rc.contains_pixel(m, y) {
+                    r = m;
+                } else {
+                    l = m + 1;
+                }
+            }
+            let left = l;
+            // One past the rightmost inside pixel: search (mid, hi].
+            let (mut l, mut r) = (mid + 1, hi);
+            while l < r {
+                let m = l + (r - l) / 2;
+                if rc.contains_pixel(m, y) {
+                    l = m + 1;
+                } else {
+                    r = m;
+                }
+            }
+            a = a.max(left);
+            b = b.min(l);
+        }
+        (a, b)
+    }
+
+    /// Fills pixels `[xa, xb)` of row `y` with `color`, blending exactly as `put_pixel`
+    /// does, with no clip tests (the caller has clipped).
+    fn fill_row_span(&mut self, y: u32, xa: u32, xb: u32, color: Rgba) {
+        if xa >= xb {
+            return;
+        }
+        let base = (y as usize) * (self.width as usize) * 4;
+        let row = &mut self.pixels[base + xa as usize * 4..base + xb as usize * 4];
+        if color.a == 255 {
+            let px = [color.r, color.g, color.b, 255u8];
+            for chunk in row.as_chunks_mut::<4>().0 {
+                chunk.copy_from_slice(&px);
+            }
+            return;
+        }
+        let a = color.a as u32;
+        let inv_a = 255 - a;
+        let sr = color.r as u32 * a + 128;
+        let sg = color.g as u32 * a + 128;
+        let sb = color.b as u32 * a + 128;
+        for chunk in row.as_chunks_mut::<4>().0 {
+            if chunk[3] == 255 {
+                let r = sr + chunk[0] as u32 * inv_a;
+                let g = sg + chunk[1] as u32 * inv_a;
+                let b = sb + chunk[2] as u32 * inv_a;
+                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+            } else {
+                let src_a = color.a as f32 / 255.0;
+                let dst_a = chunk[3] as f32 / 255.0;
+                let out_a = src_a + dst_a * (1.0 - src_a);
+                if out_a > 0.0 {
+                    let inv = 1.0 - src_a;
+                    chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
+                    chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
+                    chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
+                    chunk[3] = round_u8(out_a * 255.0);
+                }
+            }
+        }
     }
 
     #[inline]
@@ -236,7 +364,7 @@ impl Canvas {
         {
             return;
         }
-        if !self.pixel_inside_rounded_clips(x, y) {
+        if !self.rounded_clip_stack.is_empty() && self.has_active_rounded_clip() && !self.inside_rounded_clips_cached(x, y) {
             return;
         }
 
@@ -421,12 +549,40 @@ impl Canvas {
             crate::shadow::rounded_rect_coverage_radii(r.x(), r.y(), r.x() + r.width(), r.y() + r.height(), radii, px, py)
         };
         let alpha_f = color.a as f32;
+        // Pixel centres `[mid.0, mid.1]` are clear of every corner arc of both edges and
+        // at least half a pixel inside them horizontally, so their coverage depends on
+        // the row alone: one value per row, filled as a run.
+        let corner_free = |r: Rect, radii: &nirvana_core::Radii| {
+            let [tl, tr, br, bl] = radii.0;
+            (
+                r.x() + tl.0.max(bl.0).max(0.5),
+                r.x() + r.width() - tr.0.max(br.0).max(0.5),
+            )
+        };
+        let mut mid = corner_free(rect, &outer);
+        if has_inner {
+            let m = corner_free(inner_rect, &inner);
+            mid = (mid.0.max(m.0), mid.1.min(m.1));
+        }
+        // First and one-past-last pixel whose centre lies in `mid`, inside the clip.
+        let mid_x0 = ((mid.0 - 0.5).ceil().max(x0 as f32) as u32).min(x1);
+        let mid_x1 = (((mid.1 - 0.5).floor() + 1.0).max(mid_x0 as f32) as u32).min(x1);
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             let row_in_hole = has_inner && py - 0.5 >= hole.1 && py + 0.5 <= hole.3;
             let mut x = x0;
             while x < x1 {
                 let px = x as f32 + 0.5;
+                if !row_in_hole && x == mid_x0 && mid_x0 < mid_x1 {
+                    let outer_cov = cov_of(rect, &outer, px, py);
+                    let inner_cov = if has_inner { cov_of(inner_rect, &inner, px, py) } else { 0.0 };
+                    let eff_a = round_u8(alpha_f * (outer_cov - inner_cov).clamp(0.0, 1.0));
+                    if outer_cov > 0.0 && eff_a > 0 {
+                        self.fill_row_rounded(y, mid_x0, mid_x1, Rgba::new(color.r, color.g, color.b, eff_a));
+                    }
+                    x = mid_x1;
+                    continue;
+                }
                 if row_in_hole && px - 0.5 >= hole.0 && px + 0.5 <= hole.2 {
                     // Jump to the right edge of the hole.
                     x = (hole.2.floor() as u32).max(x + 1);
@@ -475,57 +631,38 @@ impl Canvas {
         }
 
         if !self.has_active_rounded_clip() {
-            let w = self.width as usize;
-            let row_start = (x0 as usize) * 4;
-            let row_end = (x1 as usize) * 4;
-            if color.a == 255 {
-                let px = [color.r, color.g, color.b, 255u8];
-                for y in y0..y1 {
-                    let base = (y as usize) * w * 4;
-                    let row = &mut self.pixels[base + row_start..base + row_end];
-                    for chunk in row.as_chunks_mut::<4>().0 {
-                        chunk.copy_from_slice(&px);
-                    }
-                }
-                return;
-            }
-            let a = color.a as u32;
-            let inv_a = 255 - a;
-            let sr = color.r as u32 * a + 128;
-            let sg = color.g as u32 * a + 128;
-            let sb = color.b as u32 * a + 128;
             for y in y0..y1 {
-                let base = (y as usize) * w * 4;
-                let row = &mut self.pixels[base + row_start..base + row_end];
-                for chunk in row.as_chunks_mut::<4>().0 {
-                    if chunk[3] == 255 {
-                        let r = sr + chunk[0] as u32 * inv_a;
-                        let g = sg + chunk[1] as u32 * inv_a;
-                        let b = sb + chunk[2] as u32 * inv_a;
-                        chunk[0] = ((r + (r >> 8)) >> 8) as u8;
-                        chunk[1] = ((g + (g >> 8)) >> 8) as u8;
-                        chunk[2] = ((b + (b >> 8)) >> 8) as u8;
-                    } else {
-                        let src_a = color.a as f32 / 255.0;
-                        let dst_a = chunk[3] as f32 / 255.0;
-                        let out_a = src_a + dst_a * (1.0 - src_a);
-                        if out_a > 0.0 {
-                            let inv = 1.0 - src_a;
-                            chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
-                            chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
-                            chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
-                            chunk[3] = round_u8(out_a * 255.0);
-                        }
-                    }
-                }
+                self.fill_row_span(y, x0, x1, color);
             }
             return;
         }
 
         for y in y0..y1 {
+            self.fill_row_rounded(y, x0, x1, color);
+        }
+    }
+
+    /// Fills pixels `[x0, x1)` of row `y` (already inside the rectangular clip) through
+    /// the rounded clips: only the pixels near their curved corners get the exact
+    /// per-pixel test; the rest of the row is filled as a run.
+    fn fill_row_rounded(&mut self, y: u32, x0: u32, x1: u32, color: Rgba) {
+        if !self.has_active_rounded_clip() {
+            self.fill_row_span(y, x0, x1, color);
+            return;
+        }
+        let (a, b) = self.rounded_clip_row_interior(y, x0, x1);
+        if a >= b {
             for x in x0..x1 {
                 self.put_pixel(x, y, color);
             }
+            return;
+        }
+        for x in x0..a {
+            self.put_pixel(x, y, color);
+        }
+        self.fill_row_span(y, a, b, color);
+        for x in b..x1 {
+            self.put_pixel(x, y, color);
         }
     }
 
@@ -950,9 +1087,20 @@ impl Canvas {
             let row0 = (y_lo as usize) * src_stride;
             let row1 = (y_hi as usize) * src_stride;
             let dst_row = (cy as usize) * dst_stride + (x0 as usize) * 4;
+            // Row pixels `[sure_a, sure_b)` are inside every rounded clip; only the others
+            // need the per-pixel test.
+            let (sure_a, sure_b) = if has_rounded {
+                self.rounded_clip_row_interior(cy, x0, x1)
+            } else {
+                (x0, x1)
+            };
 
             for (i, &(x0_off, x1_off, wx)) in sx_samples.iter().enumerate() {
-                if has_rounded && !self.pixel_inside_rounded_clips(x0 + i as u32, cy) {
+                let px = x0 + i as u32;
+                if has_rounded
+                    && (px < sure_a || px >= sure_b)
+                    && !self.pixel_inside_rounded_clips(px, cy)
+                {
                     continue;
                 }
                 let inv_wx = 256 - wx;
@@ -1095,6 +1243,8 @@ impl Canvas {
                     pixels,
                     clip_stack: Vec::new(),
                     rounded_clip_stack: Vec::new(),
+                    rounded_gen: next_rounded_gen(),
+                    rounded_rows: Vec::new(),
                 };
                 tile_canvas.render_display_list_band_with_scale_origin(
                     list,
@@ -1556,7 +1706,10 @@ impl Canvas {
                     layers.push(LayerFrame {
                         parent_pixels: std::mem::replace(&mut self.pixels, fresh),
                         clips: std::mem::take(&mut self.clip_stack),
-                        rounded: std::mem::take(&mut self.rounded_clip_stack),
+                        rounded: {
+                            self.rounded_gen = next_rounded_gen();
+                            std::mem::take(&mut self.rounded_clip_stack)
+                        },
                         layer: (**layer).clone(),
                         off: (off_x, off_y),
                         parent_size: (self.width, self.height),
@@ -1595,6 +1748,7 @@ impl Canvas {
         }
         self.clip_stack.clear();
         self.rounded_clip_stack.clear();
+        self.rounded_gen = next_rounded_gen();
     }
 
     /// Filters, clips and composites a finished layer onto the pixels under it. `area` is
@@ -1611,6 +1765,7 @@ impl Canvas {
         self.clip_stack = clips;
         self.rounded_clip_stack = rounded;
         (self.width, self.height) = parent_size;
+        self.rounded_gen = next_rounded_gen();
         let (w, h) = (self.width, self.height);
         if area.is_empty() {
             return (src, area, crate::layer::PxRect::EMPTY);
@@ -2118,4 +2273,203 @@ fn over_straight(chunk: &mut [u8; 4], color: Rgba) {
     chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
     chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
     chunk[3] = round_u8(out_a * 255.0);
+}
+
+#[cfg(test)]
+mod rounded_run_tests {
+    //! The run-based fills inside rounded clips must paint exactly what the per-pixel
+    //! path (`put_pixel` on every pixel) paints.
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn f(&mut self, lo: f32, hi: f32) -> f32 {
+            lo + (self.next() % 10_000) as f32 / 10_000.0 * (hi - lo)
+        }
+    }
+
+    fn random_radii(rng: &mut Rng, w: f32, h: f32) -> nirvana_core::Radii {
+        let mut r = [(0.0, 0.0); 4];
+        let uniform = rng.next().is_multiple_of(3);
+        let u = rng.f(0.0, w.min(h));
+        for c in &mut r {
+            *c = if uniform {
+                (u, u)
+            } else if rng.next().is_multiple_of(4) {
+                (0.0, 0.0)
+            } else {
+                // Unequal and sometimes oversized radii (inner edges are not fitted).
+                (rng.f(0.0, w * 0.8), rng.f(0.0, h * 0.8))
+            };
+        }
+        nirvana_core::Radii(r)
+    }
+
+    fn setup(rng: &mut Rng, a: &mut Canvas, b: &mut Canvas) {
+        let bg = Rgba::new(rng.next() as u8, rng.next() as u8, rng.next() as u8, if rng.next().is_multiple_of(3) { 120 } else { 255 });
+        for c in [&mut *a, &mut *b] {
+            for px in c.pixels.chunks_mut(4) {
+                px.copy_from_slice(&[bg.r, bg.g, bg.b, bg.a]);
+            }
+        }
+        for _ in 0..1 + rng.next() % 2 {
+            let (x, y) = (rng.f(-20.0, 150.0), rng.f(-20.0, 110.0));
+            let (w, h) = (rng.f(1.0, 140.0), rng.f(1.0, 100.0));
+            let rect = Rect::new(x, y, w, h);
+            let radii = random_radii(rng, w, h);
+            a.push_rounded_clip(rect, radii);
+            b.push_rounded_clip(rect, radii);
+        }
+    }
+
+    #[test]
+    fn fill_rect_in_rounded_clips_matches_per_pixel_fill() {
+        let mut rng = Rng(0x5eed_1234_abcd_0001);
+        for case in 0..400 {
+            let mut a = Canvas::new(160, 120);
+            let mut b = Canvas::new(160, 120);
+            setup(&mut rng, &mut a, &mut b);
+            let rect = Rect::new(rng.f(-30.0, 150.0), rng.f(-30.0, 110.0), rng.f(0.5, 170.0), rng.f(0.5, 130.0));
+            let alpha = [255u8, 255, 200, 64, 1][(rng.next() % 5) as usize];
+            let color = Rgba::new(rng.next() as u8, rng.next() as u8, rng.next() as u8, alpha);
+            a.fill_rect(rect, color);
+            // Reference: every pixel through `put_pixel`, as before.
+            let x0 = (rect.x().floor() as i64).clamp(0, 160) as u32;
+            let y0 = (rect.y().floor() as i64).clamp(0, 120) as u32;
+            let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(0, 160) as u32;
+            let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(0, 120) as u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    b.put_pixel(x, y, color);
+                }
+            }
+            assert!(a.pixels == b.pixels, "case {case}: fill differs");
+        }
+    }
+
+    #[test]
+    fn cached_row_runs_match_the_exact_rounded_test() {
+        let mut rng = Rng(0x5eed_1234_abcd_0003);
+        let mut c = Canvas::new(160, 120);
+        for step in 0..300 {
+            match rng.next() % 4 {
+                0 | 1 => {
+                    let (x, y) = (rng.f(-20.0, 150.0), rng.f(-20.0, 110.0));
+                    let (w, h) = (rng.f(1.0, 140.0), rng.f(1.0, 100.0));
+                    let radii = random_radii(&mut rng, w, h);
+                    c.push_rounded_clip(Rect::new(x, y, w, h), radii);
+                }
+                2 => c.push_clip(Rect::new(rng.f(0.0, 80.0), rng.f(0.0, 60.0), rng.f(10.0, 160.0), rng.f(10.0, 120.0))),
+                _ => c.pop_clip(),
+            }
+            for _ in 0..200 {
+                let (x, y) = ((rng.next() % 160) as u32, (rng.next() % 120) as u32);
+                assert_eq!(
+                    c.inside_rounded_clips_cached(x, y),
+                    c.pixel_inside_rounded_clips(x, y),
+                    "step {step} at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    /// The rounded-border loop as it was before the straight middle of each row was
+    /// filled as a run: every pixel's coverage worked out on its own.
+    fn reference_rounded_borders(c: &mut Canvas, rect: Rect, radius: nirvana_core::Radii, widths: EdgeSizes, color: Rgba) {
+        let outer = radius.fit_uniform(rect.width(), rect.height());
+        let inner_rect = Rect::new(
+            rect.x() + widths.left,
+            rect.y() + widths.top,
+            (rect.width() - widths.left - widths.right).max(0.0),
+            (rect.height() - widths.top - widths.bottom).max(0.0),
+        );
+        let inner = outer.inset(widths.top, widths.right, widths.bottom, widths.left);
+        let has_inner = inner_rect.width() > 0.0 && inner_rect.height() > 0.0;
+        let (cx0, cy0, cx1, cy1) = c.active_clip();
+        let x0 = (rect.x().floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let cov_of = |r: Rect, radii: &nirvana_core::Radii, px: f32, py: f32| {
+            crate::shadow::rounded_rect_coverage_radii(r.x(), r.y(), r.x() + r.width(), r.y() + r.height(), radii, px, py)
+        };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let outer_cov = cov_of(rect, &outer, px, py);
+                if outer_cov > 0.0 {
+                    let inner_cov = if has_inner { cov_of(inner_rect, &inner, px, py) } else { 0.0 };
+                    let eff_a = round_u8(color.a as f32 * (outer_cov - inner_cov).clamp(0.0, 1.0));
+                    if eff_a > 0 {
+                        c.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_borders_match_per_pixel_coverage() {
+        let mut rng = Rng(0x5eed_1234_abcd_0004);
+        for case in 0..400 {
+            let mut a = Canvas::new(160, 120);
+            let mut b = Canvas::new(160, 120);
+            if rng.next().is_multiple_of(2) {
+                setup(&mut rng, &mut a, &mut b);
+            }
+            let (w, h) = (rng.f(2.0, 170.0), rng.f(2.0, 130.0));
+            let rect = Rect::new(rng.f(-30.0, 150.0), rng.f(-30.0, 110.0), w, h);
+            let radii = random_radii(&mut rng, w, h);
+            let side = |rng: &mut Rng| if rng.next().is_multiple_of(5) { 0.0 } else { rng.f(0.3, 12.0) };
+            let widths = EdgeSizes { top: side(&mut rng), right: side(&mut rng), bottom: side(&mut rng), left: side(&mut rng) };
+            let alpha = [255u8, 255, 180, 40][(rng.next() % 4) as usize];
+            let color = Rgba::new(rng.next() as u8, rng.next() as u8, rng.next() as u8, alpha);
+            a.draw_rounded_borders(rect, radii, widths, color);
+            if radii.fit_uniform(w, h).max_radius() <= 1.0 {
+                continue;
+            }
+            reference_rounded_borders(&mut b, rect, radii, widths, color);
+            assert!(a.pixels == b.pixels, "case {case}: border differs");
+        }
+    }
+
+    #[test]
+    fn draw_image_in_rounded_clips_matches_per_pixel_test() {
+        let mut rng = Rng(0x5eed_1234_abcd_0002);
+        for case in 0..200 {
+            let mut a = Canvas::new(160, 120);
+            let mut b = Canvas::new(160, 120);
+            setup(&mut rng, &mut a, &mut b);
+            let (iw, ih) = (1 + (rng.next() % 40) as u32, 1 + (rng.next() % 30) as u32);
+            let mut px = Vec::with_capacity((iw * ih * 4) as usize);
+            for _ in 0..iw * ih {
+                let a8 = [255u8, 255, 128, 0][(rng.next() % 4) as usize];
+                px.extend_from_slice(&[rng.next() as u8, rng.next() as u8, rng.next() as u8, a8]);
+            }
+            let img = crate::image::DecodedImage::new(iw, ih, px);
+            let rect = Rect::new(rng.f(-30.0, 150.0), rng.f(-30.0, 110.0), rng.f(1.0, 170.0), rng.f(1.0, 130.0));
+            a.draw_image(rect, &img);
+            // Reference: the same image drawn with the rounded test on every pixel, by
+            // drawing into an unclipped canvas and copying the pixels the clips keep.
+            let mut plain = Canvas::new(160, 120);
+            plain.pixels.copy_from_slice(&b.pixels);
+            plain.draw_image(rect, &img);
+            for y in 0..120u32 {
+                for x in 0..160u32 {
+                    let inside_rect = b.clip_stack.last().is_none_or(|&(cx0, cy0, cx1, cy1)| x >= cx0 && x < cx1 && y >= cy0 && y < cy1);
+                    if inside_rect && b.pixel_inside_rounded_clips(x, y) {
+                        let i = ((y * 160 + x) * 4) as usize;
+                        b.pixels[i..i + 4].copy_from_slice(&plain.pixels[i..i + 4]);
+                    }
+                }
+            }
+            assert!(a.pixels == b.pixels, "case {case}: image differs");
+        }
+    }
 }

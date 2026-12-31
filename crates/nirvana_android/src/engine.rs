@@ -3466,7 +3466,14 @@ impl NirvanaEngine {
             } else {
                 break;
             }
-            self.render_guarded();
+            // `load` handlers that changed nothing need no new frame: the page on screen
+            // already shows these images. A frame here would build the display list and
+            // rasterize the whole viewport again for nothing (35 ms on an image-heavy
+            // page). Handlers that changed the tree or scrolled are drawn.
+            let mutated = self.js_runtime.as_ref().is_some_and(|js| js.has_mutated());
+            if mutated || self.absorb_js_element_scroll() || self.apply_js_scroll_intent() {
+                self.render_guarded();
+            }
         }
     }
 

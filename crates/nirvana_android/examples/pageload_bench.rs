@@ -108,6 +108,25 @@ fn run_one(url: &str, warm: bool, warm_up: bool) -> Result<Vec<(&'static str, f6
     let m = engine.frame_metrics();
     let total = ms(started);
     let nodes = engine.dom().map_or(0, |d| d.node_count()) as f64;
+    if std::env::var_os("PAGELOAD_VERBOSE").is_some() {
+        eprintln!("style_reused={} layout_reused={}", m.style_reused, m.layout_reused);
+        for l in engine.js_logs() {
+            eprintln!("js: {l}");
+        }
+        if let Some(dom) = engine.dom() {
+            let mut shown = 0;
+            for id in dom.nodes() {
+                if dom.tag_name(id).is_some_and(|t| t == "time") && shown < 2 {
+                    shown += 1;
+                    let t: String = dom.children(id).into_iter().filter_map(|c| match dom.get_node(c).map(|n| &n.data) {
+                        Some(nirvana_dom::node::NodeData::Text(t)) => Some(t.clone()),
+                        _ => None,
+                    }).collect();
+                    eprintln!("time text: {t:?}");
+                }
+            }
+        }
+    }
 
     let f = |v: f32| f64::from(v);
     let fp_frame = f(fp.total_frame_time_ms);
