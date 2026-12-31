@@ -456,6 +456,34 @@ class NirvanaEngine internal constructor(
         nativeFinishFileChoice(nativePtr, cancelled)
     }
 
+    /** Whether the page called `window.print()` since the last call. */
+    @Synchronized
+    fun takePrintRequest(): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeTakePrintRequest(nativePtr)
+    }
+
+    /** 1 when the page entered fullscreen since the last call, 0 when it left, -1 neither. */
+    @Synchronized
+    fun takeFullscreenChange(): Int {
+        if (nativePtr == 0L) return -1
+        return nativeTakeFullscreenChange(nativePtr)
+    }
+
+    /** The orientation a fullscreen page locked to ("" to unlock), or null. */
+    @Synchronized
+    fun takeOrientationRequest(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeOrientationRequest(nativePtr)
+    }
+
+    /** Leaves fullscreen (Back); true when the page was fullscreen. */
+    @Synchronized
+    fun exitFullscreen(): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeExitFullscreen(nativePtr)
+    }
+
     /** Text the page copied since the last call (clipboard API, copy/cut), or null. */
     @Synchronized
     fun takeClipboardWrite(): String? {
@@ -775,6 +803,10 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeFileChooser(enginePtr: Long): String?
     private external fun nativeTakeValuePicker(enginePtr: Long): String?
     private external fun nativeTakeClipboardWrite(enginePtr: Long): String?
+    private external fun nativeTakeFullscreenChange(enginePtr: Long): Int
+    private external fun nativeTakePrintRequest(enginePtr: Long): Boolean
+    private external fun nativeTakeOrientationRequest(enginePtr: Long): String?
+    private external fun nativeExitFullscreen(enginePtr: Long): Boolean
     private external fun nativeTakeShareRequest(enginePtr: Long): String?
     private external fun nativeChoosePickerValue(enginePtr: Long, value: String): Boolean
     private external fun nativeCancelValuePicker(enginePtr: Long)

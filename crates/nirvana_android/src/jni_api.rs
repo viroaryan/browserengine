@@ -945,6 +945,68 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// Whether the page called `window.print()` since the last call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakePrintRequest(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.take_print_request()).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
+/// Whether the page entered (1) or left (0) fullscreen since the last call; -1 for neither.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeFullscreenChange(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jint {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match with_engine_mut(engine_ptr, |engine| engine.take_fullscreen_change()).flatten() {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    }));
+    result.unwrap_or(-1)
+}
+
+/// The orientation a fullscreen page locked the screen to ("" to unlock), or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeOrientationRequest(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(o) = with_engine_mut(engine_ptr, |engine| engine.take_orientation_request()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(o) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Leaves fullscreen (Back pressed). Returns whether the page was fullscreen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeExitFullscreen(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.exit_fullscreen()).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
 /// Text the page copied (clipboard API, copy/cut command) since the last call, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeClipboardWrite(

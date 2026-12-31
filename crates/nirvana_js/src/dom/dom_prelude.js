@@ -736,7 +736,49 @@
   def(EP, 'setPointerCapture', function (id) { pointerCapture(this, id, 0); });
   def(EP, 'releasePointerCapture', function (id) { pointerCapture(this, id, 1); });
   def(EP, 'hasPointerCapture', function (id) { return pointerCapture(this, id, 2) === true; });
-  def(EP, 'requestFullscreen', function () { return Promise.reject(new TypeError('Fullscreen is not available')); });
+  // Fullscreen API: the element goes into the top layer filling the screen (UA
+  // `:fullscreen` rules, black backdrop), the app hides its bars, and `fullscreenchange`
+  // fires on the element and bubbles to the document. Needs a recent tap.
+  // `fullscreenchange` fires, then the promise resolves (Fullscreen API §4).
+  function fireFullscreenChange(el) {
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        var target = el && el.isConnected ? el : g.document;
+        ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (t) {
+          target.dispatchEvent(new g.Event(t, { bubbles: true, composed: true }));
+        });
+        resolve();
+      }, 0);
+    });
+  }
+  function requestFullscreen() {
+    var el = this;
+    if (typeof g.__nirvanaFullscreenEnter !== 'function') return Promise.reject(new TypeError('Fullscreen is not supported.'));
+    var r = g.__nirvanaFullscreenEnter(el);
+    if (r !== 0) {
+      setTimeout(function () {
+        ['fullscreenerror', 'webkitfullscreenerror'].forEach(function (t) { el.dispatchEvent(new g.Event(t, { bubbles: true, composed: true })); });
+      }, 0);
+      return Promise.reject(new TypeError(r === 1 ? "Failed to execute 'requestFullscreen' on 'Element': API can only be initiated by a user gesture." : "Failed to execute 'requestFullscreen' on 'Element': The element is not connected."));
+    }
+    return fireFullscreenChange(el);
+  }
+  def(EP, 'requestFullscreen', requestFullscreen);
+  def(EP, 'webkitRequestFullscreen', requestFullscreen);
+  def(EP, 'webkitRequestFullScreen', requestFullscreen);
+  if (g.HTMLVideoElement) def(g.HTMLVideoElement.prototype, 'webkitEnterFullscreen', requestFullscreen);
+  if (g.screen && g.screen.orientation) {
+    var so = g.screen.orientation;
+    if (typeof so.lock !== 'function') {
+      so.lock = function (type) {
+        var t = String(type);
+        if (!/^(any|natural|landscape|portrait|portrait-primary|portrait-secondary|landscape-primary|landscape-secondary)$/.test(t)) return Promise.reject(new TypeError("Failed to execute 'lock' on 'ScreenOrientation': The provided value '" + t + "' is not a valid enum value of type OrientationLockType."));
+        if (typeof g.__nirvanaOrientationLock !== 'function' || !g.__nirvanaOrientationLock(t)) return Promise.reject(new g.DOMException('The page needs to be fullscreen in order to call lockOrientation().', 'SecurityError'));
+        return Promise.resolve();
+      };
+      so.unlock = function () { if (typeof g.__nirvanaOrientationLock === 'function') g.__nirvanaOrientationLock(''); };
+    }
+  }
   def(EP, 'checkVisibility', function () { var r = this.getBoundingClientRect(); return !!(r && (r.width || r.height)); });
   // Web Animations: the engine does not interpolate frames, so an animation jumps to its
   // end. It still behaves like a real one for the page: it finishes after its duration
@@ -2378,8 +2420,14 @@
     dval('compatMode', 'CSS1Compat');
     dval('designMode', 'off');
     dval('dir', '');
-    dval('fullscreenEnabled', false);
-    dval('fullscreenElement', null);
+    dget('fullscreenEnabled', function () { return typeof g.__nirvanaFullscreenEnter === 'function'; });
+    dget('webkitFullscreenEnabled', function () { return typeof g.__nirvanaFullscreenEnter === 'function'; });
+    var fsEl = function () { return typeof g.__nirvanaFullscreenElement === 'function' ? g.__nirvanaFullscreenElement() : null; };
+    dget('fullscreenElement', fsEl);
+    dget('webkitFullscreenElement', fsEl);
+    dget('webkitCurrentFullScreenElement', fsEl);
+    dget('fullscreen', function () { return fsEl() !== null; });
+    dget('webkitIsFullScreen', function () { return fsEl() !== null; });
     dval('pictureInPictureEnabled', false);
     dval('pointerLockElement', null);
     dval('adoptedStyleSheets', []);
@@ -2605,7 +2653,14 @@
       while (tpl.firstChild) D.body.appendChild(tpl.firstChild);
     });
     dval('writeln', function () { D.write(Array.prototype.join.call(arguments, '') + '\n'); });
-    dval('exitFullscreen', function () { return Promise.resolve(); });
+    var exitFullscreen = function () {
+      var left = typeof g.__nirvanaFullscreenExit === 'function' ? g.__nirvanaFullscreenExit() : null;
+      if (!left) return Promise.reject(new TypeError("Failed to execute 'exitFullscreen' on 'Document': Document not active"));
+      return fireFullscreenChange(left);
+    };
+    dval('exitFullscreen', exitFullscreen);
+    dval('webkitExitFullscreen', exitFullscreen);
+    dval('webkitCancelFullScreen', exitFullscreen);
     dval('startViewTransition', function (cb) {
       var p = Promise.resolve().then(function () { if (typeof cb === 'function') return cb(); });
       return { finished: p, ready: p, updateCallbackDone: p, skipTransition: function () {} };
@@ -2832,7 +2887,14 @@
   wval('scrollBy', function () {});
   wval('focus', function () {});
   wval('blur', function () {});
-  wval('print', function () {});
+  // window.print(): `beforeprint`, the app's print / save-as-PDF sheet (after a tap), then
+  // `afterprint`.
+  wval('print', function () {
+    if (typeof g.__nirvanaPrint !== 'function') return;
+    g.dispatchEvent(new g.Event('beforeprint'));
+    g.__nirvanaPrint();
+    g.dispatchEvent(new g.Event('afterprint'));
+  });
   wval('stop', function () {});
   // alert / confirm / prompt ask the embedder (the app shows a real dialog and the script
   // waits for the answer). Without one (headless, tests) they answer as a browser that

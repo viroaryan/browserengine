@@ -485,10 +485,29 @@ Still open on canvas: `wordSpacing`, `fontKerning` and `fontStretch` are stored 
   (the x-user-defined binary trick works), and throws InvalidStateError once loading.
 - Removed dead fallbacks from dom_prelude: MessageChannel, BroadcastChannel, Worker and
   WebSocket (workers.rs and ws_prelude.js install the real ones first).
-- Found, not fixed: in tests, after `NirvanaEngine::navigate()` to a local server a
-  `handle_click` hit the body instead of a button at the same place that `load_html`
-  hits; worth checking whether hit boxes are stale after navigation.
+- (Checked in round 29: the tap after `navigate()` missed because a page with no meta
+  viewport lays out at 980px and is zoomed out to fit, as on phones; not a bug.)
 Tests: nirvana_android/tests/clipboard_share_codec_test.rs (4).
+
+## Round 29 (Dec 31)
+- The Fullscreen API was fake: `requestFullscreen()` always rejected (video players'
+  fullscreen buttons did nothing), `document.fullscreenElement` was always null,
+  `fullscreenEnabled` false and `exitFullscreen()` resolved without doing anything. Now:
+  - `TopLayerKind::Fullscreen` in the DOM's top layer; `:fullscreen` in the style matcher,
+    incremental (`FULLSCREEN` bit) and the JS selector; UA rules make the element fill the
+    screen; paint puts a black backdrop behind it that takes stray taps.
+  - JS: `requestFullscreen()` (also `webkitRequestFullscreen`, video
+    `webkitEnterFullscreen`) after a tap, `exitFullscreen()` (and webkit names),
+    `fullscreenElement` / `fullscreen` / `webkitIsFullScreen`, `fullscreenchange` (and
+    `webkitfullscreenchange`) before the promise resolves, `fullscreenerror` on refusal.
+  - App: `NirvanaEngine::take_fullscreen_change` -> Kotlin hides the toolbar, bottom bar
+    and system bars; Back calls `exit_fullscreen()` first.
+- `screen.orientation.lock()/unlock()` were missing: allowed while fullscreen, they set
+  the activity's requested orientation (`take_orientation_request`); leaving fullscreen
+  unlocks.
+- `window.print()` did nothing: after a tap (once per tap) it fires `beforeprint` /
+  `afterprint` and opens the app's save-as-PDF sheet (`take_print_request`).
+Tests: nirvana_android/tests/fullscreen_test.rs (2).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

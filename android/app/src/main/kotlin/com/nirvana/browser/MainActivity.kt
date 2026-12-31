@@ -183,6 +183,42 @@ class MainActivity : AppCompatActivity() {
         deliverPickedFiles(uris)
     }
 
+    /** The toolbar's and bottom bar's visibility before page fullscreen hid them. */
+    private var barsBeforeFullscreen: Pair<Int, Int>? = null
+
+    /** Hides (or brings back) the toolbar, bottom bar and system bars for page fullscreen. */
+    private fun setPageFullscreen(on: Boolean) {
+        val insets = WindowInsetsControllerCompat(window, window.decorView)
+        if (on) {
+            if (barsBeforeFullscreen == null) barsBeforeFullscreen = toolbarLayout.visibility to bottomNavBar.visibility
+            toolbarLayout.visibility = View.GONE
+            bottomNavBar.visibility = View.GONE
+            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insets.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            val (top, bottom) = barsBeforeFullscreen ?: (View.VISIBLE to bottomNavBar.visibility)
+            barsBeforeFullscreen = null
+            toolbarLayout.visibility = top
+            bottomNavBar.visibility = bottom
+            insets.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            lockPageOrientation("")
+        }
+    }
+
+    /** `screen.orientation.lock()` from a fullscreen page ("" unlocks). */
+    private fun lockPageOrientation(type: String) {
+        requestedOrientation = when (type) {
+            "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "landscape-primary" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "landscape-secondary" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "portrait-primary", "natural" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "portrait-secondary" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            "any" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     /** Opens the system file picker for a page's file input (request JSON from the engine). */
     private fun openFileChooser(json: String) {
         val req = runCatching { org.json.JSONObject(json) }.getOrNull()
@@ -312,6 +348,8 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackDispatcher() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                // Back first leaves a page's fullscreen video or element.
+                if (nirvanaView.pageFullscreen && nirvanaView.exitPageFullscreen()) return
                 if (findInPageBar.isVisible) {
                     findInPageBar.visibility = View.GONE
                     etFindQuery.setText("")
@@ -780,6 +818,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         nirvanaView.onFileChooserListener = { json -> runOnUiThread { openFileChooser(json) } }
+        nirvanaView.onFullscreenListener = { on -> runOnUiThread { setPageFullscreen(on) } }
+        // window.print() opens the same save-as-PDF sheet as the menu.
+        nirvanaView.onPrintListener = { runOnUiThread { saveCurrentPageAsPdf() } }
+        nirvanaView.onOrientationLockListener = { o -> runOnUiThread { lockPageOrientation(o) } }
         nirvanaView.onNewTabListener = { url ->
             runOnUiThread {
                 if (pageMayOpen(url)) {

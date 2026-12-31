@@ -389,6 +389,17 @@ fn build_display_list_inner(
     );
     for &(id, kind) in &layer {
         let Some(b) = find_layout_box(layout_root, id, usize::MAX) else { continue };
+        if kind == nirvana_dom::TopLayerKind::Fullscreen {
+            // The fullscreen `::backdrop` is black and takes every tap outside the element.
+            let vp = PAINT_VIEWPORT.with(|c| c.get()).unwrap_or_else(|| {
+                let v = nirvana_layout::layout::last_layout_viewport();
+                Rect::new(0.0, 0.0, v.width, v.height)
+            });
+            list.push(DisplayCommand::FixedBegin);
+            list.push(DisplayCommand::SolidColor { rect: vp, color: Rgba::new(0, 0, 0, 255) });
+            list.push(DisplayCommand::HitBox { rect: vp, node: id });
+            list.push(DisplayCommand::FixedEnd);
+        }
         if kind == nirvana_dom::TopLayerKind::Modal {
             // `dialog::backdrop` (HTML §15.3.1): a light veil over the page that takes the
             // taps meant for the content under it.

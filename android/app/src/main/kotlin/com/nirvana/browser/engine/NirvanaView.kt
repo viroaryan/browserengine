@@ -200,7 +200,44 @@ class NirvanaView @JvmOverloads constructor(
      * Copies what the page put on the clipboard to the device clipboard, and opens the
      * share sheet for a `navigator.share()` request. Call with [engineLock] held.
      */
+    /**
+     * Called when the page enters (true) or leaves (false) fullscreen, so the app can hide
+     * or show its bars and toolbar.
+     */
+    var onFullscreenListener: ((Boolean) -> Unit)? = null
+
+    /** Called when the page asks to print (`window.print()` after a tap). */
+    var onPrintListener: (() -> Unit)? = null
+
+    /** Called with the orientation a fullscreen page locked to ("" to unlock). */
+    var onOrientationLockListener: ((String) -> Unit)? = null
+
+    /** Whether the page is showing an element fullscreen. */
+    var pageFullscreen = false
+        private set
+
+    /** Leaves page fullscreen (for Back). Returns whether the page was fullscreen. */
+    fun exitPageFullscreen(): Boolean {
+        val left = synchronized(engineLock) {
+            val eng = _engine ?: return false
+            val l = eng.exitFullscreen()
+            if (l) {
+                deliverPageHandoffs(eng)
+                drawFrameLocked(eng)
+            }
+            l
+        }
+        nudgeLoop()
+        return left
+    }
+
     private fun deliverPageHandoffs(eng: NirvanaEngine) {
+        when (eng.takeFullscreenChange()) {
+            1 -> post { pageFullscreen = true; onFullscreenListener?.invoke(true) }
+            0 -> post { pageFullscreen = false; onFullscreenListener?.invoke(false) }
+        }
+        eng.takeOrientationRequest()?.let { o -> post { onOrientationLockListener?.invoke(o) } }
+        if (eng.takePrintRequest()) post { onPrintListener?.invoke() }
         eng.takeClipboardWrite()?.let { text ->
             post {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager

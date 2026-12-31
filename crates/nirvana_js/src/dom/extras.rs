@@ -436,6 +436,94 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaUserActivation", Value::Object(activation));
 
+    // Fullscreen (Fullscreen API §4): __nirvanaFullscreenEnter(el) -> 0 entered, 1 no tap,
+    // 2 not in the document; __nirvanaFullscreenExit() -> the element that left, or null;
+    // __nirvanaFullscreenElement() -> the element or null.
+    let h = handle.clone();
+    let fs_enter = host_fn(vm, "__nirvanaFullscreenEnter", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Number(2.0)) };
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        if !active {
+            return Ok(Value::Number(1.0));
+        }
+        {
+            let mut dom = h.dom.borrow_mut();
+            let mut up = Some(id);
+            let mut connected = false;
+            while let Some(n) = up {
+                if n == dom.root_id() {
+                    connected = true;
+                    break;
+                }
+                up = dom.parent(n);
+            }
+            if !connected {
+                return Ok(Value::Number(2.0));
+            }
+            dom.add_to_top_layer(id, nirvana_dom::TopLayerKind::Fullscreen);
+        }
+        h.fullscreen_change.set(Some(true));
+        crate::dom::element::mark(&h);
+        Ok(Value::Number(0.0))
+    });
+    global_set(vm, "__nirvanaFullscreenEnter", Value::Object(fs_enter));
+    let h = handle.clone();
+    let fs_exit = host_fn(vm, "__nirvanaFullscreenExit", 0, move |vm, _this, _args, _| {
+        let left = {
+            let mut dom = h.dom.borrow_mut();
+            let all: Vec<nirvana_dom::NodeId> = dom
+                .top_layer()
+                .iter()
+                .filter(|&&(_, k)| k == nirvana_dom::TopLayerKind::Fullscreen)
+                .map(|&(n, _)| n)
+                .collect();
+            for &n in &all {
+                dom.remove_from_top_layer(n);
+            }
+            all.last().copied()
+        };
+        let Some(left) = left else { return Ok(Value::Null) };
+        h.fullscreen_change.set(Some(false));
+        *h.orientation_request.borrow_mut() = Some(String::new());
+        crate::dom::element::mark(&h);
+        wrap(vm, &h, Some(left))
+    });
+    global_set(vm, "__nirvanaFullscreenExit", Value::Object(fs_exit));
+    let h = handle.clone();
+    let fs_el = host_fn(vm, "__nirvanaFullscreenElement", 0, move |vm, _this, _args, _| {
+        let el = h.dom.borrow().fullscreen_element();
+        match el {
+            Some(id) => wrap(vm, &h, Some(id)),
+            None => Ok(Value::Null),
+        }
+    });
+    global_set(vm, "__nirvanaFullscreenElement", Value::Object(fs_el));
+    // __nirvanaPrint() -> whether the app's print / save-as-PDF sheet will open: once per
+    // tap, so a page can't open it over and over.
+    let h = handle.clone();
+    let print = host_fn(vm, "__nirvanaPrint", 0, move |_vm, _this, _args, _| {
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        if !active || h.print_request.get() {
+            return Ok(Value::Bool(false));
+        }
+        h.print_request.set(true);
+        Ok(Value::Bool(true))
+    });
+    global_set(vm, "__nirvanaPrint", Value::Object(print));
+
+    // __nirvanaOrientationLock(type) -> whether the app will lock ("" unlocks); only while
+    // fullscreen, as in browsers.
+    let h = handle.clone();
+    let lock = host_fn(vm, "__nirvanaOrientationLock", 1, move |vm, _this, args, _| {
+        let want = arg_str(vm, args, 0)?;
+        if !want.is_empty() && h.dom.borrow().fullscreen_element().is_none() {
+            return Ok(Value::Bool(false));
+        }
+        *h.orientation_request.borrow_mut() = Some(want);
+        Ok(Value::Bool(true))
+    });
+    global_set(vm, "__nirvanaOrientationLock", Value::Object(lock));
+
     // __nirvanaClipboardWrite(text) -> whether the app will copy it. Pages may write the
     // clipboard only shortly after a tap, as for popups (the text is capped at 1 MiB).
     let h = handle.clone();

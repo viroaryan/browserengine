@@ -165,6 +165,12 @@ pub struct DomHandle {
     pub pending_new_tabs: Rc<RefCell<Vec<String>>>,
     /// Text the page put on the clipboard (`navigator.clipboard.writeText`, copy/cut).
     pub clipboard_write: Rc<RefCell<Option<String>>>,
+    /// `window.print()` was called since the app last asked.
+    pub print_request: Rc<Cell<bool>>,
+    /// The page entered (true) or left (false) fullscreen since the app last asked.
+    pub fullscreen_change: Rc<Cell<Option<bool>>>,
+    /// `screen.orientation.lock()` while fullscreen: the orientation asked for ("" to unlock).
+    pub orientation_request: Rc<RefCell<Option<String>>>,
     /// `navigator.share()` requests as (title, text, url).
     pub share_requests: Rc<RefCell<Vec<(String, String, String)>>>,
     /// Pointer Events §10: whether the (one, touch) pointer is down, the element that
@@ -257,6 +263,9 @@ impl DomHandle {
             pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
             clipboard_write: Rc::new(RefCell::new(None)),
             share_requests: Rc::new(RefCell::new(Vec::new())),
+            fullscreen_change: Rc::new(Cell::new(None)),
+            print_request: Rc::new(Cell::new(false)),
+            orientation_request: Rc::new(RefCell::new(None)),
             pointer_down: Rc::new(Cell::new(false)),
             select_picker_request: Rc::new(Cell::new(None)),
             file_chooser_request: Rc::new(Cell::new(None)),

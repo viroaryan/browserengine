@@ -5988,6 +5988,36 @@ impl NirvanaEngine {
         self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
     }
 
+    /// Whether the page called `window.print()` (after a tap) since the last call, so the
+    /// app can open its print / save-as-PDF sheet.
+    pub fn take_print_request(&self) -> bool {
+        self.js_runtime.as_ref().is_some_and(|js| js.take_print_request())
+    }
+
+    /// Whether the page entered (true) or left (false) fullscreen since the last call, so
+    /// the app can hide or show its bars.
+    pub fn take_fullscreen_change(&self) -> Option<bool> {
+        self.js_runtime.as_ref().and_then(|js| js.take_fullscreen_change())
+    }
+
+    /// The orientation a fullscreen page locked the screen to (`screen.orientation.lock`):
+    /// `landscape`, `portrait`, `natural`, `any` (or a `-primary`/`-secondary` form), or ""
+    /// to unlock.
+    pub fn take_orientation_request(&self) -> Option<String> {
+        self.js_runtime.as_ref().and_then(|js| js.take_orientation_request())
+    }
+
+    /// Leaves fullscreen (the user pressed Back): `fullscreenchange` fires as for
+    /// `document.exitFullscreen()`. Returns whether the page was fullscreen.
+    pub fn exit_fullscreen(&mut self) -> bool {
+        let was = self.evaluate_js("(function () { var f = !!document.fullscreenElement; if (f) document.exitFullscreen(); return f; })()");
+        let left = matches!(was.as_deref(), Ok("true"));
+        if left {
+            self.render_guarded();
+        }
+        left
+    }
+
     /// Text the page put on the clipboard (`navigator.clipboard.writeText`, a `copy` or
     /// `cut` command) since the last call, for the app to copy to the device clipboard.
     pub fn take_clipboard_write(&self) -> Option<String> {
