@@ -309,6 +309,40 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaPointerCapture", Value::Object(cap));
 
+    // Chosen files of `<input type=file>` (HTML §4.10.5.1.18):
+    // __nirvanaInputFiles(el) -> [[name, type, lastModified, ArrayBuffer]...],
+    // __nirvanaClearInputFiles(el), __nirvanaRequestFileChooser(el).
+    let h = handle.clone();
+    let files_fn = host_fn(vm, "__nirvanaInputFiles", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(array(vm, Vec::new())) };
+        let files = h.dom.borrow().input_files(id).to_vec();
+        let mut out = Vec::with_capacity(files.len());
+        for f in files {
+            let buf = priti12::typed_array::new_array_buffer(vm, f.bytes.to_vec());
+            let row = vec![js_str(&f.name), js_str(&f.mime), Value::Number(f.last_modified), buf];
+            out.push(array(vm, row));
+        }
+        Ok(array(vm, out))
+    });
+    global_set(vm, "__nirvanaInputFiles", Value::Object(files_fn));
+    let h = handle.clone();
+    let clear_files = host_fn(vm, "__nirvanaClearInputFiles", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            h.dom.borrow_mut().set_input_files(id, Vec::new());
+            crate::dom::element::mark(&h);
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaClearInputFiles", Value::Object(clear_files));
+    let h = handle.clone();
+    let req_chooser = host_fn(vm, "__nirvanaRequestFileChooser", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            h.file_chooser_request.set(Some(id));
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaRequestFileChooser", Value::Object(req_chooser));
+
     // __nirvanaRequestSelectPicker(select): `select.showPicker()` asks the app to open
     // the select's picker (the engine takes it with the tap that allowed it).
     let h = handle.clone();

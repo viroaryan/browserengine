@@ -290,8 +290,28 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
                 let kv = get(vm, &pair, "0");
                 let k = to_str(vm, &kv)?;
                 let vv = get(vm, &pair, "1");
-                let v = to_str(vm, &vv)?;
-                entries.push((k, v));
+                // A File (or Blob) entry keeps its bytes for a multipart body.
+                let bytes = get(vm, &vv, "_u8");
+                let value = match priti12::typed_array::bytes_of(vm, &bytes) {
+                    Some(data) if vv.as_object().is_some() => {
+                        let name_v = get(vm, &vv, "name");
+                        let name = if name_v.is_undefined() { "blob".to_string() } else { to_str(vm, &name_v)? };
+                        let type_v = get(vm, &vv, "type");
+                        let mime = if type_v.is_undefined() { String::new() } else { to_str(vm, &type_v)? };
+                        let lm = match get(vm, &vv, "lastModified") {
+                            Value::Number(n) => n,
+                            _ => 0.0,
+                        };
+                        nirvana_dom::FormValue::File(std::sync::Arc::new(nirvana_dom::FileData {
+                            name,
+                            mime,
+                            last_modified: lm,
+                            bytes: std::sync::Arc::from(data),
+                        }))
+                    }
+                    _ => nirvana_dom::FormValue::Text(to_str(vm, &vv)?),
+                };
+                entries.push((k, value));
             }
         }
         *h.pending_form_post.borrow_mut() = Some(crate::dom::FormPost { url: url.clone(), enctype, entries });

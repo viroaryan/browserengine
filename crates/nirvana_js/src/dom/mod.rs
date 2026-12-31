@@ -128,11 +128,11 @@ pub struct CanvasBackend {
 }
 
 /// A script-submitted POST form: absolute action URL, `enctype`, and the entry list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FormPost {
     pub url: String,
     pub enctype: String,
-    pub entries: Vec<(String, String)>,
+    pub entries: Vec<(String, nirvana_dom::FormValue)>,
 }
 
 #[derive(Clone)]
@@ -167,6 +167,9 @@ pub struct DomHandle {
     /// has captured it, and the one `setPointerCapture` / `releasePointerCapture` asked
     /// for, which takes over at the next pointer event.
     pub pointer_down: Rc<Cell<bool>>,
+    /// An `<input type=file>` whose `click()` / `showPicker()` the page called during a
+    /// tap: the embedder opens its file chooser for it.
+    pub file_chooser_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     /// A `<select>` whose `showPicker()` the page called, for the embedder.
     pub select_picker_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     pub pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
@@ -248,6 +251,7 @@ impl DomHandle {
             pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
             pointer_down: Rc::new(Cell::new(false)),
             select_picker_request: Rc::new(Cell::new(None)),
+            file_chooser_request: Rc::new(Cell::new(None)),
             pointer_capture: Rc::new(Cell::new(None)),
             pending_pointer_capture: Rc::new(Cell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),

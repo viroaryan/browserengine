@@ -170,6 +170,76 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, if (saved) "PDF saved" else "Couldn't save the PDF", Toast.LENGTH_SHORT).show()
     }
 
+    private companion object {
+        /** The largest file a page's file input takes. */
+        const val MAX_UPLOAD_BYTES = 100L * 1024 * 1024
+    }
+
+    // The page's file inputs: one document, or several for `multiple`.
+    private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        deliverPickedFiles(listOfNotNull(uri))
+    }
+    private val pickFilesLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        deliverPickedFiles(uris)
+    }
+
+    /** Opens the system file picker for a page's file input (request JSON from the engine). */
+    private fun openFileChooser(json: String) {
+        val req = runCatching { org.json.JSONObject(json) }.getOrNull()
+        val accept = req?.optJSONArray("accept")
+        val mimes = buildList {
+            for (i in 0 until (accept?.length() ?: 0)) {
+                val token = accept!!.optString(i)
+                if (token.contains('/')) {
+                    add(token)
+                } else {
+                    android.webkit.MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(token.removePrefix(".").lowercase())?.let { add(it) }
+                }
+            }
+        }.distinct().ifEmpty { listOf("*/*") }.toTypedArray()
+        try {
+            if (req?.optBoolean("multiple") == true) pickFilesLauncher.launch(mimes) else pickFileLauncher.launch(mimes)
+        } catch (_: android.content.ActivityNotFoundException) {
+            nirvanaView.deliverChosenFiles(null)
+        }
+    }
+
+    /** Reads the picked documents off the main thread and hands them to the page. */
+    private fun deliverPickedFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) {
+            nirvanaView.deliverChosenFiles(null)
+            return
+        }
+        val view = nirvanaView
+        Thread {
+            val files = uris.mapNotNull { readPickedFile(it) }
+            view.post { view.deliverChosenFiles(files) }
+        }.start()
+    }
+
+    private fun readPickedFile(uri: Uri): com.nirvana.browser.engine.NirvanaView.ChosenFile? = runCatching {
+        var name = uri.lastPathSegment ?: "file"
+        var size = -1L
+        var modified = System.currentTimeMillis().toDouble()
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val n = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (n >= 0 && !c.isNull(n)) name = c.getString(n)
+                val s = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                if (s >= 0 && !c.isNull(s)) size = c.getLong(s)
+                val m = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                if (m >= 0 && !c.isNull(m)) modified = c.getLong(m).toDouble()
+            }
+        }
+        // Pages get files up to 100 MB each.
+        if (size > MAX_UPLOAD_BYTES) return@runCatching null
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+        if (bytes.size > MAX_UPLOAD_BYTES) return@runCatching null
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        com.nirvana.browser.engine.NirvanaView.ChosenFile(name, mime, modified, bytes)
+    }.getOrNull()
+
     private val settingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -709,6 +779,7 @@ class MainActivity : AppCompatActivity() {
                 if (pageMayOpen(clean)) navigateTo(clean)
             }
         }
+        nirvanaView.onFileChooserListener = { json -> runOnUiThread { openFileChooser(json) } }
         nirvanaView.onNewTabListener = { url ->
             runOnUiThread {
                 if (pageMayOpen(url)) {

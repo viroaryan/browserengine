@@ -945,6 +945,58 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// The file chooser an `<input type=file>` asks for after a tap, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeFileChooser(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, |engine| engine.take_file_chooser()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// One file the user chose: its display name, MIME type, last-modified time (ms since
+/// the epoch) and bytes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAddChosenFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    name: JString,
+    mime: JString,
+    last_modified: jni::sys::jdouble,
+    bytes: jni::objects::JByteArray,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let name: String = env.get_string(&name).map(Into::into).unwrap_or_default();
+        let mime: String = env.get_string(&mime).map(Into::into).unwrap_or_default();
+        let Ok(data) = env.convert_byte_array(&bytes) else { return };
+        with_engine_mut(engine_ptr, |engine| engine.add_chosen_file(&name, &mime, last_modified, data));
+    }));
+}
+
+/// The file chooser closed (cancelled, or with the files added).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFinishFileChoice(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    cancelled: jboolean,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.finish_file_choice(cancelled != 0));
+    }));
+}
+
 /// A finger that went down at (down_x, down_y) started dragging; now at (x, y). Returns
 /// 0 (the page ignores drags), 1 (it follows, the app scrolls) or 2 (it takes the gesture).
 #[unsafe(no_mangle)]

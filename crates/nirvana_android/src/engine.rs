@@ -262,6 +262,10 @@ pub struct NirvanaEngine {
     pending_select_picker: Option<NodeId>,
     /// A finger dragging on the page (see [`NirvanaEngine::drag_start`]).
     drag: Option<PageDrag>,
+    /// An `<input type=file>` the user tapped (or a tap's script clicked), waiting for the
+    /// app's file chooser; then the one whose chooser is open, with the files received.
+    pending_file_chooser: Option<NodeId>,
+    open_file_chooser: Option<(NodeId, Vec<std::sync::Arc<nirvana_dom::FileData>>)>,
     open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
     display_list: Option<std::rc::Rc<DisplayList>>,
@@ -592,6 +596,8 @@ impl NirvanaEngine {
             target_element: None,
             pending_select_picker: None,
             drag: None,
+            pending_file_chooser: None,
+            open_file_chooser: None,
             open_select_picker: None,
             display_list: None,
             last_load_breakdown: String::new(),
@@ -1462,7 +1468,7 @@ impl NirvanaEngine {
         if let Some(js) = self.js_runtime.as_ref()
             && let Some(fp) = js.take_pending_form_post()
         {
-            let (content_type, body) = crate::interaction::encode_form_body(
+            let (content_type, body) = crate::interaction::encode_form_values(
                 &fp.enctype,
                 &fp.entries,
                 std::time::SystemTime::now()
@@ -1852,6 +1858,8 @@ impl NirvanaEngine {
         self.pending_select_picker = None;
         self.open_select_picker = None;
         self.drag = None;
+        self.pending_file_chooser = None;
+        self.open_file_chooser = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -2248,6 +2256,8 @@ impl NirvanaEngine {
         self.pending_select_picker = None;
         self.open_select_picker = None;
         self.drag = None;
+        self.pending_file_chooser = None;
+        self.open_file_chooser = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -4266,6 +4276,9 @@ impl NirvanaEngine {
                 if let Some(sel) = js.take_select_picker_request() {
                     self.pending_select_picker = Some(sel);
                 }
+                if let Some(input) = js.take_file_chooser_request() {
+                    self.pending_file_chooser = Some(input);
+                }
                 if js.has_mutated() {
                     dom_mutated = true;
                 }
@@ -4348,6 +4361,8 @@ impl NirvanaEngine {
                         native_dom_changed = true;
                     } else if let Some(sel) = crate::interaction::tapped_select(&dom, target_id) {
                         self.pending_select_picker = Some(sel);
+                    } else if crate::interaction::is_enabled_file_input(&dom, target_id) {
+                        self.pending_file_chooser = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -4361,6 +4376,8 @@ impl NirvanaEngine {
                         native_dom_changed = true;
                     } else if let Some(sel) = crate::interaction::tapped_select(dom, target_id) {
                         self.pending_select_picker = Some(sel);
+                    } else if crate::interaction::is_enabled_file_input(dom, target_id) {
+                        self.pending_file_chooser = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -6061,6 +6078,60 @@ impl NirvanaEngine {
         };
         self.open_select_picker = Some(sel);
         Some(json)
+    }
+
+    /// The file chooser an `<input type=file>` asks for after a tap, as JSON:
+    /// `{"accept":[...],"multiple":bool,"capture":"user"|"environment"|""}`, or None.
+    /// The input stays waiting for [`Self::add_chosen_file`] and [`Self::finish_file_choice`].
+    pub fn take_file_chooser(&mut self) -> Option<String> {
+        let input = self.pending_file_chooser.take()?;
+        let json = match self.shared_dom {
+            Some(ref shared) => crate::interaction::file_chooser_json(&shared.borrow(), input),
+            None => crate::interaction::file_chooser_json(self.dom.as_ref()?, input),
+        };
+        self.open_file_chooser = Some((input, Vec::new()));
+        Some(json)
+    }
+
+    /// One file the user chose in the open file chooser.
+    pub fn add_chosen_file(&mut self, name: &str, mime: &str, last_modified_ms: f64, bytes: Vec<u8>) {
+        if let Some((_, files)) = self.open_file_chooser.as_mut() {
+            let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
+            files.push(std::sync::Arc::new(nirvana_dom::FileData {
+                name,
+                mime: mime.to_ascii_lowercase(),
+                last_modified: last_modified_ms,
+                bytes: std::sync::Arc::from(bytes),
+            }));
+        }
+    }
+
+    /// The file chooser closed: the chosen files become the input's (a single-file input
+    /// keeps the first), and the page gets `input` and `change`; a cancelled chooser
+    /// fires `cancel` and keeps the input as it was (HTML §4.10.5.1.18).
+    pub fn finish_file_choice(&mut self, cancelled: bool) {
+        let Some((input, mut files)) = self.open_file_chooser.take() else { return };
+        if cancelled || files.is_empty() {
+            if let Some(js) = self.js_runtime.as_mut() {
+                let _ = js.dispatch_event_non_bubbling(input, "cancel");
+            }
+            return;
+        }
+        let multiple = self.dom.as_ref().is_some_and(|d| d.get_attribute(input, "multiple").is_some());
+        if !multiple {
+            files.truncate(1);
+        }
+        if let Some(ref shared) = self.shared_dom {
+            shared.borrow_mut().set_input_files(input, files.clone());
+            self.dom = Some(shared.borrow().clone());
+        } else if let Some(ref mut dom) = self.dom {
+            dom.set_input_files(input, files);
+        }
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.dispatch_event(input, "input");
+            let _ = js.dispatch_event(input, "change");
+        }
+        self.render_guarded();
     }
 
     /// Closes an open picker without a pick.

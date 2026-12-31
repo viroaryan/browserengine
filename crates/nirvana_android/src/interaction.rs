@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use nirvana_dom::{DomTree, NodeId, NodeType};
+use nirvana_dom::{DomTree, FormValue, NodeId, NodeType};
 use nirvana_layout::box_type::LayoutBox;
 use nirvana_url::Url;
 
@@ -151,14 +151,37 @@ fn form_attr<'a>(dom: &'a DomTree, form_id: NodeId, submitter: Option<NodeId>, n
 /// Encodes form entries for `enctype` (HTML "multipart/form-data encoding algorithm",
 /// "text/plain encoding algorithm", or urlencoded). Returns (content type, body).
 pub fn encode_form_body(enctype: &str, pairs: &[(String, String)], boundary_seed: u64) -> (String, Vec<u8>) {
+    let values: Vec<(String, FormValue)> = pairs.iter().map(|(k, v)| (k.clone(), FormValue::Text(v.clone()))).collect();
+    encode_form_values(enctype, &values, boundary_seed)
+}
+
+/// [`encode_form_body`] for an entry list that can hold files: multipart sends each file's
+/// bytes with its name and type; the other encodings send its name.
+pub fn encode_form_values(enctype: &str, pairs: &[(String, FormValue)], boundary_seed: u64) -> (String, Vec<u8>) {
     match enctype.trim().to_ascii_lowercase().as_str() {
         "multipart/form-data" => {
             let boundary = format!("----NirvanaFormBoundary{boundary_seed:016x}");
             let mut body = Vec::new();
             for (k, v) in pairs {
                 let esc = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
-                body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(k)).as_bytes());
-                body.extend_from_slice(v.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+                match v {
+                    FormValue::Text(t) => {
+                        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(k)).as_bytes());
+                        body.extend_from_slice(t.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+                    }
+                    FormValue::File(f) => {
+                        let mime = if f.mime.is_empty() { "application/octet-stream" } else { f.mime.as_str() };
+                        body.extend_from_slice(
+                            format!(
+                                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {mime}\r\n\r\n",
+                                esc(k),
+                                esc(&f.name)
+                            )
+                            .as_bytes(),
+                        );
+                        body.extend_from_slice(&f.bytes);
+                    }
+                }
                 body.extend_from_slice(b"\r\n");
             }
             body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
@@ -169,7 +192,7 @@ pub fn encode_form_body(enctype: &str, pairs: &[(String, String)], boundary_seed
             for (k, v) in pairs {
                 body.push_str(k);
                 body.push('=');
-                body.push_str(v);
+                body.push_str(v.as_text());
                 body.push_str("\r\n");
             }
             ("text/plain".to_string(), body.into_bytes())
@@ -177,7 +200,7 @@ pub fn encode_form_body(enctype: &str, pairs: &[(String, String)], boundary_seed
         _ => {
             let body = pairs
                 .iter()
-                .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
+                .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v.as_text())))
                 .collect::<Vec<_>>()
                 .join("&");
             ("application/x-www-form-urlencoded".to_string(), body.into_bytes())
@@ -217,7 +240,7 @@ pub fn build_form_submission(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64)
                 ^ 0x9e37_79b9_7f4a_7c15;
-            let (content_type, body) = encode_form_body(enctype, &pairs, seed);
+            let (content_type, body) = encode_form_values(enctype, &pairs, seed);
             Some(FormSubmission::Post { url, content_type, body })
         }
         _ => build_form_submit_url(dom, form_id, submitter_id, input_buffers, current_url).map(FormSubmission::Get),
@@ -241,12 +264,12 @@ pub fn build_form_submit_url(
         action_attr.to_string()
     };
 
-    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut pairs: Vec<(String, FormValue)> = Vec::new();
     collect_form_controls(dom, form_id, submitter_id, input_buffers, &mut pairs);
 
     let query: String = pairs
         .into_iter()
-        .map(|(k, v)| format!("{}={}", form_urlencode(&k), form_urlencode(&v)))
+        .map(|(k, v)| format!("{}={}", form_urlencode(&k), form_urlencode(v.as_text())))
         .collect::<Vec<_>>()
         .join("&");
 
@@ -272,8 +295,9 @@ fn collect_form_controls(
     node_id: NodeId,
     submitter_id: Option<NodeId>,
     input_buffers: &HashMap<NodeId, InputBufferEntry>,
-    out: &mut Vec<(String, String)>,
+    out: &mut Vec<(String, FormValue)>,
 ) {
+    let text = |s: String| FormValue::Text(s);
     for child in dom.children(node_id) {
         if dom.node_type(child) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(child)
@@ -292,16 +316,35 @@ fn collect_form_controls(
                         "checkbox" | "radio" => {
                             if dom.checkedness(child) {
                                 let v = dom.get_attribute(child, "value").unwrap_or("on");
-                                out.push((name.to_string(), v.to_string()));
+                                out.push((name.to_string(), text(v.to_string())));
                             }
                         }
                         "submit" | "image" => {
                             if submitter_id == Some(child) {
                                 let v = dom.get_attribute(child, "value").unwrap_or("");
-                                out.push((name.to_string(), v.to_string()));
+                                out.push((name.to_string(), text(v.to_string())));
                             }
                         }
-                        "button" | "reset" | "file" => {}
+                        "button" | "reset" => {}
+                        // Each chosen file, or one empty file when none was chosen
+                        // (HTML "constructing the entry list").
+                        "file" => {
+                            let files = dom.input_files(child);
+                            if files.is_empty() {
+                                out.push((
+                                    name.to_string(),
+                                    FormValue::File(std::sync::Arc::new(nirvana_dom::FileData {
+                                        name: String::new(),
+                                        mime: "application/octet-stream".into(),
+                                        last_modified: 0.0,
+                                        bytes: std::sync::Arc::from(Vec::new()),
+                                    })),
+                                ));
+                            }
+                            for f in files {
+                                out.push((name.to_string(), FormValue::File(f.clone())));
+                            }
+                        }
                         _ => {
                             let val = dom
                                 .dirty_control_value(child)
@@ -309,7 +352,7 @@ fn collect_form_controls(
                                 .or_else(|| input_buffers.get(&child).map(|b| b.0.clone()))
                                 .or_else(|| dom.get_attribute(child, "value").map(String::from))
                                 .unwrap_or_default();
-                            out.push((name.to_string(), val));
+                            out.push((name.to_string(), text(val)));
                         }
                     }
                 } else if tag.eq_ignore_ascii_case("textarea") {
@@ -318,17 +361,17 @@ fn collect_form_controls(
                         .map(String::from)
                         .or_else(|| input_buffers.get(&child).map(|b| b.0.clone()))
                         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, child));
-                    out.push((name.to_string(), val));
+                    out.push((name.to_string(), text(val)));
                 } else if tag.eq_ignore_ascii_case("select") {
                     // Every selected option (several for `multiple`), disabled ones left out.
                     for opt in dom.selected_options(child) {
                         if !dom.option_disabled(opt) {
-                            out.push((name.to_string(), option_value(dom, opt)));
+                            out.push((name.to_string(), text(option_value(dom, opt))));
                         }
                     }
                 } else if tag.eq_ignore_ascii_case("button") && submitter_id == Some(child) {
                     let v = dom.get_attribute(child, "value").unwrap_or("");
-                    out.push((name.to_string(), v.to_string()));
+                    out.push((name.to_string(), text(v.to_string())));
                 }
             }
             collect_form_controls(dom, child, submitter_id, input_buffers, out);
@@ -341,6 +384,55 @@ fn option_value(dom: &DomTree, option: NodeId) -> String {
     dom.get_attribute(option, "value")
         .map(String::from)
         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, option).trim().to_string())
+}
+
+/// An `<input type=file>` that can take files (not disabled, also through a fieldset).
+pub fn is_enabled_file_input(dom: &DomTree, node: NodeId) -> bool {
+    if !dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        || !dom.get_attribute(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+        || dom.get_attribute(node, "disabled").is_some()
+    {
+        return false;
+    }
+    let mut up = dom.parent(node);
+    while let Some(id) = up {
+        if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("fieldset")) && dom.get_attribute(id, "disabled").is_some() {
+            return false;
+        }
+        up = dom.parent(id);
+    }
+    true
+}
+
+/// What the app's file chooser should offer for an `<input type=file>`, as JSON:
+/// `{"accept":["image/*",".pdf"],"multiple":bool,"capture":""}` (the `accept` tokens
+/// lower-cased, empty for any file).
+pub fn file_chooser_json(dom: &DomTree, input: NodeId) -> String {
+    let accept: Vec<String> = dom
+        .get_attribute(input, "accept")
+        .unwrap_or("")
+        .split(',')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty() && (t.starts_with('.') || t.contains('/')))
+        .collect();
+    let mut out = String::from("{\"accept\":[");
+    for (i, a) in accept.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, a);
+    }
+    out.push_str("],\"multiple\":");
+    out.push_str(if dom.get_attribute(input, "multiple").is_some() { "true" } else { "false" });
+    let capture = match dom.get_attribute(input, "capture").map(|c| c.trim().to_ascii_lowercase()) {
+        Some(c) if c == "user" => "user",
+        Some(_) => "environment",
+        None => "",
+    };
+    out.push_str(",\"capture\":");
+    push_json_str(&mut out, capture);
+    out.push('}');
+    out
 }
 
 /// The `<select>` a tap on `node` opens: the select itself, or the one around a tapped

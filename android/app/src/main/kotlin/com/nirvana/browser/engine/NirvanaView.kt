@@ -191,6 +191,25 @@ class NirvanaView @JvmOverloads constructor(
     /** A URL the page opened with `window.open` during a tap: the app opens it in a new tab. */
     var onNewTabListener: ((String) -> Unit)? = null
     /**
+     * Called with the page's file chooser request (JSON: accept, multiple, capture) when
+     * a tap asks for files. The app answers once with [deliverChosenFiles].
+     */
+    var onFileChooserListener: ((String) -> Unit)? = null
+
+    /** A file the user picked for the page: display name, MIME type, last-modified ms, bytes. */
+    class ChosenFile(val name: String, val mime: String, val lastModifiedMs: Double, val bytes: ByteArray)
+
+    /** Hands the picked files to the page (null when the chooser was cancelled). */
+    fun deliverChosenFiles(files: List<ChosenFile>?) {
+        synchronized(engineLock) {
+            val eng = _engine ?: return
+            files?.forEach { eng.addChosenFile(it.name, it.mime, it.lastModifiedMs, it.bytes) }
+            eng.finishFileChoice(files.isNullOrEmpty())
+            drawFrameLocked(eng)
+        }
+        nudgeLoop()
+    }
+    /**
      * Called with (media address, page address, media info JSON) when the user taps a
      * `<video>` or an `<audio controls>` bar. The address is `mse:<id>` for media fed
      * by Media Source Extensions, a `blob:` URL the player materializes through the
@@ -692,6 +711,13 @@ class NirvanaView @JvmOverloads constructor(
                 }
 
                 nudgeLoop()
+                val fileRequest = synchronized(engineLock) { _engine?.takeFileChooser() }
+                if (fileRequest != null) {
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    val chooser = onFileChooserListener
+                    if (chooser != null) chooser(fileRequest) else deliverChosenFiles(null)
+                    return true
+                }
                 val picker = synchronized(engineLock) { _engine?.takeSelectPicker() }
                 if (picker != null) {
                     imm?.hideSoftInputFromWindow(windowToken, 0)

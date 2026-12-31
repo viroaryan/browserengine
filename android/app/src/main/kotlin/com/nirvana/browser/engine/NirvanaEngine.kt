@@ -433,6 +433,29 @@ class NirvanaEngine internal constructor(
         nativeDragEnd(nativePtr, x, y, cancelled)
     }
 
+    /**
+     * The file chooser a file input asks for after a tap, as JSON
+     * (`{"accept":[...],"multiple":bool,"capture":""}`), or null. Answer it with
+     * [addChosenFile] for each file, then [finishFileChoice].
+     */
+    @Synchronized
+    fun takeFileChooser(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeFileChooser(nativePtr)
+    }
+
+    @Synchronized
+    fun addChosenFile(name: String, mime: String, lastModifiedMs: Double, bytes: ByteArray) {
+        if (nativePtr == 0L) return
+        nativeAddChosenFile(nativePtr, name, mime, lastModifiedMs, bytes)
+    }
+
+    @Synchronized
+    fun finishFileChoice(cancelled: Boolean) {
+        if (nativePtr == 0L) return
+        nativeFinishFileChoice(nativePtr, cancelled)
+    }
+
     /** The picker for a `<select>` the user just tapped, as JSON, or null (see [SelectPicker]). */
     @Synchronized
     fun takeSelectPicker(): String? {
@@ -715,6 +738,9 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
     private external fun nativeTakeNewTabRequests(enginePtr: Long): String?
     private external fun nativeTakeSelectPicker(enginePtr: Long): String?
+    private external fun nativeTakeFileChooser(enginePtr: Long): String?
+    private external fun nativeAddChosenFile(enginePtr: Long, name: String, mime: String, lastModifiedMs: Double, bytes: ByteArray)
+    private external fun nativeFinishFileChoice(enginePtr: Long, cancelled: Boolean)
     private external fun nativeDragStart(enginePtr: Long, downX: Float, downY: Float, x: Float, y: Float): Int
     private external fun nativeDragMove(enginePtr: Long, x: Float, y: Float): Boolean
     private external fun nativeDragEnd(enginePtr: Long, x: Float, y: Float, cancelled: Boolean)

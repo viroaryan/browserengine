@@ -31,4 +31,4 @@ pub use rich_edit_selection::{
     XmlSerializeOptions, XmlSerializer, find_editing_host, normalize_data_transfer_format,
     resolve_content_editable_mode,
 };
-pub use tree::{CharKind, DomError, DomTree, ElementState, QuirksMode, TopLayerKind};
+pub use tree::{CharKind, DomError, DomTree, ElementState, FileData, FormValue, QuirksMode, TopLayerKind};

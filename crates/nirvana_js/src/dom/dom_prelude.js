@@ -1444,8 +1444,36 @@
   };
   def(HP, 'click', function () {
     var e = new g.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
-    return this.dispatchEvent(e);
+    var ok = this.dispatchEvent(e);
+    // A file input's activation behaviour opens the file chooser, during a tap only.
+    if (ok && this.localName === 'input' && String(this.type) === 'file' && !this.disabled) requestFileChooser(this);
+    return ok;
   });
+  function requestFileChooser(el) {
+    var active = false;
+    try { active = typeof __nirvanaUserActivation === 'function' && !!__nirvanaUserActivation()[0]; } catch (e) {}
+    if (active && typeof g.__nirvanaRequestFileChooser === 'function') g.__nirvanaRequestFileChooser(el);
+  }
+  // FileList (File API §5.2) for `input.files`, cached per chosen set.
+  function FileList() { throw new TypeError('Illegal constructor'); }
+  FileList.prototype.item = function (i) { return this[i >>> 0] || null; };
+  if (typeof Symbol !== 'undefined' && Symbol.iterator) {
+    FileList.prototype[Symbol.iterator] = function () { return Array.prototype.slice.call(this)[Symbol.iterator](); };
+  }
+  g.FileList = FileList;
+  function fileListOf(el) {
+    var rows = typeof g.__nirvanaInputFiles === 'function' ? g.__nirvanaInputFiles(el) : [];
+    var key = rows.map(function (r) { return r[0] + '|' + r[2] + '|' + r[3].byteLength; }).join('/');
+    if (el.__fileList && el.__fileListKey === key) return el.__fileList;
+    var list = Object.create(FileList.prototype);
+    rows.forEach(function (r, i) {
+      Object.defineProperty(list, i, { value: new g.File([r[3]], r[0], { type: r[1], lastModified: r[2] }), enumerable: true });
+    });
+    Object.defineProperty(list, 'length', { value: rows.length });
+    Object.defineProperty(el, '__fileList', { value: list, writable: true, configurable: true });
+    Object.defineProperty(el, '__fileListKey', { value: key, writable: true, configurable: true });
+    return list;
+  }
   // Forms and inputs.
   protosOf(['input', 'select', 'textarea', 'button', 'fieldset', 'output', 'label', 'object', 'option', 'legend']).forEach(function (P) {
     getter(P, 'form', function () { return this.closest ? this.closest('form') : null; });
@@ -1706,7 +1734,11 @@
     try { active = typeof __nirvanaUserActivation === 'function' && !!__nirvanaUserActivation()[0]; } catch (e) {}
     if (!active) throw new g.DOMException('showPicker() requires a user gesture.', 'NotAllowedError');
   }
-  def(tagProtos.input, 'showPicker', function () { showPickerChecks(this); });
+  def(tagProtos.input, 'showPicker', function () {
+    showPickerChecks(this);
+    if (String(this.type) === 'file') requestFileChooser(this);
+  });
+  getter(tagProtos.input, 'files', function () { return String(this.type) === 'file' ? fileListOf(this) : null; }, function () {});
   def(tagProtos.select, 'showPicker', function () {
     showPickerChecks(this);
     if (typeof g.__nirvanaRequestSelectPicker === 'function') g.__nirvanaRequestSelectPicker(this);
@@ -1754,7 +1786,13 @@
       if (tag === 'input') {
         var type = String(el.getAttribute('type') || 'text').toLowerCase();
         if ((type === 'checkbox' || type === 'radio') && !el.checked) continue;
-        if (type === 'file') { out.push([name, '']); continue; }
+        // Each chosen file, or one empty file when none was chosen.
+        if (type === 'file') {
+          var files = el.files;
+          if (!files || !files.length) out.push([name, new g.File([], '', { type: 'application/octet-stream' })]);
+          else for (var fj = 0; fj < files.length; fj++) out.push([name, files[fj]]);
+          continue;
+        }
         out.push([name, (type === 'checkbox' || type === 'radio') ? (el.getAttribute('value') === null ? 'on' : el.value) : String(el.value == null ? '' : el.value)]);
       } else if (tag === 'select') {
         var chosen = el.selectedOptions;
@@ -1790,7 +1828,10 @@
       if (typeof g.__nirvanaSubmitPost === 'function') g.__nirvanaSubmitPost(url.href, enctype, formEntries(form, submitter));
       return;
     }
-    url.search = new g.URLSearchParams(formEntries(form, submitter)).toString();
+    // In a query a file stands for its name.
+    url.search = new g.URLSearchParams(formEntries(form, submitter).map(function (e) {
+      return [e[0], g.File && e[1] instanceof g.File ? e[1].name : String(e[1])];
+    })).toString();
     g.location.assign(url.href);
   }
   def(FormP, 'submit', function () { submitForm(this, null); });
@@ -2722,70 +2763,68 @@
       var o = doc.createElement('option');
       if (text !== undefined) o.textContent = text;
       if (value !== undefined) o.setAttribute('value', value);
-      if (sel || defSel) o.setAttribute('selected', '');
+      // `defaultSelected` sets the attribute; `selected` sets the selectedness.
+      if (defSel) o.setAttribute('selected', '');
+      if (sel) o.selected = true;
       return o;
     };
   }
-  // Blob keeps bytes; `_text` decodes them as UTF-8 on demand.
-  if (typeof g.Blob === 'undefined') {
-    var blobPart = function (p) {
-      if (p instanceof ArrayBuffer) return new Uint8Array(p);
-      if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
-      if (p && p._u8) return p._u8;
-      return new TextEncoder().encode(String(p));
-    };
-    g.Blob = class Blob {
-      constructor(parts, opts) {
-        var chunks = (parts || []).map(blobPart), n = 0;
-        chunks.forEach(function (c) { n += c.length; });
-        var u8 = chunks.length === 1 ? chunks[0].slice() : new Uint8Array(n), at = 0;
-        if (chunks.length !== 1) chunks.forEach(function (c) { u8.set(c, at); at += c.length; });
-        Object.defineProperty(this, '_u8', { value: u8, enumerable: false });
-        this.type = String((opts && opts.type) || '').toLowerCase();
-        this.size = u8.length;
-      }
-      get _text() { return new TextDecoder().decode(this._u8); }
-      text() { return Promise.resolve(this._text); }
-      arrayBuffer() { return Promise.resolve(this._u8.slice().buffer); }
-      bytes() { return Promise.resolve(this._u8.slice()); }
-      slice(a, b, t) {
-        var n = this.size;
-        a = a === undefined ? 0 : (a < 0 ? Math.max(n + a, 0) : Math.min(a, n));
-        b = b === undefined ? n : (b < 0 ? Math.max(n + b, 0) : Math.min(b, n));
-        return new g.Blob([this._u8.subarray(a, Math.max(a, b))], { type: t || '' });
-      }
-      stream() {
-        var u8 = this._u8;
-        if (typeof g.ReadableStream !== 'function') return null;
-        return new g.ReadableStream({ start: function (c) { c.enqueue(u8.slice()); c.close(); } });
-      }
-    };
-  }
-  if (typeof g.File === 'undefined') {
-    g.File = class File extends g.Blob {
-      constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); }
-    };
-  }
+  // Blob and File come from the web API prelude (webapi/mod.rs), installed first.
+  // FileReader (File API §6): reads a Blob asynchronously with loadstart, progress,
+  // load (or abort/error) and loadend, as handlers and listeners.
   if (typeof g.FileReader === 'undefined') {
-    g.FileReader = class FileReader {
-      constructor() { this.readyState = 0; this.result = null; this.error = null; }
-      _done(v) { var s = this; setTimeout(function () { s.readyState = 2; s.result = v; if (s.onload) s.onload({ target: s }); if (s.onloadend) s.onloadend({ target: s }); }, 0); }
-      readAsText(b) { this._done(b && b._text !== undefined ? b._text : ''); }
-      readAsDataURL(b) {
-        var u8 = (b && b._u8) || new Uint8Array(0), s = '';
-        for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-        this._done('data:' + ((b && b.type) || 'application/octet-stream') + ';base64,' + btoa(s));
-      }
-      readAsArrayBuffer(b) { this._done(((b && b._u8) || new Uint8Array(0)).slice().buffer); }
-      readAsBinaryString(b) {
-        var u8 = (b && b._u8) || new Uint8Array(0), s = '';
-        for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-        this._done(s);
-      }
-      abort() {}
-      addEventListener(t, fn) { this['on' + t] = fn; }
-      removeEventListener() {}
+    var FR = function FileReader() {
+      this.readyState = 0; this.result = null; this.error = null;
+      Object.defineProperty(this, '_l', { value: {}, enumerable: false });
+      Object.defineProperty(this, '_job', { value: 0, writable: true, enumerable: false });
     };
+    FR.EMPTY = 0; FR.LOADING = 1; FR.DONE = 2;
+    FR.prototype.EMPTY = 0; FR.prototype.LOADING = 1; FR.prototype.DONE = 2;
+    FR.prototype.addEventListener = function (t, fn) { if (typeof fn === 'function') (this._l[t] = this._l[t] || []).push(fn); };
+    FR.prototype.removeEventListener = function (t, fn) { var l = this._l[t]; if (l) { var i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } };
+    FR.prototype._fire = function (t, loaded, total) {
+      var ev = typeof g.ProgressEvent === 'function' ? new g.ProgressEvent(t, { lengthComputable: true, loaded: loaded, total: total })
+        : { type: t, lengthComputable: true, loaded: loaded, total: total };
+      try { Object.defineProperty(ev, 'target', { value: this }); Object.defineProperty(ev, 'currentTarget', { value: this }); } catch (e) {}
+      var h = this['on' + t];
+      if (typeof h === 'function') { try { h.call(this, ev); } catch (e) { if (g.console) console.error(e); } }
+      (this._l[t] || []).slice().forEach(function (fn) { try { fn.call(this, ev); } catch (e) { if (g.console) console.error(e); } }, this);
+    };
+    FR.prototype._read = function (blob, convert) {
+      if (this.readyState === 1) throw new g.DOMException('The object is already busy reading Blobs.', 'InvalidStateError');
+      if (!(blob instanceof g.Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
+      var self = this, job = ++this._job, u8 = blob._u8 || new Uint8Array(0), n = u8.length;
+      this.readyState = 1; this.result = null; this.error = null;
+      setTimeout(function () {
+        if (self._job !== job) return;
+        self._fire('loadstart', 0, n);
+        setTimeout(function () {
+          if (self._job !== job) return;
+          var out;
+          try { out = convert(u8, blob); } catch (e) {
+            self.readyState = 2; self.error = new g.DOMException(String(e && e.message || e), 'NotReadableError');
+            self._fire('error', 0, n); self._fire('loadend', 0, n); return;
+          }
+          self.readyState = 2; self.result = out;
+          self._fire('progress', n, n); self._fire('load', n, n); self._fire('loadend', n, n);
+        }, 0);
+      }, 0);
+    };
+    function binStr(u8) { var s = ''; for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; }
+    FR.prototype.readAsText = function (b, enc) {
+      this._read(b, function (u8) { return new TextDecoder(enc === undefined ? 'utf-8' : String(enc)).decode(u8); });
+    };
+    FR.prototype.readAsDataURL = function (b) {
+      this._read(b, function (u8, blob) { return 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + btoa(binStr(u8)); });
+    };
+    FR.prototype.readAsArrayBuffer = function (b) { this._read(b, function (u8) { return u8.slice().buffer; }); };
+    FR.prototype.readAsBinaryString = function (b) { this._read(b, binStr); };
+    FR.prototype.abort = function () {
+      if (this.readyState !== 1) return;
+      this._job++; this.readyState = 2; this.result = null;
+      this._fire('abort', 0, 0); this._fire('loadend', 0, 0);
+    };
+    g.FileReader = FR;
   }
   if (typeof g.DOMParser === 'undefined') {
     g.DOMParser = class DOMParser {

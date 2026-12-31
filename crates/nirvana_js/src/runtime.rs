@@ -533,6 +533,12 @@ impl JsRuntime {
         })
     }
 
+    /// The `<input type=file>` whose `click()` / `showPicker()` the page called since the
+    /// last call.
+    pub fn take_file_chooser_request(&self) -> Option<NodeId> {
+        self.dom_handle.as_ref().and_then(|h| h.file_chooser_request.take())
+    }
+
     /// The `<select>` whose `showPicker()` the page called since the last call.
     pub fn take_select_picker_request(&self) -> Option<NodeId> {
         self.dom_handle.as_ref().and_then(|h| h.select_picker_request.take())

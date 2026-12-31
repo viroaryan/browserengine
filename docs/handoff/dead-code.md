@@ -346,8 +346,28 @@ Tests: nirvana_js/tests/selection_modify_test.rs (2), nirvana_android/tests/imag
 - `showPicker()`: NotAllowedError without a tap, InvalidStateError when not mutable; a
   `select.showPicker()` from a tap opens the app's select picker
   (`JsRuntime::take_select_picker_request`, read in `handle_click`).
-- Found: the app has no file chooser, so `input type=file` cannot get a file. Next.
 Tests: nirvana_js/tests/text_tracks_test.rs (2), select_picker_test.rs (+1).
+
+## Round 22 (Dec 31)
+- File upload did not exist: tapping `input type=file` did nothing, `input.files` was
+  missing, and file fields went out as empty text. Now:
+  - `DomTree::{input_files, set_input_files}` (`FileData`, `FormValue`), reset by `form.reset()`.
+  - A tap on an enabled file input, or a tap's script calling `input.click()` /
+    `showPicker()`, asks the app: `NirvanaEngine::take_file_chooser` (JSON: accept,
+    multiple, capture), `add_chosen_file`, `finish_file_choice` (`input` + `change`, or
+    `cancel`). JNI `nativeTakeFileChooser / nativeAddChosenFile / nativeFinishFileChoice`.
+  - Kotlin: `NirvanaView.onFileChooserListener` / `deliverChosenFiles`; MainActivity opens
+    the system picker (OpenDocument / OpenMultipleDocuments, `accept` mapped to MIME
+    types), reads name/size/last-modified and bytes off the main thread, 100 MB a file.
+  - JS: `input.files` (FileList of File), `value` "C:\\fakepath\\name" (only '' can be set,
+    it clears), FormData and form entries carry the File objects, GET queries use the
+    file name, `__nirvanaSubmitPost` keeps file bytes, and the native tap path's
+    multipart encoder (`interaction::encode_form_values`) writes filename, type and bytes.
+  - FileReader is real: loadstart/progress/load/loadend (or error/abort) as handlers and
+    listeners, readAsText with an encoding, abort. `new Option(t, v, defSel, sel)` sets
+    selectedness for `sel` instead of the attribute.
+  - Removed dead Blob/File fallbacks from dom_prelude (the web API prelude installs them first).
+Tests: nirvana_android/tests/file_upload_test.rs (2).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

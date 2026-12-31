@@ -996,6 +996,11 @@ fn has_value_mode(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
     }
 }
 
+fn is_file_input(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
+    dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        && dom.get_attribute(id, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+}
+
 fn is_radio(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
     dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("input"))
         && dom.get_attribute(id, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("radio"))
@@ -1050,6 +1055,12 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
         if is_tag(&dom, id, "option") {
             return Ok(js_str(&option_value(&dom, id)));
         }
+        // A file input shows the first chosen file as "C:\fakepath\<name>" (HTML
+        // "filename" value mode).
+        if is_file_input(&dom, id) {
+            let v = dom.input_files(id).first().map(|f| format!("C:\\fakepath\\{}", f.name)).unwrap_or_default();
+            return Ok(js_str(&v));
+        }
         Ok(js_str(dom.get_attribute(id, "value").unwrap_or("")))
     });
     let setter = host_fn(vm, "value", 1, move |vm, this, args, _| {
@@ -1057,7 +1068,14 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
         let val = arg_str(vm, args, 0)?;
         {
             let mut dom = handle.dom.borrow_mut();
-            if has_value_mode(&dom, id) {
+            if is_file_input(&dom, id) {
+                // Only the empty string can be set: it clears the chosen files.
+                if !val.is_empty() {
+                    drop(dom);
+                    return Err(dom_exception(vm, "InvalidStateError", "This input element accepts a filename, which may only be programmatically set to the empty string."));
+                }
+                dom.set_input_files(id, Vec::new());
+            } else if has_value_mode(&dom, id) {
                 // Line breaks in a single-line input are stripped (value sanitization).
                 let is_textarea = dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
                 let v = if is_textarea { val.replace("\r\n", "\n").replace('\r', "\n") } else { val.replace(['\r', '\n'], "") };

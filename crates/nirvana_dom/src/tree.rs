@@ -40,6 +40,35 @@ pub enum QuirksMode {
     Quirks,
 }
 
+/// A file the user chose for an `<input type=file>` (File API §4: name, type,
+/// lastModified and the bytes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileData {
+    pub name: String,
+    pub mime: String,
+    /// Milliseconds since the Unix epoch.
+    pub last_modified: f64,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+/// One value of a form's entry list (HTML §4.10.21.4): text, or a file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormValue {
+    Text(String),
+    File(std::sync::Arc<FileData>),
+}
+
+impl FormValue {
+    /// The value as text: a file stands for its name (urlencoded and text/plain bodies,
+    /// GET queries).
+    pub fn as_text(&self) -> &str {
+        match self {
+            FormValue::Text(s) => s,
+            FormValue::File(f) => &f.name,
+        }
+    }
+}
+
 /// Why an element is in the top layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopLayerKind {
@@ -99,6 +128,8 @@ pub struct DomTree {
     /// `<img>` elements that got a `src` while not in the document (`new Image()`
     /// preloads): HTML loads them all the same.
     detached_images: Vec<NodeId>,
+    /// The files chosen in each `<input type=file>` (its "selected files").
+    input_files: HashMap<NodeId, Vec<std::sync::Arc<FileData>>>,
 }
 
 /// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
@@ -160,6 +191,7 @@ impl DomTree {
             control_checked: HashMap::new(),
             top_layer: Vec::new(),
             detached_images: Vec::new(),
+            input_files: HashMap::new(),
         }
     }
 
@@ -753,6 +785,21 @@ impl DomTree {
         self.set_checkedness(option, on);
     }
 
+    /// The files chosen in an `<input type=file>`, in order.
+    pub fn input_files(&self, id: NodeId) -> &[std::sync::Arc<FileData>] {
+        self.input_files.get(&id).map_or(&[], |v| v.as_slice())
+    }
+
+    /// Replaces the files chosen in an `<input type=file>` (empty clears them).
+    pub fn set_input_files(&mut self, id: NodeId, files: Vec<std::sync::Arc<FileData>>) {
+        if files.is_empty() {
+            self.input_files.remove(&id);
+        } else {
+            self.input_files.insert(id, files);
+        }
+        self.touch();
+    }
+
     /// The top layer, bottom first.
     pub fn top_layer(&self) -> &[(NodeId, TopLayerKind)] {
         &self.top_layer
@@ -801,7 +848,7 @@ impl DomTree {
     /// HTML "reset algorithm" state part: drops the dirty value and checkedness, so the
     /// control shows its defaults again.
     pub fn reset_control_state(&mut self, id: NodeId) {
-        let a = self.control_values.remove(&id).is_some();
+        let a = self.control_values.remove(&id).is_some() | self.input_files.remove(&id).is_some();
         let b = self.control_checked.remove(&id).is_some();
         // A select resets its options to their `selected` attributes.
         let mut c = false;
