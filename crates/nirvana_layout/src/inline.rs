@@ -444,7 +444,15 @@ pub(crate) fn flow_inline_box(
             let nat_total = estimate_flex_item_natural_width(lbox, parent_style, style_tree, cursor.max_width);
             crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.set(outer));
             let h_chrome = pad_border + lbox.dimensions.margin.left + lbox.dimensions.margin.right;
-            clamp_inner((nat_total - h_chrome).ceil().max(0.0)).min(max_inner)
+            // min(max(min-content, available), max-content): a box whose content cannot
+            // be narrower than the line (a 20em block in a 10em line) keeps that width
+            // and overflows, rather than squeezing the content.
+            let min_inner = (crate::table::measure_subtree_intrinsic(lbox, style_tree, 0).min_content - pad_border).max(0.0);
+            // (The natural-width estimate stops at the line's width, so it is raised to
+            // the min-content width where that is wider.)
+            let min_inner = min_inner.ceil();
+            let avail = max_inner.max(min_inner);
+            clamp_inner((nat_total - h_chrome).ceil().max(min_inner)).min(avail)
         } else {
             max_inner
         };
