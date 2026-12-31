@@ -38,6 +38,10 @@ dialog {
     color: canvastext;
 }
 
+:focus-visible {
+    outline: auto 2px rgb(0, 122, 255);
+}
+
 dialog:modal {
     position: fixed;
     top: 0;

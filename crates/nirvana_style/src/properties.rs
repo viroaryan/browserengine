@@ -153,6 +153,7 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.direction = parent.direction;
     computed.vertical_writing_mode = parent.vertical_writing_mode;
     computed.accent_color = parent.accent_color;
+    computed.caret_color = parent.caret_color;
     computed.overflow_wrap = parent.overflow_wrap;
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;
@@ -374,6 +375,7 @@ pub fn apply_css_wide_keyword(
             computed.outline_auto = src.outline_auto;
         }
         "accent-color" => computed.accent_color = src.accent_color,
+        "caret-color" => computed.caret_color = src.caret_color,
         "outline-color" => {
             computed.outline_color = src.outline_color;
             computed.outline_color_auto = src.outline_color_auto;

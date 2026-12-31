@@ -2653,6 +2653,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.text_fill_color != new.text_fill_color
         || old.text_decoration_underline != new.text_decoration_underline
         || old.accent_color != new.accent_color
+        || old.caret_color != new.caret_color
         || old.color_scheme_dark != new.color_scheme_dark
     {
         flags.insert(StyleDiffFlags::COLOR);

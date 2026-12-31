@@ -276,6 +276,13 @@ Tests: nirvana_js/tests/dialog_popover_test.rs (2), nirvana_android/tests/top_la
 - The `input` event after a command reported `insertText` for every command; it now
   carries the Input Events type (`formatBold`, `historyUndo`, ...).
 Tests: exec_command_test.rs (+2).
+- Fix (found by the rendering thread, WPT css-overflow/text-overflow-ellipsis-editing-input):
+  the form-control painter drew a fixed blue 2px ring round any focused control, so
+  `outline: none` and `all: initial` could not remove it, and the caret ignored
+  `caret-color`. The ring is now the UA `:focus-visible { outline: auto }` rule; new
+  `caret-color` (computed, inherited; transparent hides the caret). `all: initial|unset|
+  revert` now also resets every property the CSS-wide keyword table knows (outline,
+  display, sizes, ...), not only the hand-picked few. Tests: nirvana_android/tests/focus_ring_test.rs (3).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

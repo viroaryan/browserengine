@@ -1029,6 +1029,8 @@ pub struct ComputedValues {
     pub outline_offset_inset: bool,
     /// `accent-color` (inherited); `None` is `auto`.
     pub accent_color: Option<Rgba>,
+    /// `caret-color` (inherited); `None` is `auto` (the text colour).
+    pub caret_color: Option<Rgba>,
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
@@ -1508,6 +1510,7 @@ impl Default for ComputedValues {
             outline_color_auto: true,
             outline_offset_inset: false,
             accent_color: None,
+            caret_color: None,
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,

@@ -2416,6 +2416,37 @@ fn apply_decl_with_vars_inner(
     apply_declaration(computed, decl, parent_font_size, parent_style)
 }
 
+
+/// Every property `apply_css_wide_keyword` knows, but `direction` (and `unicode-bidi`),
+/// which `all` leaves alone (CSS Cascade 4 §3.2), and the vendor aliases of others.
+const ALL_SHORTHAND_PROPERTIES: &[&str] = &[
+    "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns",
+    "grid-template-areas", "grid-column", "grid-row", "position", "color", "background-color",
+    "background-clip", "background-image", "background-size", "background-position",
+    "background-repeat", "background-origin", "mask-image", "mask", "mask-size", "mask-position",
+    "mask-repeat", "mask-origin", "mask-clip", "mask-mode", "mask-composite", "box-sizing",
+    "box-shadow", "text-shadow", "width", "height", "min-width", "max-width", "min-height",
+    "max-height", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top",
+    "padding-right", "padding-bottom", "padding-left", "top", "right", "bottom", "left", "border",
+    "border-width", "border-top-width", "border-right-width", "border-bottom-width",
+    "border-left-width", "border-color", "border-top-color", "border-right-color",
+    "border-bottom-color", "border-left-color", "border-style", "border-top-style",
+    "border-right-style", "border-bottom-style", "border-left-style", "outline-width",
+    "outline-style", "accent-color", "caret-color", "outline-color", "outline-offset", "font-size",
+    "font-weight", "font-style", "font-family", "letter-spacing", "border-spacing",
+    "-nirvana-border-spacing-h", "-nirvana-border-spacing-v", "border-collapse", "table-layout",
+    "word-spacing", "line-height", "white-space", "text-transform", "text-decoration",
+    "text-decoration-line", "text-align", "text-indent", "text-overflow", "line-clamp",
+    "box-orient", "overflow-wrap", "word-wrap", "word-break", "vertical-align", "baseline-shift",
+    "object-fit", "object-position", "float", "clear", "opacity", "z-index", "visibility",
+    "pointer-events", "overflow", "overflow-x", "overflow-y", "contain", "content-visibility",
+    "contain-intrinsic-size", "appearance", "transform", "transform-origin", "transform-box",
+    "translate", "rotate", "scale", "mix-blend-mode", "list-style", "list-style-type",
+    "list-style-position", "list-style-image", "image-orientation", "counter-reset",
+    "counter-increment", "counter-set", "quotes", "flex-grow", "flex-shrink", "flex-basis", "gap",
+    "row-gap", "column-gap", "align-self", "justify-self", "place-self", "content",
+    "-webkit-text-fill-color", "-webkit-line-clamp", "-webkit-box-orient",
+];
 fn apply_declaration(
     computed: &mut ComputedValues,
     decl: &Declaration,
@@ -2508,6 +2539,11 @@ fn apply_declaration(
                         computed.font_weight = 400;
                         computed.font_style_italic = false;
                         computed.text_align = TextAlign::Left;
+                    }
+                    // Then every other property the CSS-wide keyword table knows (outline,
+                    // caret and accent colours, display, sizes...), as `all` covers them all.
+                    for name in ALL_SHORTHAND_PROPERTIES {
+                        let _ = apply_css_wide_keyword(computed, name, &low, parent_style);
                     }
                     font_dirty = true;
                 }
@@ -3398,6 +3434,18 @@ fn apply_declaration(
                 computed.outline_offset_inset = false;
             }
         }
+        "caret-color" => match &decl.value {
+            PropertyValue::Color(c) => computed.caret_color = Some(*c),
+            PropertyValue::Auto => computed.caret_color = None,
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => computed.caret_color = None,
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
+                computed.caret_color = Some(computed.color);
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("transparent") => {
+                computed.caret_color = Some(Rgba::new(0, 0, 0, 0));
+            }
+            _ => {}
+        },
         "accent-color" => match &decl.value {
             PropertyValue::Color(c) => computed.accent_color = Some(*c),
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => computed.accent_color = None,

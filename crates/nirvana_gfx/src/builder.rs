@@ -1794,15 +1794,6 @@ fn paint_box_self(
             let is_focused = form_state.focused_node == Some(id);
             let font_size = style.map(|s| s.font_size).unwrap_or(16.0);
 
-            // Active focus ring / outline
-            if is_focused {
-                list.push(DisplayCommand::Border {
-                    rect: layout_box.dimensions.border_box(),
-                    widths: EdgeSizes::new(2.0, 2.0, 2.0, 2.0),
-                    color: Rgba::new(0, 122, 255, 255),
-                });
-            }
-
             let (raw_text, cursor_idx, selection_opt) = if is_select {
                 (layout_box.text_content.clone().unwrap_or_default(), 0, None)
             } else if let Some(state) = form_state
@@ -1926,8 +1917,11 @@ fn paint_box_self(
             }
             list.push(DisplayCommand::PopClip);
 
-            // Blinking Caret cursor if focused
-            if is_focused && !is_button && !is_select {
+            // The caret of a focused text control, in `caret-color` (the text colour for
+            // `auto`); a transparent caret-color hides it. The focus ring is the
+            // `:focus-visible` outline, which the page's CSS can turn off.
+            let caret_color = style.and_then(|s| s.caret_color).unwrap_or(text_color);
+            if is_focused && !is_button && !is_select && caret_color.a > 0 {
                 let bounded_idx = cursor_idx.min(display_text.chars().count());
                 let prefix: String = display_text.chars().take(bounded_idx).collect();
                 let caret_x =
@@ -1937,7 +1931,7 @@ fn paint_box_self(
 
                 list.push(DisplayCommand::Caret {
                     rect: Rect::new(caret_x, caret_y, 1.5, caret_h),
-                    color: text_color,
+                    color: caret_color,
                 });
             }
         }
