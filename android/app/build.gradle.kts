@@ -26,7 +26,7 @@ val buildStamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern(
 
 android {
     namespace = "com.nirvana.browser"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.nirvana.browser"
