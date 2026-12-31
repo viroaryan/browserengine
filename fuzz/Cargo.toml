@@ -27,6 +27,7 @@ nirvana_shader = { path = "../crates/nirvana_shader" }
 nirvana_webgl = { path = "../crates/nirvana_webgl" }
 nirvana_pdf = { path = "../crates/nirvana_pdf" }
 nirvana_ipc = { path = "../crates/nirvana_ipc" }
+nirvana_storage = { path = "../crates/nirvana_storage" }
 
 [[bin]]
 name = "html_parse"
@@ -185,6 +186,13 @@ bench = false
 [[bin]]
 name = "ipc_message"
 path = "fuzz_targets/ipc_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "storage_decode"
+path = "fuzz_targets/storage_decode.rs"
 test = false
 doc = false
 bench = false

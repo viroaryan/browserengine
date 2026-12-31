@@ -94,7 +94,10 @@ New targets `pdf_document` and `ipc_message` (22 in all). PDF seeds: the PDFs th
 |---|---|---|
 | ipc_message | 10 min, 38M inputs | 1,352, clean |
 | wasm_text (after round 4 fixes) | 15 min, 4.1M inputs | 5,559, clean |
-| page_render | 50 min | 26,581+ |
+| page_render | 50 min | 27,149 |
+| pdf_document (after the fix) | 15 min | 4,773, clean |
+| storage_decode (new, IndexedDB from disk) | 10 min | 569, clean |
+| net_headers (now with download headers) | 5 min, 1M inputs | 2,490, clean |
 
 ## Next
 

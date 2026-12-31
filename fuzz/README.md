@@ -17,7 +17,7 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `font_parse` | `nirvana_font` web font unwrapping (WOFF/WOFF2), `Font::from_bytes`, shaping, rasterizing |
 | `media_containers` | `nirvana_media::mse::parse_box_headers` (MP4) + `parse_webm` |
 | `media_text` | HLS, DASH, WebVTT, SRT, TTML, codec strings |
-| `net_headers` | Set-Cookie, cookie/HTTP dates, Vary, CSP (1 and 3), HSTS, SRI, Accept-CH |
+| `net_headers` | Set-Cookie, cookie/HTTP dates, Vary, CSP (1 and 3), HSTS, SRI, Accept-CH, Content-Disposition, Content-Range |
 | `net_binary` | HPACK, Huffman, DNS-over-HTTPS messages, zstd |
 | `http1_response` | the real HTTP/1 client (`nirvana_net::h1::read_response`) over a loopback socket |
 | `adblock_rules` | filter-list parsing, the blocking engine and cosmetic CSS |
@@ -29,6 +29,7 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `shader_compile` | WebGL GLSL ES translation, GLSL to SPIR-V (`nirvana_shader::compile`), WGSL to SPIR-V |
 | `pdf_document` | the built-in PDF viewer: parse, info, outline, links, text, and a small render of the first pages |
 | `ipc_message` | browser/renderer process messages: frames and every message payload decoder |
+| `storage_decode` | IndexedDB database metadata, keys and key paths read back from disk |
 
 ## CI
 
