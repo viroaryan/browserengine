@@ -4277,9 +4277,9 @@ fn apply_incremental_declaration(
         }
         "font-family" => {
             if let PropertyValue::FontFamily(ref fams) = decl.value {
-                computed.font_family = fams.clone();
+                computed.font_family = fams.as_slice().into();
             } else if let PropertyValue::Keyword(ref k) = decl.value {
-                computed.font_family = vec![k.clone()];
+                computed.font_family = std::sync::Arc::from([k.clone()]);
             }
         }
         "line-height" => match &decl.value {

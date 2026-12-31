@@ -716,8 +716,9 @@ pub struct ComputedValues {
     pub keyword_font_size: Option<f32>,
     pub font_weight: u16,
     pub font_style_italic: bool,
-    /// Ordered CSS `font-family` list.
-    pub font_family: Vec<String>,
+    /// Ordered CSS `font-family` list. Shared: every element inherits its parent's list,
+    /// and cloning a `Vec<String>` per element was a large share of style time.
+    pub font_family: std::sync::Arc<[String]>,
     /// Concrete face resolved from `font_family` + weight + style.
     pub font: ResolvedFont,
     /// Extra inter-character spacing in CSS pixels.
@@ -1337,7 +1338,7 @@ impl Default for ComputedValues {
             keyword_font_size: Some(16.0),
             font_weight: 400,
             font_style_italic: false,
-            font_family: Vec::new(),
+            font_family: std::sync::Arc::from([]),
             font: nirvana_font::default_resolved(),
             letter_spacing: 0.0,
             word_spacing: 0.0,
