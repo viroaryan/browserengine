@@ -2615,17 +2615,29 @@ impl<'a> Parser<'a> {
             }
             return Ok(Expr::NewTarget(self.span_from(start)));
         }
-        if self.is_word("import") {
-            return Err(self.err(self.tok.span, "cannot use 'new' with 'import'"));
+        // `new import.meta` is a MemberExpression (a TypeError when it runs); `new import(x)`
+        // and the other `import.` forms are calls, which `new` cannot take.
+        let import_at = self.is_word("import").then_some(self.tok.span);
+        if let Some(at) = import_at
+            && !self.peek()?.is_punct(Punct::Dot)
+        {
+            return Err(self.err(at, "cannot use 'new' with 'import'"));
         }
         // The callee: a member expression without calls.
         let mut callee = if self.is_word("new") {
             self.new_expression()?
         } else if self.is_word("super") {
             self.super_expr()?
+        } else if import_at.is_some() {
+            self.import_expr()?
         } else {
             self.primary()?
         };
+        if let Some(at) = import_at
+            && !matches!(callee, Expr::ImportMeta(_))
+        {
+            return Err(self.err(at, "cannot use 'new' with 'import'"));
+        }
         loop {
             if self.eat(Punct::Dot)? {
                 let prop = self.member_name()?;
@@ -2898,7 +2910,6 @@ impl<'a> Parser<'a> {
         let start = self.tok.span;
         self.advance()?;
         let mut props = Vec::new();
-        let mut has_proto = false;
         while !self.eat(Punct::RBrace)? {
             if self.eat(Punct::Ellipsis)? {
                 props.push(ObjectProp::Spread(self.assignment(false)?));
@@ -2907,17 +2918,9 @@ impl<'a> Parser<'a> {
                     self.spread_trailing_comma.push(start.start);
                 }
             } else {
-                let p = self.object_property()?;
-                if let ObjectProp::KeyValue(k, _) = &p
-                    && matches!(k, PropKey::Ident(n) if n == "__proto__")
-                        | matches!(k, PropKey::Str(n) if n == "__proto__")
-                {
-                    if has_proto {
-                        return Err(self.err(start, "duplicate __proto__ property"));
-                    }
-                    has_proto = true;
-                }
-                props.push(p);
+                // A second `__proto__: v` is an early error only if this stays an object
+                // literal (`check_no_cover_init`); as an assignment pattern it is fine.
+                props.push(self.object_property()?);
             }
             if !self.is(Punct::RBrace) {
                 self.expect(Punct::Comma)?;
@@ -3076,10 +3079,21 @@ impl<'a> Parser<'a> {
         Ok(PatternElem { target: self.expr_to_pattern(e, binding)?, default: None })
     }
 
-    /// `{ a = 1 }` is only valid when it ends up as a pattern.
+    /// `{ a = 1 }` and a repeated `__proto__: v` are only valid when the literal ends up
+    /// as a pattern.
     fn check_no_cover_init(&self, e: &Expr) -> PResult<()> {
         match e {
-            Expr::Object(props, _) => {
+            Expr::Object(props, span) => {
+                let protos = props
+                    .iter()
+                    .filter(|p| {
+                        matches!(p, ObjectProp::KeyValue(PropKey::Ident(n), _) if n == "__proto__")
+                            || matches!(p, ObjectProp::KeyValue(PropKey::Str(n), _) if n == "__proto__")
+                    })
+                    .count();
+                if protos > 1 {
+                    return Err(self.err(*span, "duplicate __proto__ property"));
+                }
                 for p in props {
                     match p {
                         ObjectProp::Shorthand(_, Some(_), s) => {

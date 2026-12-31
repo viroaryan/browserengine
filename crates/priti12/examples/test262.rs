@@ -116,6 +116,12 @@ impl ModuleHost for FsModuleHost {
         let candidate = self.root.join(rel);
         fs::read_to_string(&candidate).map_err(|e| format!("{}: {e}", candidate.display()))
     }
+
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let rel = url.trim_start_matches("./").trim_start_matches('/');
+        let candidate = self.root.join(rel);
+        fs::read(&candidate).map_err(|e| format!("{}: {e}", candidate.display()))
+    }
 }
 
 #[derive(Clone, Debug)]

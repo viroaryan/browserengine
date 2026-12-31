@@ -17,6 +17,35 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 43 (Dec 31 2026): test262 conformance fixes
+
+test262 language 23,948 -> 23,966 (13 failures left); other directories unchanged.
+
+1. **Text and bytes imports** (import-text and import-bytes proposals):
+   `import t from './f' with { type: 'text' }` gives the file as a string, `type:
+   'bytes'` a Uint8Array over an immutable ArrayBuffer. `module_graph::ModuleType` comes
+   from the `type` attribute (`ModuleInfo::types`, parallel to `requests`), and the
+   module map is keyed by `(realm, url, type)`, so one file imported as JavaScript and as
+   text gives two modules. `import(x, { with: { type } })` passes the type too, and reads
+   the attributes as EnumerableOwnProperties (proxy traps included). `ModuleHost` has a
+   new `fetch_bytes` (default: the text's bytes); the test262 host reads raw files. A
+   `.json` URL imported without a type is still a JSON module, as before.
+2. **`__proto__` in object literals:** a repeated `__proto__: v` is reported by
+   `check_no_cover_init` (only when the literal stays an expression), so
+   `({ __proto__: x, __proto__: y } = v)` is a valid assignment; `{ __proto__ }` defines an
+   own property instead of setting the prototype; `__proto__: function () {}` gives the
+   function no name.
+3. **`new import.meta`** parses (it throws TypeError when run); `new import(x)` and the
+   `import.source`/`import.defer` calls are still SyntaxErrors.
+4. **`var arguments`** no longer replaces the arguments object (§10.2.11 steps 16-17: only
+   a parameter, function or lexical declaration named `arguments` does).
+
+Tests: `tests/round43_conformance_test.rs` (3 cases, expected values from Node).
+
+Left in language: lone-surrogate string comparisons (strings are UTF-8), source-phase
+imports (no WebAssembly), two direct-eval corner cases, completion values of `try`,
+assignment through a deleted `with` binding, and async-generator return timing.
+
 ## Round 42 (Dec 31 2026): proper tail calls
 
 ES2015 requires proper tail calls in strict mode code: a call whose result the function

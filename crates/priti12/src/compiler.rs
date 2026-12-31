@@ -14,7 +14,7 @@ use crate::ast::*;
 use crate::bytecode::{build_prop_ic_map, compute_elem_leaf, compute_pure_leaf_meta, FunctionCode, ObjectTemplate, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
-use crate::module_graph::{ImportEntry, IndirectExport, ModuleInfo};
+use crate::module_graph::{ImportEntry, IndirectExport, ModuleInfo, ModuleType};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompileError {
@@ -1412,14 +1412,16 @@ impl Compiler {
         let mut info = ModuleInfo::default();
         // A ModuleRequest is a specifier and a phase: `import defer` of a module that is
         // also imported eagerly is a request of its own, evaluated in its own place.
-        let mut request_of: HashMap<(String, bool), usize> = HashMap::new();
-        let mut request = |src: &str, defer: bool, info: &mut ModuleInfo| -> usize {
-            if let Some(&i) = request_of.get(&(src.to_string(), defer)) {
+        // So is a request for the same specifier with another `type` attribute.
+        let mut request_of: HashMap<(String, bool, ModuleType), usize> = HashMap::new();
+        let mut request = |src: &str, defer: bool, ty: ModuleType, info: &mut ModuleInfo| -> usize {
+            if let Some(&i) = request_of.get(&(src.to_string(), defer, ty)) {
                 return i;
             }
             info.requests.push(Rc::from(src));
             info.deferred.push(defer);
-            request_of.insert((src.to_string(), defer), info.requests.len() - 1);
+            info.types.push(ty);
+            request_of.insert((src.to_string(), defer, ty), info.requests.len() - 1);
             info.requests.len() - 1
         };
         // (local, request, imported name) of `import x` / `import { a as x }`.
@@ -1434,7 +1436,7 @@ impl Compiler {
         for s in &p.body {
             match s {
                 Stmt::Import(imp) => {
-                    let r = request(&imp.source, imp.defer, &mut info);
+                    let r = request(&imp.source, imp.defer, ModuleType::from_attributes(&imp.attributes), &mut info);
                     for sp in &imp.specifiers {
                         let (local, name) = match sp {
                             ImportSpecifier::Default(local) => (local, Some("default")),
@@ -1490,13 +1492,13 @@ impl Compiler {
                         source: Some(src),
                         ..
                     } => {
-                        let r = request(src, false, &mut info);
+                        let r = request(src, false, ModuleType::JavaScript, &mut info);
                         for (imported, exported) in specifiers {
                             info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: r, import: Some(Rc::from(imported.as_str())) });
                         }
                     }
                     ExportDecl::All { alias, source, .. } => {
-                        let r = request(source, false, &mut info);
+                        let r = request(source, false, ModuleType::JavaScript, &mut info);
                         match alias {
                             Some(name) => info.indirect_exports.push(IndirectExport { export: Rc::from(name.as_str()), request: r, import: None }),
                             None => info.star_exports.push(r),
@@ -1877,7 +1879,12 @@ impl Compiler {
         if let Some(n) = &self_name {
             decls.push((n.clone(), BindKind::Callee));
         }
-        let make_arguments = uses_arguments && !param_names.iter().any(|n| n == "arguments") && (split_param_scope || !body_declared_names.contains("arguments"));
+        // §10.2.11 steps 16-17: only a parameter, or a function or lexical declaration,
+        // named `arguments` replaces the arguments object; `var arguments` is the same
+        // binding, still holding the object until something is assigned to it.
+        let fn_or_lex_arguments =
+            funcs.iter().any(|f| f.name.as_deref() == Some("arguments")) || lex.iter().any(|(l, _)| l == "arguments");
+        let make_arguments = uses_arguments && !param_names.iter().any(|n| n == "arguments") && (split_param_scope || !fn_or_lex_arguments);
         if make_arguments {
             decls.push(("arguments".into(), BindKind::Var));
         }
@@ -4666,9 +4673,22 @@ impl Compiler {
                 }
                 ObjectProp::KeyValue(key, v) => {
                     let name = static_key(key).unwrap_or_default();
-                    self.expr_named(v, &name)?;
+                    // `__proto__: v` sets the prototype (ES 13.2.5.5): it defines nothing,
+                    // so an anonymous function there gets no name.
+                    if name == "__proto__" {
+                        self.expr(v)?;
+                    } else {
+                        self.expr_named(v, &name)?;
+                    }
                     let c = self.str_const(&name);
                     self.emit(Op::DefineField(c));
+                }
+                ObjectProp::Shorthand(name, None, _) if name == "__proto__" => {
+                    // `{ __proto__ }` is an ordinary own property, not the prototype.
+                    let c = self.str_const(name);
+                    self.emit(Op::Const(c));
+                    self.emit_load_name(name)?;
+                    self.emit(Op::DefineComputed);
                 }
                 ObjectProp::Shorthand(name, None, _) => {
                     self.emit_load_name(name)?;

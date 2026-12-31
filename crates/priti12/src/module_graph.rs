@@ -47,6 +47,33 @@ pub(crate) struct IndirectExport {
     pub import: Option<Rc<str>>,
 }
 
+/// What a module request asks for, from its `with { type: ... }` attribute: script code,
+/// or a synthetic module whose `default` export is the resource as JSON, text or bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum ModuleType {
+    #[default]
+    JavaScript,
+    Json,
+    /// `with { type: 'text' }` (the import-text proposal): the source as a string.
+    Text,
+    /// `with { type: 'bytes' }` (the import-bytes proposal): a Uint8Array over an
+    /// immutable ArrayBuffer holding the resource's bytes.
+    Bytes,
+}
+
+impl ModuleType {
+    /// The type the attributes of an import ask for. Without a `type` (or with one this
+    /// engine does not know) the module is JavaScript, as before.
+    pub(crate) fn from_attributes(attrs: &[(String, String)]) -> Self {
+        match attrs.iter().find(|(k, _)| k == "type").map(|(_, v)| v.as_str()) {
+            Some("json") => ModuleType::Json,
+            Some("text") => ModuleType::Text,
+            Some("bytes") => ModuleType::Bytes,
+            _ => ModuleType::JavaScript,
+        }
+    }
+}
+
 /// The static part of a Source Text Module Record, produced by the compiler.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModuleInfo {
@@ -54,6 +81,8 @@ pub(crate) struct ModuleInfo {
     pub requests: Vec<Rc<str>>,
     /// The phase of each request: `true` for `import defer`.
     pub deferred: Vec<bool>,
+    /// The type each request asks for (`with { type: ... }`).
+    pub types: Vec<ModuleType>,
     pub imports: Vec<ImportEntry>,
     /// [[LocalExportEntries]] as `(export name, local binding name)`.
     pub local_exports: Vec<(Rc<str>, Rc<str>)>,
@@ -112,7 +141,7 @@ pub(crate) struct ModuleRecord {
 #[derive(Default)]
 pub(crate) struct ModuleGraph {
     pub records: Vec<ModuleRecord>,
-    by_url: HashMap<(u16, Rc<str>), usize>,
+    by_url: HashMap<(u16, Rc<str>, ModuleType), usize>,
     async_counter: u64,
     /// Namespaces created while their module was still linking; filled once linked.
     pending_ns: Vec<usize>,
@@ -171,10 +200,15 @@ impl Vm {
 
     /// The record of the module at `url` in the current realm, fetching, parsing and
     /// compiling it the first time.
-    fn module_record_for(&mut self, url: &Rc<str>, specifier: &str) -> Result<usize, Val> {
+    fn module_record_for(&mut self, url: &Rc<str>, specifier: &str, ty: ModuleType) -> Result<usize, Val> {
         let realm = self.heap.cur_realm;
-        if let Some(&m) = self.modules.by_url.get(&(realm, Rc::clone(url))) {
+        if let Some(&m) = self.modules.by_url.get(&(realm, Rc::clone(url), ty)) {
             return Ok(m);
+        }
+        if ty == ModuleType::Bytes {
+            let bytes = self.fetch_module_bytes(url, specifier)?;
+            let value = self.immutable_uint8_array(bytes)?;
+            return self.synthetic_default_module(url, value, ty);
         }
         let src = match self.module_sources.get(url).cloned() {
             Some(src) => src,
@@ -196,8 +230,12 @@ impl Vm {
                 None => return Err(self.type_error_v(&format!("Cannot find module '{specifier}' (resolved '{url}')"))),
             },
         };
-        if url.ends_with(".json") {
-            return self.json_module_record(url, &src);
+        match ty {
+            ModuleType::Json => return self.json_module_record(url, &src, ty),
+            ModuleType::Text => return self.synthetic_default_module(url, Val::String(src), ty),
+            // An import without a type of a `.json` URL is a JSON module, as it always was here.
+            ModuleType::JavaScript if url.ends_with(".json") => return self.json_module_record(url, &src, ty),
+            _ => {}
         }
         let program = match crate::parser::parse_module(&src) {
             Ok(p) => p,
@@ -229,15 +267,53 @@ impl Vm {
             async_parents: Vec::new(),
             top_cap: None,
         });
-        self.modules.by_url.insert((realm, Rc::clone(url)), m);
+        self.modules.by_url.insert((realm, Rc::clone(url), ty), m);
         Ok(m)
     }
 
     /// A JSON module (`import data from './x.json' with { type: 'json' }`): a Synthetic
     /// Module Record whose only export, `default`, is the parsed value. It has no code,
     /// so it is linked at once and its evaluation does nothing.
-    fn json_module_record(&mut self, url: &Rc<str>, src: &Rc<str>) -> Result<usize, Val> {
+    fn json_module_record(&mut self, url: &Rc<str>, src: &Rc<str>, ty: ModuleType) -> Result<usize, Val> {
         let value = crate::builtins::json_parse(self, Val::Undefined, &[Val::String(Rc::clone(src))], None)?;
+        self.synthetic_default_module(url, value, ty)
+    }
+
+    /// The bytes of the resource at `url`, for a `type: 'bytes'` import.
+    fn fetch_module_bytes(&mut self, url: &Rc<str>, specifier: &str) -> Result<Vec<u8>, Val> {
+        if let Some(src) = self.module_sources.get(url) {
+            return Ok(src.as_bytes().to_vec());
+        }
+        let Some(h) = self.module_host.clone() else {
+            return Err(self.type_error_v(&format!("Cannot find module '{specifier}' (resolved '{url}')")));
+        };
+        let started = Instant::now();
+        let res = h.fetch_bytes(url);
+        if let Some(d) = self.deadline.as_mut() {
+            *d += started.elapsed();
+        }
+        res.map_err(|e| self.type_error_v(&format!("Failed to load module '{url}': {e}")))
+    }
+
+    /// A Uint8Array over a new immutable ArrayBuffer holding `bytes`.
+    fn immutable_uint8_array(&mut self, bytes: Vec<u8>) -> Result<Val, Val> {
+        let kind = crate::heap::TypedArrayKind::Uint8;
+        let proto = self.realm.typed_array_protos[kind as usize];
+        let (ta, buf) = crate::typed_array::alloc_ta(self, kind, 0, proto)?;
+        let len = bytes.len();
+        if let ObjectKind::ArrayBuffer { data, immutable, .. } = &mut self.heap.get_mut(buf).kind {
+            *data = bytes.into();
+            *immutable = true;
+        }
+        if let ObjectKind::TypedArray { length, .. } = &mut self.heap.get_mut(ta).kind {
+            *length = Some(len);
+        }
+        Ok(Val::Object(ta))
+    }
+
+    /// A Synthetic Module Record (JSON, text or bytes) whose only export, `default`, is
+    /// `value`. It has no code, so it is linked at once and its evaluation does nothing.
+    fn synthetic_default_module(&mut self, url: &Rc<str>, value: Val, ty: ModuleType) -> Result<usize, Val> {
         let empty = crate::parser::parse_module("").map_err(|e| self.syntax_error_v(&e.to_string()))?;
         let (code, _) = crate::compiler::compile_module_record(&empty, url, Rc::from("")).map_err(|e| self.syntax_error_v(&e.to_string()))?;
         let env = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
@@ -266,14 +342,14 @@ impl Vm {
             async_parents: Vec::new(),
             top_cap: None,
         });
-        self.modules.by_url.insert((self.heap.cur_realm, Rc::clone(url)), m);
+        self.modules.by_url.insert((self.heap.cur_realm, Rc::clone(url), ty), m);
         Ok(m)
     }
 
     /// LoadRequestedModules: loads every module reachable from `url` that is not linked
     /// yet. Returns the root's record.
-    fn load_module_graph(&mut self, url: Rc<str>, specifier: &str) -> Result<usize, Val> {
-        let root = self.module_record_for(&url, specifier)?;
+    fn load_module_graph(&mut self, url: Rc<str>, specifier: &str, ty: ModuleType) -> Result<usize, Val> {
+        let root = self.module_record_for(&url, specifier, ty)?;
         let mut work = vec![root];
         let mut seen = HashSet::from([root]);
         while let Some(m) = work.pop() {
@@ -285,9 +361,10 @@ impl Vm {
             if self.rec(m).deps.len() != info.requests.len() {
                 let referrer = Rc::clone(&self.rec(m).url);
                 let mut deps = Vec::with_capacity(info.requests.len());
-                for spec in &info.requests {
+                for (i, spec) in info.requests.iter().enumerate() {
                     let child_url = self.resolve_module_url(Some(&referrer), spec);
-                    deps.push(self.module_record_for(&child_url, spec)?);
+                    let ty = info.types.get(i).copied().unwrap_or_default();
+                    deps.push(self.module_record_for(&child_url, spec, ty)?);
                 }
                 self.rec_mut(m).deps = deps;
             }
@@ -974,8 +1051,8 @@ impl Vm {
 
     /// Loads, links and evaluates the module at `url`: its record and the promise of
     /// its evaluation (already settled unless the graph uses top-level `await`).
-    pub(crate) fn import_resolved_module(&mut self, url: Rc<str>, specifier: &str) -> Result<(usize, ObjRef), Val> {
-        let m = self.load_module_graph(url, specifier)?;
+    pub(crate) fn import_resolved_module(&mut self, url: Rc<str>, specifier: &str, ty: ModuleType) -> Result<(usize, ObjRef), Val> {
+        let m = self.load_module_graph(url, specifier, ty)?;
         self.link_module(m)?;
         let p = self.evaluate_module(m)?;
         Ok((m, p))
@@ -990,12 +1067,13 @@ impl Vm {
         specifier: &str,
         promise: ObjRef,
         defer: bool,
+        ty: ModuleType,
     ) -> Result<(), Val> {
         let url = self.resolve_module_url(referrer, specifier);
         let res = if defer {
-            self.import_deferred_module(url, specifier)
+            self.import_deferred_module(url, specifier, ty)
         } else {
-            self.import_resolved_module(url, specifier)
+            self.import_resolved_module(url, specifier, ty)
                 .and_then(|(m, ev)| Ok((self.module_namespace(m)?, ev)))
         };
         match res {
@@ -1019,8 +1097,9 @@ impl Vm {
         &mut self,
         url: Rc<str>,
         specifier: &str,
+        ty: ModuleType,
     ) -> Result<(ObjRef, ObjRef), Val> {
-        let m = self.load_module_graph(url, specifier)?;
+        let m = self.load_module_graph(url, specifier, ty)?;
         self.link_module(m)?;
         let ns = self.module_deferred_namespace(m);
         let mut seen = HashSet::new();
@@ -1067,7 +1146,7 @@ impl Vm {
     /// synchronously (no top-level `await` pending), or its evaluation error.
     pub(crate) fn load_module_v(&mut self, referrer: Option<&str>, specifier: &str) -> Result<ObjRef, Val> {
         let url = self.resolve_module_url(referrer, specifier);
-        let (m, ev) = self.import_resolved_module(url, specifier)?;
+        let (m, ev) = self.import_resolved_module(url, specifier, ModuleType::JavaScript)?;
         match self.promise_settlement(ev) {
             Some((true, _)) => self.module_namespace(m),
             Some((false, e)) => Err(e),

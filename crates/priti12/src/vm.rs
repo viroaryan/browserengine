@@ -97,6 +97,8 @@ pub(crate) enum Job {
         specifier: Rc<str>,
         promise: ObjRef,
         defer: bool,
+        /// The `type` its `with` option asked for.
+        ty: crate::module_graph::ModuleType,
     },
 }
 
@@ -463,6 +465,12 @@ pub trait ModuleHost {
     fn resolve(&self, referrer: Option<&str>, specifier: &str) -> Option<String>;
     /// Returns the source text of the module at `url`.
     fn fetch(&self, url: &str) -> Result<String, String>;
+    /// Returns the bytes of the resource at `url`, for `import x from url with { type:
+    /// 'bytes' }`. The default reads it as text; a host that can fetch any file should
+    /// return the raw bytes.
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.fetch(url).map(String::into_bytes)
+    }
 }
 
 /// The parts of a realm that every realm shares: well-known symbols and hidden classes.
@@ -1041,7 +1049,7 @@ impl Vm {
         let key = resolve_module_specifier(None, specifier);
         self.module_sources.insert(Rc::clone(&key), Rc::from(src));
         self.terminating = false;
-        let res = self.import_resolved_module(Rc::clone(&key), &key).and_then(|(m, ev)| {
+        let res = self.import_resolved_module(Rc::clone(&key), &key, crate::module_graph::ModuleType::JavaScript).and_then(|(m, ev)| {
             self.host_roots.push(ev);
             let r = self.run_jobs_gc_safe();
             self.host_roots.pop();
@@ -4280,10 +4288,11 @@ impl Vm {
                     specifier,
                     promise,
                     defer,
+                    ty,
                 } => {
                     let prev = self.heap.cur_realm;
                     self.enter_realm(realm);
-                    let r = self.dynamic_import(referrer.as_deref(), &specifier, promise, defer);
+                    let r = self.dynamic_import(referrer.as_deref(), &specifier, promise, defer, ty);
                     self.restore_realm(prev);
                     r?;
                 }
@@ -8494,12 +8503,9 @@ impl Vm {
                 let spec_val = pop(&mut self.stack);
                 let referrer = self.frames[fi].code.module_url.clone();
                 let p = self.new_promise(None);
-                let spec = self.to_string_v(&spec_val).and_then(|spec| {
-                    self.check_import_options(&options)?;
-                    Ok(spec)
-                });
+                let spec = self.to_string_v(&spec_val).and_then(|spec| Ok((spec, self.check_import_options(&options)?)));
                 match spec {
-                    Ok(spec) => {
+                    Ok((spec, ty)) => {
                         // The module is loaded, linked and evaluated in a later job, never
                         // in the middle of the importing code (or of its module's
                         // evaluation, which would run the imported module out of order).
@@ -8510,6 +8516,7 @@ impl Vm {
                             specifier: spec,
                             promise: p,
                             defer,
+                            ty,
                         });
                     }
                     Err(e) => self.reject_promise_v(p, e),
@@ -8520,7 +8527,7 @@ impl Vm {
                 let options = pop(&mut self.stack);
                 let spec_val = pop(&mut self.stack);
                 let p = self.new_promise(None);
-                let checked = self.to_string_v(&spec_val).and_then(|_| self.check_import_options(&options));
+                let checked = self.to_string_v(&spec_val).and_then(|_| self.check_import_options(&options).map(|_| ()));
                 // Only WebAssembly modules have a source phase, and this host loads none
                 // through `import.source`, so a valid call rejects with a SyntaxError.
                 let error = match checked {
@@ -9275,32 +9282,36 @@ impl Vm {
     /// EvaluateImportCall steps for the second argument of `import()`: it must be an
     /// object (or undefined), its `with` must be an object (or undefined), and every
     /// attribute value must be a string. `type` is the only attribute this host supports.
-    fn check_import_options(&mut self, options: &Val) -> Result<(), Val> {
+    /// The `with` attributes of `import(specifier, options)` (§13.3.10.1 steps 11-12),
+    /// read as EnumerableOwnProperties (proxy traps included); returns the module type they
+    /// ask for.
+    fn check_import_options(&mut self, options: &Val) -> Result<crate::module_graph::ModuleType, Val> {
+        use crate::module_graph::ModuleType;
         if options.is_undefined() {
-            return Ok(());
+            return Ok(ModuleType::JavaScript);
         }
         if !matches!(options, Val::Object(_)) {
             return Err(self.type_error_v("The second argument to import() must be an object"));
         }
         let with = self.get_v(options, "with")?;
         if with.is_undefined() {
-            return Ok(());
+            return Ok(ModuleType::JavaScript);
         }
         let Val::Object(with_obj) = with else {
             return Err(self.type_error_v("The 'with' option of import() must be an object"));
         };
         let mut attributes = Vec::new();
-        for key in self.own_keys(with_obj, true) {
+        for key in self.own_string_keys_trapped_v(with_obj, true)? {
             let value = self.get_v(&with, &key)?;
-            if !matches!(value, Val::String(_) | Val::Rope(_)) {
+            let Some(text) = value.flatten_str() else {
                 return Err(self.type_error_v("Import attribute values must be strings"));
-            }
-            attributes.push(key);
+            };
+            attributes.push((key.to_string(), text.to_string()));
         }
-        if attributes.iter().any(|k| &**k != "type") {
+        if attributes.iter().any(|(k, _)| k != "type") {
             return Err(self.type_error_v("Unsupported import attribute"));
         }
-        Ok(())
+        Ok(ModuleType::from_attributes(&attributes))
     }
 
     pub(crate) fn get_v(&mut self, base: &Val, key: &str) -> Result<Val, Val> {
