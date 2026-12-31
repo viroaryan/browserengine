@@ -281,7 +281,8 @@ fn hide_after(b: &mut LayoutBox, cutoff: f32) {
 
 /// The ellipsis that ends the last kept line: drawn in the clamped block's own style
 /// (CSS Overflow 4 §5.2), whatever inline box the line ends in.
-pub(crate) struct Ellipsis {
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ellipsis {
     font: nirvana_font::ResolvedFont,
     font_size: f32,
     letter_spacing: f32,
@@ -292,6 +293,15 @@ pub(crate) struct Ellipsis {
 }
 
 impl Ellipsis {
+    /// Whether `run` is drawn in the ellipsis's own font, size and spacing.
+    fn matches(&self, run: &TextRun) -> bool {
+        std::sync::Arc::ptr_eq(&self.font.face, &run.font.face)
+            && self.font.synthetic_bold == run.font.synthetic_bold
+            && self.font.synthetic_italic == run.font.synthetic_italic
+            && (self.font_size - run.font_size).abs() < 0.01
+            && (self.letter_spacing - run.letter_spacing).abs() < 0.01
+    }
+
     pub(crate) fn of(style: &ComputedValues) -> Self {
         let font = style.font.clone();
         let width = measure_styled(&font, "\u{2026}", style.font_size, style.letter_spacing, false);
@@ -309,14 +319,9 @@ fn ellipsize_last_run(b: &mut LayoutBox, top: f32, bottom: f32, right_edge: f32,
         let Some(target_x) = runs.iter().copied().reduce(f32::max) else { return };
         let last_on_line = runs.len() == 1;
         match rewrite_run(b, top, bottom, target_x, right_edge, last_on_line || !ell.wraps, ell) {
-            Rewrite::Done(at) => {
-                b.text_runs.push(TextRun {
-                    text: "\u{2026}".to_string(),
-                    rect: at,
-                    font_size: ell.font_size,
-                    font: ell.font.clone(),
-                    letter_spacing: ell.letter_spacing,
-                });
+            Rewrite::Done(None) => return,
+            Rewrite::Done(Some(run)) => {
+                b.text_runs.push(run);
                 return;
             }
             Rewrite::NotFound => return,
@@ -331,8 +336,8 @@ fn ellipsize_last_run(b: &mut LayoutBox, top: f32, bottom: f32, right_edge: f32,
 
 /// What [`rewrite_run`] did.
 enum Rewrite {
-    /// The run now ends where the ellipsis goes, at this rect.
-    Done(Rect),
+    /// The run now ends with the ellipsis, or before this ellipsis run of its own.
+    Done(Option<TextRun>),
     /// Not one word of the run fits before the ellipsis.
     NoRoom,
     /// No run sits at that x on the line.
@@ -413,9 +418,22 @@ fn rewrite_run(b: &mut LayoutBox, top: f32, bottom: f32, target_x: f32, right_ed
                 return Rewrite::NoRoom;
             };
             let w = width(&kept);
+            // In the run's own style the ellipsis is shaped with the run, as one piece of
+            // text; in another style it is a run of its own.
+            if ell.matches(r) {
+                r.text = format!("{kept}\u{2026}");
+                r.rect.size.width = width(&r.text);
+                return Rewrite::Done(None);
+            }
             r.text = kept;
             r.rect.size.width = w;
-            return Rewrite::Done(Rect::new(r.rect.x() + w, r.rect.y(), ell.width, r.rect.height()));
+            return Rewrite::Done(Some(TextRun {
+                text: "\u{2026}".to_string(),
+                rect: Rect::new(r.rect.x() + w, r.rect.y(), ell.width, r.rect.height()),
+                font_size: ell.font_size,
+                font: ell.font.clone(),
+                letter_spacing: ell.letter_spacing,
+            }));
         }
     }
     for c in &mut b.children {
@@ -423,8 +441,19 @@ fn rewrite_run(b: &mut LayoutBox, top: f32, bottom: f32, target_x: f32, right_ed
             continue;
         }
         let right = line_right(c, right_edge);
-        match rewrite_run(c, top, bottom, target_x, right, cut_inside, ell) {
+        // A nested block's lines end in that block's ellipsis.
+        let own = c.line_ellipsis.take();
+        let inner = own.as_deref().filter(|_| c.is_block_level()).unwrap_or(ell);
+        let done = rewrite_run(c, top, bottom, target_x, right, cut_inside, inner);
+        c.line_ellipsis = own;
+        match done {
             Rewrite::NotFound => {}
+            // The ellipsis run belongs to the block whose line it ends, so it is drawn
+            // in that block's colour.
+            Rewrite::Done(Some(run)) if c.is_block_level() => {
+                c.text_runs.push(run);
+                return Rewrite::Done(None);
+            }
             done => return done,
         }
     }

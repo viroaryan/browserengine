@@ -83,6 +83,13 @@ impl LayoutBox {
             crate::float_ctx::push();
         }
         let set_items = |on: bool| IN_NON_BLOCK_FC.with(|c| c.set(on));
+        let clamps = style.line_clamp > 0 || style.line_clamp_auto;
+        if clamps || IN_LINE_CLAMP.with(std::cell::Cell::get) > 0 {
+            self.line_ellipsis = Some(Box::new(crate::line_clamp::Ellipsis::of(style)));
+        }
+        if clamps {
+            IN_LINE_CLAMP.with(|c| c.set(c.get() + 1));
+        }
         match self.display_mode {
             Display::Table => {
                 set_items(true);
@@ -107,6 +114,9 @@ impl LayoutBox {
             _ => self.layout_block_or_inline_children(style, style_tree),
         }
         set_items(item_of_non_block);
+        if clamps {
+            IN_LINE_CLAMP.with(|c| c.set(c.get().saturating_sub(1)));
+        }
         // A formatting context root grows to hold its floats (CSS 2.1 §10.6.7).
         self.float_bottom = if bfc { crate::float_ctx::max_bottom() } else { None };
         if bfc {
@@ -911,7 +921,12 @@ impl LayoutBox {
             } else {
                 crate::line_clamp::ClampLimit::Lines(0)
             };
-            crate::line_clamp::apply_line_clamp(self, limit, right, &crate::line_clamp::Ellipsis::of(style))
+            {
+                let ell = self.line_ellipsis.take().map_or_else(|| crate::line_clamp::Ellipsis::of(style), |e| *e);
+                let bottom = crate::line_clamp::apply_line_clamp(self, limit, right, &ell);
+                self.line_ellipsis = Some(Box::new(ell));
+                bottom
+            }
         } else {
             None
         };
@@ -1104,4 +1119,7 @@ thread_local! {
     /// Set while a flex, grid or table container lays out its children: each of them
     /// starts its own block formatting context.
     static IN_NON_BLOCK_FC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many `line-clamp` containers enclose the box being laid out: their nested
+    /// blocks keep the style their last line's ellipsis is drawn in.
+    static IN_LINE_CLAMP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }

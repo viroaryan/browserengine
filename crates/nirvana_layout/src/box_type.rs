@@ -109,6 +109,9 @@ pub struct LayoutBox {
     /// This box's own bottom margin, kept when its last child's bottom margin collapsed
     /// into it, so `line-clamp` can undo that collapse when it hides the child.
     pub own_margin_bottom: Option<f32>,
+    /// Inside a `line-clamp` container: the ellipsis a last kept line in this block ends
+    /// with, in this block's style.
+    pub line_ellipsis: Option<Box<crate::line_clamp::Ellipsis>>,
 }
 
 /// An outside list marker (CSS Lists 3 §3.1).
@@ -153,6 +156,7 @@ impl LayoutBox {
             text_baseline: false,
             inline_bottom: None,
             own_margin_bottom: None,
+            line_ellipsis: None,
             fills_container: false,
             table_group: 0,
             no_natural_width: false,

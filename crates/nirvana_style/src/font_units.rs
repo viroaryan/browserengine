@@ -9,10 +9,13 @@ use nirvana_css::ast::FontRelUnit;
 /// Per-em ratios `[ch, ex, cap, ic]` of one face choice.
 type Ratios = [f32; 4];
 
+/// A face choice: `font-family` list, `font-weight`, italic.
+type FaceKey = (Vec<String>, u16, bool);
+
 thread_local! {
     /// The face last asked for each `(families, weight, italic)`: resolving a face and
     /// shaping "0" costs far more than the lookup, and few pages use more than a few fonts.
-    static RATIOS: RefCell<HashMap<(Vec<String>, u16, bool), Ratios>> = RefCell::new(HashMap::new());
+    static RATIOS: RefCell<HashMap<FaceKey, Ratios>> = RefCell::new(HashMap::new());
 }
 
 fn ratios(families: &[String], weight: u16, italic: bool) -> Ratios {
