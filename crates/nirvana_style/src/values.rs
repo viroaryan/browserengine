@@ -1001,7 +1001,8 @@ pub struct ComputedValues {
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
     /// Which kind of table part this is: 0 for a body group or none, 1 for
-    /// `table-header-group`, 2 for `table-footer-group`, 3 for `table-caption` (CSS 2.1 §17.2).
+    /// `table-header-group`, 2 for `table-footer-group`, 3 for `table-caption`, 4 for `table-column`, 5 for
+    /// `table-column-group` (CSS 2.1 §17.2).
     pub table_group: u8,
     /// `border-spacing` between table cells, horizontal and vertical (inherited).
     pub border_spacing_h: f32,
