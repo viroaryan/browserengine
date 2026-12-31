@@ -28,6 +28,9 @@ const ROOT_FONT_SIZE_PX: f32 = 16.0;
 const ASSUMED_VW_PX: f32 = 3.92;
 const ASSUMED_VH_PX: f32 = 8.0;
 
+/// `font-family`, `font-weight` and italic of the element being styled.
+type ActiveFont = (Option<Arc<[String]>>, u16, bool);
+
 thread_local! {
     static ACTIVE_VW_PX: Cell<f32> = const { Cell::new(ASSUMED_VW_PX) };
     static ACTIVE_VH_PX: Cell<f32> = const { Cell::new(ASSUMED_VH_PX) };
@@ -36,8 +39,8 @@ thread_local! {
     /// Computed line height of the element being styled: what `lh` resolves against.
     static ACTIVE_LH_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX * 1.2) };
     /// Font choice of the element being styled: what `ch`, `ex`, `cap` and `ic` measure.
-    static ACTIVE_FONT: std::cell::RefCell<(Vec<String>, u16, bool)> =
-        const { std::cell::RefCell::new((Vec::new(), 400, false)) };
+    static ACTIVE_FONT: std::cell::RefCell<ActiveFont> =
+        const { std::cell::RefCell::new((None, 400, false)) };
 }
 
 /// Measured content-box sizes of query containers, from the last layout.
@@ -1467,7 +1470,7 @@ fn apply_cascaded(
     // `ch`, `ex`, `cap` and `ic` measure this element's own font.
     ACTIVE_FONT.with(|f| {
         let mut f = f.borrow_mut();
-        f.0.clone_from(&computed.font_family);
+        f.0 = Some(computed.font_family.clone());
         f.1 = computed.font_weight;
         f.2 = computed.font_style_italic;
     });
@@ -4676,7 +4679,7 @@ fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
         PropertyValue::Lh(l) => Some(*l * ACTIVE_LH_PX.with(Cell::get)),
         PropertyValue::FontRel(n, unit) => Some(ACTIVE_FONT.with(|f| {
             let f = f.borrow();
-            crate::font_units::font_rel_px(*n, *unit, &f.0, f.1, f.2, ref_font_size)
+            crate::font_units::font_rel_px(*n, *unit, f.0.as_deref().unwrap_or_default(), f.1, f.2, ref_font_size)
         })),
         PropertyValue::Pt(pt) => Some(*pt * (4.0 / 3.0)),
         PropertyValue::Vw(vw) => Some(*vw * ACTIVE_VW_PX.with(Cell::get)),
