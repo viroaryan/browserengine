@@ -701,37 +701,16 @@ fn build_box(
                     && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()))
             })
             .collect()
-    } else if is_table_container && raw_children.iter().any(|c| c.display_mode == Display::TableCell) {
-        // CSS 2.1 §17.2.1: consecutive direct `display: table-cell` children inside a
-        // `display: table` or `display: table-row-group` generate an anonymous `table-row`.
-        let mut grouped = Vec::new();
-        let mut cell_run = Vec::new();
-        for child in raw_children {
-            if child.children.is_empty()
-                && !child.is_replaced()
-                && child.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
-            {
-                continue;
-            }
-            if child.display_mode == Display::TableCell {
-                cell_run.push(child);
-            } else {
-                if !cell_run.is_empty() {
-                    let mut anon_row = LayoutBox::new(BoxType::AnonymousBlock);
-                    anon_row.display_mode = Display::TableRow;
-                    anon_row.children = std::mem::take(&mut cell_run);
-                    grouped.push(anon_row);
-                }
-                grouped.push(child);
-            }
-        }
-        if !cell_run.is_empty() {
-            let mut anon_row = LayoutBox::new(BoxType::AnonymousBlock);
-            anon_row.display_mode = Display::TableRow;
-            anon_row.children = cell_run;
-            grouped.push(anon_row);
-        }
-        grouped
+    } else if is_table_container || display_mode == Display::TableRow {
+        // CSS 2.1 §17.2.1: what a table, row group or row holds that is not its own kind of
+        // child gets anonymous rows and cells around it.
+        let is_caption = |c: &LayoutBox| {
+            c.node_id().is_some_and(|id| {
+                dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("caption"))
+                    || style_tree.get_style(id).is_some_and(|s| s.table_group == 3)
+            })
+        };
+        fix_table_children(display_mode, raw_children, &is_caption)
     } else if is_block_container && has_block_child && has_inline_child {
         // Coalesce inline children into AnonymousBlock boxes per CSS 2.1 §9.2.1.1
         let mut coalesced = Vec::new();
@@ -1144,6 +1123,56 @@ fn is_collapsible_whitespace(c: &LayoutBox) -> bool {
         && !c.is_replaced()
         && !matches!(c.box_type, BoxType::PseudoElement { .. })
         && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+}
+
+/// CSS 2.1 §17.2.1 rules 1 and 2 for the children of a table, row group or row:
+/// white space between table parts is dropped; in a row, each run of children that are
+/// not cells is wrapped in an anonymous cell; in a table or row group, each run of
+/// children that are not rows (nor row groups and captions, for a table) is wrapped in an
+/// anonymous row, whose own children then follow the row rule. Out-of-flow children are
+/// left in place.
+fn fix_table_children(parent: Display, children: Vec<LayoutBox>, is_caption: &dyn Fn(&LayoutBox) -> bool) -> Vec<LayoutBox> {
+    // Absolutely positioned children are placed by their containing block and stay as
+    // they are, as in other engines.
+    let proper = |c: &LayoutBox| c.is_out_of_flow() || match parent {
+        Display::TableRow => c.display_mode == Display::TableCell,
+        Display::TableRowGroup => c.display_mode == Display::TableRow,
+        _ => matches!(c.display_mode, Display::TableRow | Display::TableRowGroup) || is_caption(c),
+    };
+    let wrap = |run: Vec<LayoutBox>| -> LayoutBox {
+        let mut b = LayoutBox::new(BoxType::AnonymousBlock);
+        if parent == Display::TableRow {
+            b.display_mode = Display::TableCell;
+            b.children = run;
+        } else {
+            b.display_mode = Display::TableRow;
+            b.children = fix_table_children(Display::TableRow, run, is_caption);
+        }
+        b
+    };
+    let mut out = Vec::with_capacity(children.len());
+    let mut run: Vec<LayoutBox> = Vec::new();
+    let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
+        // White space at either end of a run sits between table parts and makes no box.
+        while run.last().is_some_and(is_collapsible_whitespace) {
+            run.pop();
+        }
+        let lead = run.iter().take_while(|c| is_collapsible_whitespace(c)).count();
+        run.drain(..lead);
+        if !run.is_empty() {
+            out.push(wrap(std::mem::take(run)));
+        }
+    };
+    for child in children {
+        if proper(&child) {
+            flush(&mut run, &mut out);
+            out.push(child);
+        } else {
+            run.push(child);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 /// Wraps each run of table cells, rows and row groups that sit outside a table in an

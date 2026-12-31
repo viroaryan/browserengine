@@ -1000,8 +1000,8 @@ pub struct ComputedValues {
     /// `display: inline-table`: laid out as an inline-level box holding a table that
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
-    /// Which kind of row group this is: 0 for a body group or none, 1 for
-    /// `table-header-group`, 2 for `table-footer-group` (CSS 2.1 §17.2).
+    /// Which kind of table part this is: 0 for a body group or none, 1 for
+    /// `table-header-group`, 2 for `table-footer-group`, 3 for `table-caption` (CSS 2.1 §17.2).
     pub table_group: u8,
     /// `border-spacing` between table cells, horizontal and vertical (inherited).
     pub border_spacing_h: f32,
