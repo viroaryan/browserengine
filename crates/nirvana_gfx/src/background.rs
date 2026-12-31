@@ -93,7 +93,7 @@ pub fn tile_size(size: BgSize, area_w: f32, area_h: f32, intrinsic: Option<(f32,
         Some((w, h)) => Natural {
             width: Some(w),
             height: Some(h),
-            ratio: (w > 0.0 && h > 0.0).then(|| w / h),
+            ratio: (w > 0.0 && h > 0.0).then_some(w / h),
         },
         None => Natural::default(),
     };
@@ -116,7 +116,7 @@ impl Natural {
             return Natural { width: v.width, height: v.height, ratio: v.ratio.filter(|r| *r > 0.0 && r.is_finite()) };
         }
         let (w, h) = image.natural_size();
-        Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
+        Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then_some(w / h) }
     }
 }
 
@@ -213,7 +213,7 @@ fn plan_axis(repeat: RepeatAxis, o0: f32, len: f32, c0: f32, c1: f32, tile: f32,
 /// Plans one layer, or None when it paints nothing.
 pub fn plan_layer(layer: &BgLayer, geo: &BoxGeometry, intrinsic: Option<(f32, f32)>) -> Option<TilePlan> {
     let nat = match intrinsic {
-        Some((w, h)) => Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) },
+        Some((w, h)) => Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then_some(w / h) },
         None => Natural::default(),
     };
     plan_layer_natural(layer, geo, nat)

@@ -1529,7 +1529,7 @@ fn estimate_min_word_width_inner(
     if let Some(intr) = lbox.intrinsic_size {
         // A replaced element's min-content width is its used width, not its natural size:
         // a 256px icon styled `width: 18px` contributes 18px.
-        let used = specified.unwrap_or_else(|| match style.height {
+        let used = specified.unwrap_or(match style.height {
             Length::Px(h) if h > 0.5 && intr.height > 0.0 => h * (intr.width / intr.height),
             _ => intr.width,
         });

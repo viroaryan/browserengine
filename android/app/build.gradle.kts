@@ -76,6 +76,8 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // The app compiles with zero Kotlin warnings; keep it that way.
+        allWarningsAsErrors = true
     }
 
     sourceSets {

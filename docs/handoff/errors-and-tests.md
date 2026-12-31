@@ -26,3 +26,18 @@ The 3 ignored tests are deliberate: two live-network site runs
   app is edge to edge and the setters do nothing).
 - CI: checkout v5 and setup-gradle v5 (Node 24); new job that runs clippy on
   `nirvana_android` for `aarch64-linux-android`, the target that ships.
+- Rust 1.101 (stable since 22 Dec, what CI installs) adds 6 clippy warnings, which CI
+  printed but did not fail on: `unnecessary_lazy_evaluations` in `nirvana_gfx/background.rs`
+  (3) and `nirvana_layout` `flex.rs`/`tree_builder.rs` (3). Fixed; the image size
+  fallback in `tree_builder.rs` is now a plain match.
+- CI now fails on any warning: clippy runs with `-D warnings` (host and Android jobs) and
+  Kotlin has `allWarningsAsErrors = true`.
+- `Cargo.lock` is now committed (it was gitignored), so CI and every machine build the
+  same dependency versions. Only `fuzz/Cargo.lock` stays ignored.
+- Local runs need `fonts-noto-core` (as CI installs) or `print_to_pdf_test` fails on Hindi.
+
+| After round 1 | Result |
+|---|---|
+| clippy (Rust 1.101) | 6 → 0 warnings |
+| Kotlin | 9 → 0 warnings |
+| release tests | 3,556 pass, 0 fail, 3 ignored |

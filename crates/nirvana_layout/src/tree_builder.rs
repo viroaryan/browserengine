@@ -257,21 +257,17 @@ fn build_box(
                         (16.0, 16.0)
                     };
 
-                    let effective_w = attr_w.unwrap_or_else(|| {
-                        if let Some(ah) = attr_h {
-                            if ih > 0.0 { ah * (iw / ih) } else { iw }
-                        } else {
-                            iw
-                        }
-                    });
-
-                    let effective_h = attr_h.unwrap_or_else(|| {
-                        if let Some(aw) = attr_w {
-                            if iw > 0.0 { aw * (ih / iw) } else { ih }
-                        } else {
-                            ih
-                        }
-                    });
+                    // A missing dimension follows the given one at the natural aspect ratio.
+                    let effective_w = match (attr_w, attr_h) {
+                        (Some(w), _) => w,
+                        (None, Some(ah)) if ih > 0.0 => ah * (iw / ih),
+                        _ => iw,
+                    };
+                    let effective_h = match (attr_h, attr_w) {
+                        (Some(h), _) => h,
+                        (None, Some(aw)) if iw > 0.0 => aw * (ih / iw),
+                        _ => ih,
+                    };
 
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(effective_w, effective_h));
                 } else if tag.eq_ignore_ascii_case("svg") {
