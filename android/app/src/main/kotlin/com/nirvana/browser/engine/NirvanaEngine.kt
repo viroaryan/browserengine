@@ -407,6 +407,13 @@ class NirvanaEngine internal constructor(
         return nativeTakeScriptNavigation(nativePtr)
     }
 
+    /** URLs the page opened with `window.open` during a tap, to open in new tabs. */
+    fun takeNewTabRequests(): List<String> {
+        if (nativePtr == 0L) return emptyList()
+        val raw = nativeTakeNewTabRequests(nativePtr) ?: return emptyList()
+        return raw.split('\n').filter { it.isNotBlank() }
+    }
+
     fun stepTimers(deltaMs: Long): Int {
         checkOpen()
         return nativeStepTimers(nativePtr, deltaMs)
@@ -660,6 +667,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
     private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
+    private external fun nativeTakeNewTabRequests(enginePtr: Long): String?
     /** Recommended loop delay (ms) from the VSync smooth-scroll/animation coalescer. */
     @Synchronized
     fun recommendedLoopDelayMs(): Long {

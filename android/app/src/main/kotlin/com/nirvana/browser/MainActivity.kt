@@ -708,6 +708,12 @@ class MainActivity : AppCompatActivity() {
                 navigateTo(clean)
             }
         }
+        nirvanaView.onNewTabListener = { url ->
+            runOnUiThread {
+                createNewTab(currentTab().isIncognito)
+                navigateTo(url)
+            }
+        }
         nirvanaView.onEmbedClickListener = { watchUrl, _ ->
             runOnUiThread { openEmbed(watchUrl) }
         }

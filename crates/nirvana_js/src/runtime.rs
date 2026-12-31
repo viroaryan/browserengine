@@ -518,6 +518,11 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
+    /// URLs the page opened with `window.open` (during a tap) since the last call.
+    pub fn take_new_tab_requests(&self) -> Vec<String> {
+        self.dom_handle.as_ref().map(|h| std::mem::take(&mut *h.pending_new_tabs.borrow_mut())).unwrap_or_default()
+    }
+
     /// Lets `alert`, `confirm` and `prompt` show the embedder's dialogs.
     pub fn set_dialog_handler(&self, handler: crate::dom::DialogHandler) {
         if let Some(h) = self.dom_handle.as_ref() {
@@ -1097,6 +1102,12 @@ impl JsRuntime {
         let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
         };
+        // A tap the engine delivers is a user activation (HTML §6.4.3): it lets the page
+        // open a popup or start media for a few seconds.
+        if pointer.is_some() && matches!(event_type, "pointerdown" | "pointerup" | "mousedown" | "mouseup" | "touchend" | "click") {
+            handle.user_activation.set(Some(std::time::Instant::now()));
+            handle.has_been_active.set(true);
+        }
 
         // Ancestors from target up to root (excluding Document root node)
         let mut ancestors = Vec::new();

@@ -194,6 +194,46 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         global_set(vm, name, Value::Object(f));
     }
 
+    // __nirvanaUserActivation() -> [isActive, hasBeenActive]
+    let h = handle.clone();
+    let activation = host_fn(vm, "__nirvanaUserActivation", 0, move |vm, _this, _args, _| {
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        Ok(array(vm, vec![Value::Bool(active), Value::Bool(h.has_been_active.get())]))
+    });
+    global_set(vm, "__nirvanaUserActivation", Value::Object(activation));
+
+    // __nirvanaOpenWindow(url, target, features) -> 0 blocked, 1 new tab, 2 this page.
+    let h = handle.clone();
+    let open = host_fn(vm, "__nirvanaOpenWindow", 3, move |vm, _this, args, _| {
+        let raw = arg_str(vm, args, 0)?;
+        let target = arg_str(vm, args, 1)?.to_ascii_lowercase();
+        // A popup needs a recent tap, and uses it up.
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        if !active || raw.trim().is_empty() {
+            return Ok(Value::Number(0.0));
+        }
+        h.user_activation.set(None);
+        let doc_url = h.current_url.borrow().clone();
+        let base = crate::dom::element::document_base_url(&h.dom.borrow(), &doc_url);
+        let Some(url) = base.and_then(|b| b.join(raw.trim()).ok()).or_else(|| nirvana_url::Url::parse(raw.trim()).ok()) else {
+            return Ok(Value::Number(0.0));
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return Ok(Value::Number(0.0));
+        }
+        if matches!(target.as_str(), "_self" | "_top" | "_parent") {
+            *h.pending_navigation.borrow_mut() = Some(url.as_str());
+            return Ok(Value::Number(2.0));
+        }
+        let mut tabs = h.pending_new_tabs.borrow_mut();
+        if tabs.len() >= 4 {
+            return Ok(Value::Number(0.0));
+        }
+        tabs.push(url.as_str());
+        Ok(Value::Number(1.0))
+    });
+    global_set(vm, "__nirvanaOpenWindow", Value::Object(open));
+
     // __nirvanaDialog(kind 0|1|2, message, default) -> [ok, text] or null.
     let h = handle.clone();
     let dialog = host_fn(vm, "__nirvanaDialog", 3, move |vm, _this, args, _| {
@@ -351,6 +391,9 @@ fn install_media_natives(vm: &mut Vm) {
     });
     global_set(vm, "__nirvanaMseClose", Value::Object(f));
 }
+
+/// How long a tap counts as user activation (Chrome uses 5 s).
+const USER_ACTIVATION_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

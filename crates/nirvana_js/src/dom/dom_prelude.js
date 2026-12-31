@@ -2456,7 +2456,18 @@
     var a = askUser(2, message, dflt === undefined ? '' : dflt);
     return a && a[0] ? String(a[1] == null ? '' : a[1]) : null;
   });
-  wval('open', function () { return null; });
+  // window.open: with a recent tap (user activation) the URL opens in a new tab (or in
+  // this one for _self/_top/_parent); without one it is a blocked popup and returns null,
+  // as in browsers. The new tab is not scriptable from here, so the returned object only
+  // reports that the window opened.
+  wval('open', function (url, target, features) {
+    var r = 0;
+    try { r = __nirvanaOpenWindow(url === undefined ? '' : String(url), target === undefined ? '' : String(target), features === undefined ? '' : String(features)); }
+    catch (e) { return null; }
+    if (r === 2) return g;
+    if (r !== 1 || /(^|,)\s*no(opener|referrer)\b/i.test(String(features || ''))) return null;
+    return { closed: false, opener: g, close: function () { this.closed = true; }, focus: function () {}, blur: function () {}, postMessage: function () {} };
+  });
   wval('close', function () {});
   wval('postMessage', function (data, _origin) {
     setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: data, origin: String(g.location && g.location.origin), source: g })); }, 0);
@@ -3139,7 +3150,15 @@
     nval('connection', { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, addEventListener: function () {} });
     nval('mediaDevices', { enumerateDevices: function () { return Promise.resolve([]); }, getUserMedia: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); }, addEventListener: function () {} });
     nval('geolocation', { getCurrentPosition: function (_s, e) { if (typeof e === 'function') setTimeout(function () { e({ code: 1, message: 'User denied Geolocation' }); }, 0); }, watchPosition: function () { return 0; }, clearWatch: function () {} });
-    nval('userActivation', { isActive: false, hasBeenActive: false });
+    // Real user activation: a tap the engine delivered in the last few seconds.
+    var activation = {};
+    ['isActive', 'hasBeenActive'].forEach(function (k, i) {
+      Object.defineProperty(activation, k, {
+        get: function () { try { return !!__nirvanaUserActivation()[i]; } catch (e) { return false; } },
+        enumerable: true
+      });
+    });
+    nval('userActivation', activation);
     nval('scheduling', { isInputPending: function () { return false; } });
   }
 })();

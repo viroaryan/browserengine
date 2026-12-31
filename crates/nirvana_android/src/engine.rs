@@ -5864,6 +5864,11 @@ impl NirvanaEngine {
     }
 
     /// Consumes a pending script-initiated navigation (`location.href = ...`), if any.
+    /// URLs the page opened with `window.open` during a tap, for the app to open in new tabs.
+    pub fn take_new_tab_requests(&self) -> Vec<String> {
+        self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
+    }
+
     pub fn take_js_navigation(&mut self) -> Option<String> {
         self.js_runtime
             .as_mut()

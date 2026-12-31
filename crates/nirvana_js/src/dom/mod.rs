@@ -158,6 +158,11 @@ pub struct DomHandle {
     pub pending_form_post: Rc<RefCell<Option<FormPost>>>,
     /// Set by the embedder; without it canvas read-back gives transparent pixels.
     pub canvas_backend: Rc<RefCell<Option<Rc<CanvasBackend>>>>,
+    /// When the engine last delivered a user tap (transient activation), and whether any came.
+    pub user_activation: Rc<Cell<Option<std::time::Instant>>>,
+    pub has_been_active: Rc<Cell<bool>>,
+    /// URLs `window.open` asked to open in a new tab, for the embedder.
+    pub pending_new_tabs: Rc<RefCell<Vec<String>>>,
     /// Set by the embedder; without it alert/confirm/prompt answer as if no one is there.
     pub dialog_handler: Rc<RefCell<Option<DialogHandler>>>,
     /// Pending scroll action triggered by `window.scrollTo(...)` or `el.scrollIntoView()`.
@@ -228,6 +233,9 @@ impl DomHandle {
             pending_form_post: Rc::new(RefCell::new(None)),
             canvas_backend: Rc::new(RefCell::new(None)),
             dialog_handler: Rc::new(RefCell::new(None)),
+            user_activation: Rc::new(Cell::new(None)),
+            has_been_active: Rc::new(Cell::new(false)),
+            pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),

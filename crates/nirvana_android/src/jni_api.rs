@@ -924,6 +924,27 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeS
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// URLs the page opened with `window.open` during a tap since the last call, one per
+/// line, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeNewTabRequests(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let urls = with_engine(engine_ptr, |engine| engine.take_new_tab_requests()).unwrap_or_default();
+        if urls.is_empty() {
+            return std::ptr::null_mut();
+        }
+        match env.new_string(urls.join("\n")) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// Follows the system's light/dark theme for `prefers-color-scheme`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetPrefersDark(

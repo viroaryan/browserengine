@@ -208,6 +208,19 @@ Tests: nirvana_js/tests/cors_test.rs (5).
   itself; dismissed after 10 minutes). MainActivity attaches in onResume.
 Tests: nirvana_js/tests/dialogs_test.rs (2), js_dialog answer parsing unit test.
 
+## Round 13 (Dec 31)
+- User activation is real: a tap the engine dispatches (`dispatch_pointer_event` with
+  pointerdown/up, mousedown/up, touchend, click) marks `DomHandle.user_activation` (5 s
+  window) and `has_been_active`; `navigator.userActivation` reads them (was always false).
+- `window.open` (always null before): with activation it opens the URL in a new tab
+  (resolved against the base URL, http(s) only, at most 4 per call batch) and uses the
+  activation up; `_self`/`_top`/`_parent` navigate this page; without activation it is
+  a blocked popup (null). Returns a small stand-in object (no scripting of the new tab;
+  `noopener` returns null). Engine `take_new_tab_requests` -> JNI
+  `nativeTakeNewTabRequests` -> `NirvanaView.onNewTabListener` (loop tick) ->
+  MainActivity opens a tab of the same kind (private stays private) and navigates.
+Tests: nirvana_js/tests/window_open_test.rs (2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
@@ -216,7 +229,7 @@ Wire (no live equivalent, matters for real pages):
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
 - JS fakes: select default selectedness, popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
-  text tracks, window.open, Selection.modify,
+  text tracks, Selection.modify,
   XHR upload events, CanvasPattern.setTransform.
 - Animated AVIF frame table (`nirvana_gfx/avif_decode.rs`), then delete the rest of it.
 

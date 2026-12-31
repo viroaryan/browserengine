@@ -184,6 +184,9 @@ class NirvanaView @JvmOverloads constructor(
     private var currentCss: String = ""
 
     var onLinkClickListener: ((String) -> Unit)? = null
+
+    /** A URL the page opened with `window.open` during a tap: the app opens it in a new tab. */
+    var onNewTabListener: ((String) -> Unit)? = null
     /**
      * Called with (media address, page address, media info JSON) when the user taps a
      * `<video>` or an `<audio controls>` bar. The address is `mse:<id>` for media fed
@@ -275,6 +278,9 @@ class NirvanaView @JvmOverloads constructor(
                         // challenge pages) is followed like a tapped link.
                         eng.takeScriptNavigation()?.let { url ->
                             post { onLinkClickListener?.invoke(url) }
+                        }
+                        for (url in eng.takeNewTabRequests()) {
+                            post { onNewTabListener?.invoke(url) }
                         }
                         // GIFs / APNGs / animated WebPs on the page advance on their own clock;
                         // CSS spinners are coalesced inside nativeAdvanceAnimations to avoid
