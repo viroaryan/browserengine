@@ -1387,6 +1387,74 @@
     }, function (v) { this.setAttribute(p[1], String(v)); }); });
   });
 
+  // Event handler attributes (HTML §8.1.8.1): `onclick="..."` is also `el.onclick`, and
+  // any dispatch (a tap, `el.click()`, `dispatchEvent`) runs it. Setting the property
+  // replaces it; setting the attribute again brings the attribute's code back.
+  (function () {
+    var NAMES = ['abort', 'auxclick', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'canplay', 'canplaythrough',
+      'change', 'click', 'close', 'contextmenu', 'copy', 'cut', 'dblclick', 'drag', 'dragend', 'dragenter',
+      'dragleave', 'dragover', 'dragstart', 'drop', 'durationchange', 'ended', 'error', 'focus', 'focusin',
+      'focusout', 'formdata', 'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'loadeddata',
+      'loadedmetadata', 'loadstart', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout',
+      'mouseover', 'mouseup', 'paste', 'pause', 'play', 'playing', 'pointercancel', 'pointerdown',
+      'pointerenter', 'pointerleave', 'pointermove', 'pointerout', 'pointerover', 'pointerup', 'progress',
+      'ratechange', 'reset', 'resize', 'scroll', 'scrollend', 'seeked', 'seeking', 'select', 'selectionchange',
+      'slotchange', 'stalled', 'submit', 'suspend', 'timeupdate', 'toggle', 'touchcancel', 'touchend',
+      'touchmove', 'touchstart', 'transitionend', 'transitionstart', 'animationstart', 'animationend',
+      'animationiteration', 'volumechange', 'waiting', 'wheel'];
+    function slot(el) {
+      if (!Object.prototype.hasOwnProperty.call(el, '__nirvanaHandlers')) {
+        Object.defineProperty(el, '__nirvanaHandlers', { value: Object.create(null), configurable: true });
+      }
+      return el.__nirvanaHandlers;
+    }
+    function compile(el, name, code) {
+      try { return new Function('event', code); } catch (e) {
+        if (g.console) console.error('Bad ' + name + ' attribute: ' + (e && e.message));
+        return null;
+      }
+    }
+    NAMES.forEach(function (ev) {
+      var name = 'on' + ev;
+      [HP, g.SVGElement && g.SVGElement.prototype].forEach(function (proto) {
+        if (!proto) return;
+        getter(proto, name, function () {
+          var code = this.getAttribute(name), h = slot(this)[name];
+          // A property set after the attribute wins until the attribute changes.
+          if (h && h.attr === code) return h.fn;
+          if (code == null) return h ? h.fn : null;
+          var fn = h && h.compiledFrom === code ? h.fn : compile(this, name, code);
+          slot(this)[name] = { fn: fn, attr: code, compiledFrom: code };
+          return fn;
+        }, function (fn) {
+          slot(this)[name] = { fn: typeof fn === 'function' ? fn : null, attr: this.getAttribute(name) };
+        });
+      });
+    });
+  })();
+  // label.control (HTML §4.10.4): the element named by `for`, or else the first labelable
+  // descendant; only labelable elements count.
+  (function () {
+    var LP = tagProtos.label;
+    if (!LP) return;
+    function labelable(el) {
+      if (!el || el.nodeType !== 1) return false;
+      var t = el.localName;
+      if (t === 'input') return String(el.type).toLowerCase() !== 'hidden';
+      return t === 'button' || t === 'meter' || t === 'output' || t === 'progress' || t === 'select' || t === 'textarea';
+    }
+    getter(LP, 'control', function () {
+      if (this.hasAttribute('for')) {
+        var root = this.getRootNode ? this.getRootNode() : g.document;
+        var byId = root && typeof root.getElementById === 'function' ? root.getElementById(this.getAttribute('for'))
+          : (root && root.querySelector ? root.querySelector('#' + (g.CSS && CSS.escape ? CSS.escape(this.getAttribute('for')) : this.getAttribute('for'))) : null);
+        return labelable(byId) ? byId : null;
+      }
+      var all = this.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) if (labelable(all[i])) return all[i];
+      return null;
+    });
+  })();
   // ---- Tables (HTML §4.9): rows, cells, sections and their insert/delete methods. ----
   (function () {
     var TP = tagProtos.table, SP = tagProtos.tbody, RP = tagProtos.tr, CP = tagProtos.td;
@@ -1699,12 +1767,103 @@
     var cur = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
     if (cur === this) moveFocus(null);
   };
+  // `el.click()` (HTML §6.4.3): a synthetic click, then the activation behaviour of the
+  // nearest element on the path that has one (a checkbox toggles, a label clicks its
+  // control, a summary toggles its details, a link navigates, a submit button submits).
+  // Taps run the same behaviour in the engine, so this covers script-made clicks only.
+  var CLICK_DISABLED = /^(button|input|select|textarea)$/;
+  function activationTarget(el) {
+    for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
+      var t = n.localName;
+      if ((t === 'a' || t === 'area') && n.hasAttribute('href')) return n;
+      if (t === 'input' || t === 'button' || t === 'label' || t === 'summary') return n;
+    }
+    return null;
+  }
+  function checkable(el) {
+    if (!el || el.localName !== 'input' || el.disabled) return null;
+    var t = String(el.type).toLowerCase();
+    return t === 'checkbox' || t === 'radio' ? t : null;
+  }
+  // Legacy-pre-activation: a checkbox or radio changes before the event, so handlers see
+  // the new state; a cancelled click puts it back.
+  function preActivate(el) {
+    var kind = checkable(el);
+    if (!kind) return null;
+    if (kind === 'checkbox') {
+      var was = el.checked, wasMixed = el.indeterminate;
+      el.indeterminate = false;
+      el.checked = !was;
+      return { changed: true, restore: function () { el.checked = was; el.indeterminate = wasMixed; } };
+    }
+    if (el.checked) return { changed: false, restore: function () {} };
+    var prev = null;
+    var name = el.name, root = el.form || el.getRootNode();
+    if (name && root && root.querySelectorAll) {
+      var group = root.querySelectorAll('input[type=radio]');
+      for (var i = 0; i < group.length; i++) if (group[i] !== el && group[i].name === name && group[i].checked && group[i].form === el.form) prev = group[i];
+    }
+    el.checked = true;
+    return { changed: true, restore: function () { if (prev) prev.checked = true; else el.checked = false; } };
+  }
+  function navigateTo(link) {
+    var href = link.href;
+    if (!href) return;
+    if (link.hasAttribute('download')) return; // No download manager to hand the file to.
+    var target = String(link.target || '').toLowerCase();
+    if (target === '_blank' && typeof g.open === 'function') { g.open(href, '_blank'); return; }
+    var here = String(g.location.href).split('#')[0], hash = href.indexOf('#');
+    if (hash >= 0 && href.slice(0, hash) === here) { g.location.hash = href.slice(hash); return; }
+    g.location.assign(href);
+  }
+  function activate(el, origin, pre) {
+    var t = el.localName;
+    if (t === 'input' || t === 'button') {
+      if (el.disabled) return;
+      var type = String(el.type).toLowerCase();
+      if (checkable(el)) {
+        if (pre && pre.changed) {
+          el.dispatchEvent(new g.Event('input', { bubbles: true, composed: true }));
+          el.dispatchEvent(new g.Event('change', { bubbles: true }));
+        }
+      } else if (type === 'file') {
+        requestFileChooser(el);
+      } else if ((type === 'submit' || type === 'image') && el.form) {
+        el.form.requestSubmit(el);
+      } else if (type === 'reset' && el.form) {
+        el.form.reset();
+      }
+      return;
+    }
+    if (t === 'label') {
+      var control = el.control;
+      if (control && control !== origin && !(control.contains && control.contains(origin))) control.click();
+      return;
+    }
+    if (t === 'summary') {
+      var details = el.parentElement;
+      if (details && details.localName === 'details') {
+        var firstSummary = null;
+        for (var c = details.firstElementChild; c; c = c.nextElementSibling) if (c.localName === 'summary') { firstSummary = c; break; }
+        if (firstSummary === el) details.open = !details.open;
+      }
+      return;
+    }
+    if (t === 'a' || t === 'area') navigateTo(el);
+  }
   def(HP, 'click', function () {
-    var e = new g.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
-    var ok = this.dispatchEvent(e);
-    // A file input's activation behaviour opens the file chooser, during a tap only.
-    if (ok && this.localName === 'input' && String(this.type) === 'file' && !this.disabled) requestFileChooser(this);
-    return ok;
+    if (CLICK_DISABLED.test(this.localName) && this.disabled) return;
+    if (this.__nirvanaClickInProgress) return;
+    Object.defineProperty(this, '__nirvanaClickInProgress', { value: true, configurable: true });
+    try {
+      var act = activationTarget(this);
+      var pre = act ? preActivate(act) : null;
+      var e = new g.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, button: 0 });
+      if (this.dispatchEvent(e)) { if (act) activate(act, this, pre); }
+      else if (pre) pre.restore();
+    } finally {
+      delete this.__nirvanaClickInProgress;
+    }
   });
   function requestFileChooser(el) {
     var active = false;

@@ -1362,8 +1362,12 @@ impl JsRuntime {
             set(&mut rt.vm, &event, "currentTarget", curr.clone());
             set(&mut rt.vm, &event, "eventPhase", Value::Number(phase as f64));
 
-            // Inline HTML `on<type>="..."` handler.
-            if let Some(code) = inline_code {
+            // Inline HTML `on<type>="..."` handler, when the element's `on<type>` property
+            // doesn't already stand for it (the DOM prelude compiles the attribute into the
+            // property, and a script-set property replaces the attribute).
+            if !has_prop
+                && let Some(code) = inline_code
+            {
                 let wrapped = format!("(function(event){{ {code} }})");
                 rt.arm(DEFAULT_TICKS, None);
                 let compiled = rt.vm.eval(&wrapped);

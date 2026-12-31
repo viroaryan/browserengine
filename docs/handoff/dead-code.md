@@ -600,6 +600,27 @@ Tests: fullscreen_test.rs (+2).
   (IndexSizeError when out of range) on tables and sections, `cells`, `rowIndex`,
   `sectionRowIndex`, `insertCell`, `deleteCell` on rows, `cellIndex` on cells.
 - Test: `nirvana_android/tests/inner_text_and_tables_test.rs` (4).
+
+## Round 36: el.click() activation, event handler attributes, label.control (Dec 31)
+- `HTMLElement.prototype.click()` fired the event only. It now runs the activation
+  behaviour of the nearest element on the path (HTML §6.4.3): checkbox / radio change
+  before the event (handlers see the new state) and go back if it is cancelled, then
+  `input` + `change`; a label clicks its control; the first `<summary>` toggles its
+  `<details>`; a link navigates (`target=_blank` opens a tab, a same-page fragment moves
+  the hash, a `download` link does nothing as there is no download manager yet); submit
+  and image buttons call `requestSubmit`, reset buttons reset; disabled controls ignore
+  it; a click in progress is not re-entered. Taps keep the engine's own activation.
+- Event handler attributes (`onclick="..."`, `onsubmit=`...) only ran for events the
+  engine dispatched, and `el.onclick` read `undefined`. Now `on<event>` on HTML and SVG
+  elements reflects the attribute (compiled once), a script-set property replaces it,
+  and a new attribute brings it back. `runtime.rs` runs the attribute code only when the
+  property does not already stand for it, so a tap runs it once.
+- `label.control` was missing (for= target or first labelable descendant).
+- Found, next round: `history.pushState` / `replaceState` are a fallback object that never
+  changes the URL (no popstate, back/forward do nothing), and `location.hash` /
+  `pathname` / `search` setters do nothing. `web_observers_nav.rs` (5.4k lines, test only)
+  has a session history model.
+- Test: `nirvana_android/tests/element_click_activation_test.rs` (5).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
