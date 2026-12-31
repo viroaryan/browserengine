@@ -44,6 +44,27 @@ were treated as not inherited, so `unset` reset them instead of inheriting.
 callgrind instructions for 16 style passes): 4,718M → 4,570M (−3.1%);
 `apply_css_wide_keyword` 272M → 118M (−57%).
 
+## Round 2: mimalloc (C) as the allocator, opt-in (branch `lang/round-2-mimalloc`)
+
+malloc/free were ~25% of style-pass instructions. Feature `mimalloc` on
+`nirvana_android` installs Microsoft's mimalloc as the global allocator.
+Measured on x86-64 Linux against glibc malloc (Android uses Scudo, usually slower, so
+the phone gain should be at least this):
+
+| Benchmark | System malloc | mimalloc | Change |
+|---|---|---|---|
+| `nirvana_android --example load_bench` (load + render + teardown, mean of 10) | ~107 ms | ~84 ms | ~22% faster |
+| `nirvana_style --example style_bench` (mean) | ~8.0 ms | ~7.1 ms | ~11% faster |
+| `priti12::Vm::new` + drop (best of 30) | 0.81 ms | 0.57 ms | 30% faster |
+| `bench/js` 22 scripts total | 1,765 ms | 1,736 ms | 1.6% faster |
+| 20 scroll frames (performance_bench_test) | 49.5 ms | 49.2 ms | no change |
+
+mimalloc's `secure` mode (guard pages, randomisation) loses the whole gain here
+(VM start 0.78 ms), so the feature uses the normal mode. **Off by default** because
+on Android it replaces Bionic's hardened Scudo allocator (a security trade-off for a
+browser) and it has not been built with the NDK yet (no NDK in the cloud workspace).
+`nirvana_android` tests pass with it on (769 pass, 1 known font failure).
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

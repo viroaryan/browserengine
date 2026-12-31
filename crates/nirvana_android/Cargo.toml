@@ -16,7 +16,15 @@ unsafe_code = "allow"
 excessive_precision = "allow"
 too_many_arguments = "allow"
 
+[features]
+# Use Microsoft's mimalloc (C, MIT) as the allocator instead of the system one.
+# Measured on x86-64 Linux: style pass 11% faster, JS VM start-up 30% faster
+# (docs/handoff/languages.md). Off by default: on Android it replaces Bionic's
+# hardened Scudo allocator, and it hasn't been built with the NDK yet.
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+mimalloc = { version = "0.1", default-features = false, optional = true }
 nirvana_core = { path = "../nirvana_core" }
 nirvana_url = { path = "../nirvana_url" }
 nirvana_dom = { path = "../nirvana_dom" }

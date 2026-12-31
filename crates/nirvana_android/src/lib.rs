@@ -7,6 +7,11 @@
 //! `#![allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+/// Opt-in faster allocator, see the `mimalloc` feature in `Cargo.toml`.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod autofill_media_ux;
 pub mod browser_ux_bridge;
 pub mod compositor;
