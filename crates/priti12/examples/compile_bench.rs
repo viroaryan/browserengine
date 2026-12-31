@@ -1,5 +1,7 @@
 //! Parses and compiles every `.js` file in a directory, timing the two passes apart:
 //! `cargo run --release -p priti12 --example compile_bench -- DIR`
+//! (compiled as the engine compiles page scripts: with their source kept, so functions
+//! are compiled lazily on first call)
 fn main() {
     let dir = std::env::args().nth(1).expect("usage: compile_bench DIR");
     let mut entries: Vec<_> = std::fs::read_dir(&dir).expect("dir").flatten().map(|e| e.path()).collect();
@@ -17,7 +19,7 @@ fn main() {
         };
         let p = t.elapsed().as_secs_f64() * 1e3;
         let t = std::time::Instant::now();
-        let ok = priti12::compiler::compile_script(&program).is_ok();
+        let ok = priti12::compiler::compile_script_with_source(&program, None, std::rc::Rc::from(src.as_str())).is_ok();
         let c = t.elapsed().as_secs_f64() * 1e3;
         tp += p;
         tc += c;

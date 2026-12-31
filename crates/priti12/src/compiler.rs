@@ -120,6 +120,26 @@ struct Scope {
     /// scope is big enough that scanning it for every identifier would cost more. A
     /// bundle's top-level scope can hold thousands of names.
     index: Option<HashMap<String, u32, FxBuildHasher>>,
+    /// Changes whenever the scope does (0: not stamped yet); see `next_scope_stamp`.
+    stamp: u64,
+    /// The scope as a lazily compiled function sees it (`Compiler::lazy_env`), with the
+    /// stamp it was taken at.
+    snap: Option<(u64, Rc<Scope>)>,
+}
+
+/// The scopes around a lazily compiled function, outermost first (`Compiler::lazy_env`).
+type LazyEnv = Rc<[Rc<Scope>]>;
+
+/// A fresh, never reused stamp for `Scope::stamp`.
+fn next_scope_stamp() -> u64 {
+    thread_local! {
+        static NEXT: Cell<u64> = const { Cell::new(1) };
+    }
+    NEXT.with(|n| {
+        let v = n.get();
+        n.set(v + 1);
+        v
+    })
 }
 
 /// Scopes with at least this many bindings look names up through `Scope::index`.
@@ -127,13 +147,37 @@ const SCOPE_INDEX_MIN: usize = 16;
 
 impl Scope {
     fn new(bindings: Vec<Binding>, has_ctx: bool, is_with: bool, is_var_env: bool) -> Scope {
-        let mut s = Scope { bindings, has_ctx, is_with, is_var_env, keep_tdz_checks: false, index: None };
+        let mut s = Scope { bindings, has_ctx, is_with, is_var_env, keep_tdz_checks: false, index: None, stamp: 0, snap: None };
         s.reindex();
+        s
+    }
+
+    /// Records that the scope changed, so a lazily compiled function snapshots it again.
+    fn touch(&mut self) {
+        self.stamp = 0;
+    }
+
+    /// The scope as a function compiled later sees it: only bindings in contexts, the
+    /// global scope or a module's imports (a nested function cannot reach the enclosing
+    /// function's plain locals; the capture analysis puts every name it uses elsewhere).
+    fn snapshot(&mut self) -> Rc<Scope> {
+        if self.stamp == 0 {
+            self.stamp = next_scope_stamp();
+        }
+        if let Some((st, s)) = &self.snap
+            && *st == self.stamp
+        {
+            return Rc::clone(s);
+        }
+        let bindings: Vec<Binding> = self.bindings.iter().filter(|b| !matches!(b.loc, Loc::Local(_))).cloned().collect();
+        let s = Rc::new(Scope::new(bindings, self.has_ctx, false, self.is_var_env));
+        self.snap = Some((self.stamp, Rc::clone(&s)));
         s
     }
 
     /// Rebuilds `index` after `bindings` changed other than by `push`.
     fn reindex(&mut self) {
+        self.touch();
         self.index = (self.bindings.len() >= SCOPE_INDEX_MIN).then(|| {
             let mut m = HashMap::with_capacity_and_hasher(self.bindings.len(), FxBuildHasher);
             for (i, b) in self.bindings.iter().enumerate() {
@@ -144,6 +188,7 @@ impl Scope {
     }
 
     fn push(&mut self, b: Binding) {
+        self.touch();
         let i = self.bindings.len();
         if let Some(m) = &mut self.index {
             m.insert(b.name.clone(), i as u32);
@@ -163,6 +208,7 @@ impl Scope {
     }
 
     fn find_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        self.touch();
         match &self.index {
             Some(m) => match m.get(name) {
                 Some(&i) => Some(&mut self.bindings[i as usize]),
@@ -294,6 +340,18 @@ pub struct Compiler {
     strings: std::collections::HashSet<Rc<str>, FxBuildHasher>,
     /// Each function's name walk, made once for the whole compilation.
     refs_cache: RefsCache,
+    /// The scope chain last handed to a lazily compiled function, with the scope stamps
+    /// it was built from: sibling functions (a bundle's thousands of module functions)
+    /// share it.
+    lazy_env: Option<(Vec<u64>, LazyEnv)>,
+    /// Compiling module code (its functions are parsed again as module code).
+    module_code: bool,
+    /// For a lazily compiled function: the scopes around its definition, outermost first,
+    /// looked up after every scope of `fns` (shared, not copied, between compilations).
+    outer_env: Option<Rc<[Rc<Scope>]>>,
+    /// The next function is compiled now, not lazily: it is called where it stands, or
+    /// wrapped in parentheses, the usual sign of a function that runs at once.
+    eager_next: bool,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
@@ -305,13 +363,13 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 /// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
 /// as the referrer of its `import()` calls).
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: None };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: None, lazy_env: None, module_code: false, outer_env: None, eager_next: false };
     c.script(program)
 }
 
 /// `compile_script_from`, keeping each function's source text from `src`.
 pub fn compile_script_with_source(program: &Program, url: Option<&str>, src: Rc<str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src), lazy_env: None, module_code: false, outer_env: None, eager_next: false };
     c.script(program)
 }
 
@@ -326,6 +384,7 @@ pub fn compile_module_with_source(program: &Program, url: &str, src: Rc<str>) ->
         stack: crate::stack::StackGuard::new(),
         strings: Default::default(), refs_cache: Default::default(),
         source: Some(src),
+        lazy_env: None, module_code: false, outer_env: None, eager_next: false,
     };
     c.module(program).map(|(code, _)| code)
 }
@@ -342,6 +401,7 @@ pub(crate) fn compile_module_record(program: &Program, url: &str, src: Rc<str>) 
         stack: crate::stack::StackGuard::new(),
         strings: Default::default(), refs_cache: Default::default(),
         source: Some(src),
+        lazy_env: None, module_code: false, outer_env: None, eager_next: false,
     };
     c.module(program)
 }
@@ -354,7 +414,7 @@ pub(crate) fn compile_eval_with_source(
     caller_strict: bool,
     src: Rc<str>,
 ) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src), lazy_env: None, module_code: false, outer_env: None, eager_next: false };
     c.eval_script(program, outer, caller_strict)
 }
 
@@ -373,8 +433,102 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         stack: crate::stack::StackGuard::new(),
         strings: Default::default(), refs_cache: Default::default(),
         source: None,
+        lazy_env: None, module_code: false, outer_env: None, eager_next: false,
     };
     c.module(program).map(|(code, _)| code)
+}
+
+/// A function whose body is compiled on its first call (see `Compiler::lazy_function`).
+pub struct LazyFn {
+    /// The scopes around the function where it was defined (`Compiler::lazy_env`).
+    env: Rc<[Rc<Scope>]>,
+    source: Rc<str>,
+    /// The function's span; it starts at its `function` keyword.
+    span: crate::span::Span,
+    name: String,
+    is_decl: bool,
+    unnamed_decl: bool,
+    outer_strict: bool,
+    module: bool,
+    module_url: Option<Rc<str>>,
+    /// The compiled function, shared with every `fresh_copy` of the code that holds it.
+    shared: Rc<std::cell::OnceCell<Result<Rc<FunctionCode>, String>>>,
+    /// This is a fresh copy: its result is a `fresh_copy` of the shared one, with
+    /// inline caches of its own.
+    copy: bool,
+    local: std::cell::OnceCell<Result<Rc<FunctionCode>, String>>,
+}
+
+impl std::fmt::Debug for LazyFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LazyFn({} at {}:{}, compiled: {})", self.name, self.span.line, self.span.col, self.is_compiled())
+    }
+}
+
+impl LazyFn {
+    pub fn fresh_copy(&self) -> LazyFn {
+        LazyFn {
+            env: Rc::clone(&self.env),
+            source: Rc::clone(&self.source),
+            span: self.span,
+            name: self.name.clone(),
+            is_decl: self.is_decl,
+            unnamed_decl: self.unnamed_decl,
+            outer_strict: self.outer_strict,
+            module: self.module,
+            module_url: self.module_url.clone(),
+            shared: Rc::clone(&self.shared),
+            copy: true,
+            local: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Whether the body has been compiled already (for tests and statistics).
+    pub fn is_compiled(&self) -> bool {
+        self.local.get().is_some() || (!self.copy && self.shared.get().is_some())
+    }
+
+    fn compile(&self) -> Result<Rc<FunctionCode>, String> {
+        let func = crate::parser::parse_function_at(&self.source, self.span, self.module, self.outer_strict, self.is_decl, self.unnamed_decl)
+            .map_err(|e| format!("SyntaxError: {e}"))?;
+        let mut c = Compiler {
+            fns: Vec::new(),
+            private_scopes: Vec::new(),
+            next_synth: 0,
+            module_url: self.module_url.clone(),
+            decl_fn: false,
+            stack: crate::stack::StackGuard::new(),
+            strings: Default::default(),
+            refs_cache: Default::default(),
+            source: Some(Rc::clone(&self.source)),
+            lazy_env: None,
+            module_code: self.module,
+            // Names resolve through the scopes around the definition exactly as they did
+            // where the function was defined.
+            outer_env: Some(Rc::clone(&self.env)),
+            eager_next: false,
+        };
+        c.new_fn(self.outer_strict, false, FxSet::default());
+        c.decl_fn = self.is_decl;
+        c.function(&func, &self.name).map_err(|e| format!("SyntaxError: {e}"))
+    }
+}
+
+/// The compiled form of a lazily compiled function (`code.lazy` must be set): its body
+/// is parsed again and compiled on the first request, and the result is kept.
+pub fn materialize(code: &FunctionCode) -> Result<Rc<FunctionCode>, String> {
+    let Some(l) = &code.lazy else {
+        return Err("internal: materialize on a compiled function".into());
+    };
+    l.local
+        .get_or_init(|| {
+            let r = l.shared.get_or_init(|| l.compile());
+            match r {
+                Ok(c) if l.copy => Ok(c.fresh_copy()),
+                other => other.clone(),
+            }
+        })
+        .clone()
 }
 
 fn unsupported<T>(what: &str, line: u32) -> CResult<T> {
@@ -587,6 +741,7 @@ impl Compiler {
             prop_ic: vec![PropIc::default(); prop_ic_len],
             ctx_metas: f.ctx_metas,
             jit: crate::jit::JitSlot::default(),
+            lazy: None,
             source_text: match (&self.source, f.src_span) {
                 (Some(s), Some((a, b))) if a < b => Some((Rc::clone(s), a, b)),
                 _ => None,
@@ -668,6 +823,7 @@ impl Compiler {
             scope.push(Binding { name: name.clone(), kind: *kind, loc, ready: false, mapped: None });
         }
         scope.has_ctx = ctx_slots > 0 || (capture_all && is_var_env);
+        scope.touch();
         if scope.has_ctx {
             self.emit(Op::PushContext(ctx_slots));
             if capture_all {
@@ -745,6 +901,31 @@ impl Compiler {
             // binding found further out is looked up through `f`'s eval variables first.
             if f.has_eval && !f.strict {
                 saw_with = true;
+            }
+        }
+        if let Some(env) = &self.outer_env {
+            for s in env.iter().rev() {
+                if let Some(b) = s.find(name) {
+                    let resolved = match &b.loc {
+                        Loc::Local(_) => {
+                            return Err(CompileError {
+                                message: format!("internal: '{name}' captured but not in a context"),
+                                line: self.fr().line,
+                            });
+                        }
+                        Loc::Ctx(i) => match b.mapped {
+                            Some(m) => Resolved::Mapped(depth, *i, m),
+                            None => Resolved::Ctx(depth, *i, b.kind, b.ready),
+                        },
+                        Loc::Global => Resolved::Global(Some(b.kind)),
+                        Loc::Import { ns_var, prop } => Resolved::Import(ns_var.clone(), prop.clone()),
+                    };
+                    return Ok((resolved, saw_with.then_some(ctx_hops)));
+                }
+                if s.has_ctx {
+                    depth += 1;
+                    ctx_hops = ctx_hops.saturating_add(1);
+                }
             }
         }
         Ok((Resolved::Global(None), saw_with.then_some(ctx_hops)))
@@ -1223,6 +1404,7 @@ impl Compiler {
     /// module body. A module with top-level `await` suspends at each `await`; the VM
     /// settles its evaluation promise when the body returns or throws.
     fn module(&mut self, p: &Program) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
+        self.module_code = true;
         let mut refs = self.new_refs();
         refs.stmts(&p.body);
         refs.check(1)?;
@@ -1479,12 +1661,142 @@ impl Compiler {
     }
 
     fn emit_closure(&mut self, f: &Function, name: &str) -> CResult<()> {
-        let code = self.function(f, name)?;
+        let code = match self.lazy_function(f, name) {
+            Some(code) => code,
+            None => self.function(f, name)?,
+        };
         let parent = self.f();
         parent.functions.push(code);
         let i = parent.functions.len() as u32 - 1;
         self.emit(Op::Closure(i));
         Ok(())
+    }
+
+    /// A placeholder for `func` whose body is compiled on its first call (`materialize`),
+    /// or `None` to compile it now. Page scripts define far more functions than a page
+    /// load runs (a bundle registers every module up front), and compiling only the ones
+    /// that run cuts the load's compile time. Taken for plain functions (not arrows,
+    /// methods, generators or async functions) outside classes, `with` and direct
+    /// `eval`, whose own body has no direct `eval` or `with`.
+    fn lazy_function(&mut self, func: &Function, name: &str) -> Option<Rc<FunctionCode>> {
+        if std::mem::take(&mut self.eager_next) || func.is_arrow || func.is_async || func.is_generator {
+            return None;
+        }
+        let source = self.source.clone()?;
+        if !self.private_scopes.is_empty()
+            || self.fr().in_class_field
+            || self.any_eval_env()
+            || self.fns.iter().any(|f| f.scopes.iter().any(|s| s.is_with))
+            || (func.span.end as usize) > source.len()
+        {
+            return None;
+        }
+        // `#name` references are checked against the enclosing classes while compiling
+        // (an early error); a body that may hold one is compiled now.
+        if source.as_bytes()[func.span.start as usize..func.span.end as usize].contains(&b'#') {
+            return None;
+        }
+        let refs = Refs::take(&self.refs_cache, func);
+        if refs.overflow || refs.has_eval || refs.has_with {
+            // Compile now: errors are reported where they always were.
+            self.refs_cache.borrow_mut().insert(func as *const Function as usize, refs);
+            return None;
+        }
+        let is_decl = std::mem::take(&mut self.decl_fn);
+        let env = self.lazy_env();
+        let mut length = 0u32;
+        for p in &func.params {
+            if p.rest || p.default.is_some() {
+                break;
+            }
+            length += 1;
+        }
+        let lazy = LazyFn {
+            env,
+            source: Rc::clone(&source),
+            span: func.span,
+            name: name.to_string(),
+            is_decl,
+            unnamed_decl: is_decl && func.name.is_none(),
+            // The parser's view of strictness where the function stands (class bodies and
+            // heritage expressions are strict even inside sloppy code).
+            outer_strict: func.strict || self.fr().strict,
+            module: self.module_code,
+            module_url: self.module_url.clone(),
+            shared: Rc::new(std::cell::OnceCell::new()),
+            copy: false,
+            local: std::cell::OnceCell::new(),
+        };
+        Some(Rc::new(FunctionCode {
+            name: Rc::from(name),
+            code: Vec::new(),
+            consts: Vec::new(),
+            functions: Vec::new(),
+            obj_templates: Vec::new(),
+            length,
+            nlocals: 0,
+            strict: func.strict,
+            is_arrow: false,
+            is_constructor: true,
+            is_class_constructor: false,
+            is_derived_constructor: false,
+            is_generator: false,
+            is_async: false,
+            uses_fn_env: false,
+            pure_leaf: false,
+            leaf_max_arg: 0,
+            leaf_max_stack: 0,
+            elem_leaf: false,
+            reads_this: Cell::new(0),
+            module_url: self.module_url.clone(),
+            lines: Vec::new(),
+            cols: Vec::new(),
+            call_names: Rc::from(Vec::new()),
+            global_ic: Vec::new(),
+            prop_ic_map: Rc::from(Vec::new()),
+            prop_ic: Vec::new(),
+            ctx_metas: Vec::new(),
+            jit: crate::jit::JitSlot::default(),
+            source_text: (func.span.start < func.span.end).then_some((source, func.span.start, func.span.end)),
+            lazy: Some(Rc::new(lazy)),
+        }))
+    }
+
+    /// The scopes a function created here sees, outermost first, as `Scope::snapshot`s;
+    /// shared with the previous lazily compiled function when no scope changed since.
+    fn lazy_env(&mut self) -> Rc<[Rc<Scope>]> {
+        let mut stamps: Vec<u64> = Vec::new();
+        if let Some(env) = &self.outer_env {
+            // The shared outer chain never changes; its address stands for it.
+            stamps.push(env.as_ptr() as *const () as usize as u64 | (1 << 63));
+        }
+        for f in &mut self.fns {
+            for s in &mut f.scopes {
+                if s.stamp == 0 {
+                    s.stamp = next_scope_stamp();
+                }
+                stamps.push(s.stamp);
+            }
+        }
+        if let Some((st, env)) = &self.lazy_env
+            && *st == stamps
+        {
+            return Rc::clone(env);
+        }
+        let mut env: Vec<Rc<Scope>> = self.outer_env.as_deref().map(<[Rc<Scope>]>::to_vec).unwrap_or_default();
+        for f in &mut self.fns {
+            for s in &mut f.scopes {
+                let snap = s.snapshot();
+                // A scope that holds nothing a nested function can reach, and makes no
+                // context, does not change how names resolve from inside it.
+                if snap.has_ctx || !snap.bindings.is_empty() {
+                    env.push(snap);
+                }
+            }
+        }
+        let env: Rc<[Rc<Scope>]> = env.into();
+        self.lazy_env = Some((stamps, Rc::clone(&env)));
+        env
     }
 
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
@@ -1606,6 +1918,7 @@ impl Compiler {
         if let Some((_, ms)) = &margs {
             let ms = *ms;
             if let Some(scope) = self.f().scopes.last_mut() {
+                scope.touch();
                 for b in scope.bindings.iter_mut() {
                     if b.kind == BindKind::Param {
                         b.mapped = Some(ms);
@@ -1817,6 +2130,7 @@ impl Compiler {
             prop_ic: vec![PropIc::default(); code.prop_ic.len()],
             ctx_metas: code.ctx_metas.clone(),
             jit: crate::jit::JitSlot::default(),
+            lazy: None,
             source_text: code.source_text.clone(),
         });
         let parent = self.f();
@@ -1985,6 +2299,7 @@ impl Compiler {
                     prop_ic: vec![PropIc::default(); base.prop_ic.len()],
                     ctx_metas: base.ctx_metas.clone(),
                     jit: crate::jit::JitSlot::default(),
+            lazy: None,
                     source_text: self.source.as_ref().map(|s| (Rc::clone(s), c.span.start, c.span.end)),
                 })
             }
@@ -2986,6 +3301,7 @@ impl Compiler {
         if scoped {
             self.enter_scope(&lex, false);
             if let Some(s) = self.f().scopes.last_mut() {
+                s.touch();
                 s.keep_tdz_checks = true;
             }
             self.hoist_functions(&funcs)?;
@@ -3886,8 +4202,8 @@ impl Compiler {
                 self.emit(Op::Const(c));
             }
             Expr::RegExp { pattern, flags, .. } => {
-                crate::regexp::CompiledRegExp::compile(pattern, flags)
-                    .map_err(|message| CompileError { message, line })?;
+                // The parser has already checked the pattern (an early error); the
+                // interpreter compiles it, once, when the literal is first evaluated.
                 let pc = self.str_const(pattern);
                 let fc = self.str_const(flags);
                 self.emit(Op::NewRegExp(pc, fc));
@@ -4061,6 +4377,16 @@ impl Compiler {
                 }
             }
             Expr::Call { callee, args, optional, .. } => {
+                // `(function () {...})()`, `!function () {...}()`, `(function () {...}).call(this)`:
+                // the function runs right away, so it is compiled now.
+                let runs_now = match strip_paren(callee) {
+                    Expr::Function(_) => true,
+                    Expr::Member { object, .. } => matches!(strip_paren(object), Expr::Function(_)),
+                    _ => false,
+                };
+                if runs_now {
+                    self.eager_next = true;
+                }
                 if matches!(strip_paren(callee), Expr::Super(_)) {
                     match self.args(args)? {
                         Some(n) => self.emit(Op::SuperCall(n)),
@@ -4265,7 +4591,12 @@ impl Compiler {
                     Op::DynamicImport
                 });
             }
-            Expr::Paren(inner, _) => self.expr(inner)?,
+            Expr::Paren(inner, _) => {
+                if matches!(**inner, Expr::Function(_)) {
+                    self.eager_next = true;
+                }
+                self.expr(inner)?
+            }
         }
         Ok(())
     }

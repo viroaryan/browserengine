@@ -622,6 +622,9 @@ pub struct FunctionCode {
     pub(crate) ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
     /// Native code from the baseline JIT, made on the first call.
     pub jit: crate::jit::JitSlot,
+    /// Set on a function compiled lazily: `code` is empty until the first call compiles
+    /// the body (see `compiler::LazyFn`); the other fields already hold their values.
+    pub lazy: Option<Rc<crate::compiler::LazyFn>>,
 }
 
 impl FunctionCode {
@@ -677,6 +680,7 @@ impl FunctionCode {
             ctx_metas: self.ctx_metas.clone(),
             jit: crate::jit::JitSlot::default(),
             source_text: self.source_text.clone(),
+            lazy: self.lazy.as_ref().map(|l| Rc::new(l.fresh_copy())),
         })
     }
 

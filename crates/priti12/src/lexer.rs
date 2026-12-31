@@ -675,6 +675,15 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Moves to the start of the token that `span` covers (a span this lexer produced on
+    /// the same source), so it is read again from there.
+    pub fn seek_to(&mut self, span: Span) {
+        self.pos = span.start as usize;
+        self.line = span.line;
+        self.line_start = (span.start as usize + 1).saturating_sub(span.col as usize);
+        self.line_has_token = false;
+    }
+
     /// Re-reads a `}` token as the continuation of a template literal.
     pub fn rescan_template_continuation(&mut self, brace: &Token) -> Result<Token, LexError> {
         self.pos = brace.span.start as usize + 1;

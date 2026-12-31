@@ -1252,6 +1252,8 @@ impl Vm {
         if self.ticks & 255 == 0 {
             self.check_budget_v()?;
         }
+        // Every call path compiles a lazy body before it gets here; this is the backstop.
+        let code = if code.lazy.is_some() { self.compiled_code(code)? } else { code };
         let base = self.stack.len();
         self.stack.resize(base + code.nlocals as usize, Val::Undefined);
         let saved_realm = self.heap.cur_realm;
@@ -1282,6 +1284,40 @@ impl Vm {
         Ok(())
     }
 
+    /// Compiles the body of closure `f` if it was left for its first call
+    /// (`compiler::LazyFn`), and stores the compiled code in the closure.
+    #[cold]
+    fn ensure_compiled(&mut self, f: ObjRef) -> Result<(), Val> {
+        let code = match &self.heap.get(f).kind {
+            ObjectKind::Closure { code, .. } if code.lazy.is_some() => Rc::clone(code),
+            _ => return Ok(()),
+        };
+        match crate::compiler::materialize(&code) {
+            Ok(c) => {
+                if let ObjectKind::Closure { code, .. } = &mut self.heap.get_mut(f).kind {
+                    *code = c;
+                }
+                Ok(())
+            }
+            Err(msg) => {
+                let msg = msg.strip_prefix("SyntaxError: ").unwrap_or(&msg).to_string();
+                Err(self.syntax_error_v(&msg))
+            }
+        }
+    }
+
+    /// `code` itself, or its compiled form when its body was left for the first call.
+    #[cold]
+    fn compiled_code(&mut self, code: Rc<FunctionCode>) -> Result<Rc<FunctionCode>, Val> {
+        match crate::compiler::materialize(&code) {
+            Ok(c) => Ok(c),
+            Err(msg) => {
+                let msg = msg.strip_prefix("SyntaxError: ").unwrap_or(&msg).to_string();
+                Err(self.syntax_error_v(&msg))
+            }
+        }
+    }
+
     /// A frame for a plain script function called by `Op::Call`, whose `argc` arguments
     /// stay on the operand stack where the caller pushed them (above the callee and
     /// `this`), so the call moves no values.
@@ -1303,6 +1339,7 @@ impl Vm {
         if self.ticks & 255 == 0 {
             self.check_budget_v()?;
         }
+        let code = if code.lazy.is_some() { self.compiled_code(code)? } else { code };
         let base = self.stack.len();
         self.stack.resize(base + code.nlocals as usize, Val::Undefined);
         let saved_realm = self.heap.cur_realm;
@@ -1566,6 +1603,11 @@ impl Vm {
             let s = self.display_v(&callee);
             return Err(self.type_error_v(&format!("{s} is not a function")));
         };
+        if let ObjectKind::Closure { code, .. } = &self.heap.get(f).kind
+            && code.lazy.is_some()
+        {
+            self.ensure_compiled(f)?;
+        }
         match &self.heap.get(f).kind {
             ObjectKind::Closure { code, ctx, this: lexical_this, home, arrow_env, .. } => {
                 let (arrow_nt, arrow_cell) = self.split_arrow_env(*arrow_env);
@@ -2011,7 +2053,7 @@ impl Vm {
         let ObjectKind::Closure { code, ctx, this: lexical_this, home, .. } = &self.heap.get(f_obj).kind else {
             return None;
         };
-        if code.is_class_constructor || code.is_generator || code.is_async || home.is_some() {
+        if code.is_class_constructor || code.is_generator || code.is_async || home.is_some() || code.lazy.is_some() {
             return None;
         }
         let eff_this = match lexical_this {
@@ -3222,6 +3264,11 @@ impl Vm {
         let Val::Object(f) = callee else {
             return not_ctor(self, &callee);
         };
+        if let ObjectKind::Closure { code, .. } = &self.heap.get(f).kind
+            && code.lazy.is_some()
+        {
+            self.ensure_compiled(f)?;
+        }
         match &self.heap.get(f).kind {
             ObjectKind::Closure { code, ctx, home, field_init, .. } if code.is_constructor => {
                 let code = code.clone();
@@ -5212,7 +5259,8 @@ impl Vm {
                         && !fc.is_generator
                     {
                         let f = *f;
-                        if lexical_this.is_none() && !fc.jit.rejected() && crate::jit::enabled() {
+                        let lazy = fc.lazy.is_some();
+                        if !lazy && lexical_this.is_none() && !fc.jit.rejected() && crate::jit::enabled() {
                             let code = Rc::clone(fc);
                             self.frames[fi].ip = ip;
                             if let Some(v) = tri!(self.try_jit_stack(&code, f, at, argc as usize)) {
@@ -5220,6 +5268,10 @@ impl Vm {
                                 self.stack.push(v);
                                 continue;
                             }
+                        }
+                        if lazy {
+                            self.frames[fi].ip = ip;
+                            tri!(self.ensure_compiled(f));
                         }
                         if let ObjectKind::Closure { code: fc, ctx, this: lexical_this, home, arrow_env, .. } =
                             &self.heap.get(f).kind
