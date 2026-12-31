@@ -289,7 +289,7 @@ fn font_family_through_a_variable_keeps_the_whole_stack() {
         ":root { --mono: \"Source Code Pro\", Consolas, monospace } code { font-family: var(--mono) }",
         "code",
     );
-    assert_eq!(s.font_family, vec!["Source Code Pro", "Consolas", "monospace"]);
+    assert_eq!(&s.font_family[..], ["Source Code Pro", "Consolas", "monospace"]);
 }
 
 #[test]

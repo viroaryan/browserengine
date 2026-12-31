@@ -225,6 +225,28 @@ Measuring note: under callgrind a page load is slow enough that the 2.5 s subres
 budget cuts images off, so compare whole-load callgrind runs only when the image count
 matches; `raster_bench` instruction counts are also only comparable at equal loads.
 
+## Round 9 (Dec 31): the inherited font list is shared
+
+- `ComputedValues::font_family` was a `Vec<String>` that `inherit_from_parent` cloned for
+  every element (on the encyclopedia page about 17k element styles a load, each cloning a
+  four-to-six family list: over 100k string allocations). It is an `Arc<[String]>` now;
+  declarations that set it build one list per matching element, inheritance shares it.
+- Found with callgrind's caller tree on `String::clone` (434k calls in two warm loads of
+  the encyclopedia page). Note: this machine's `malloc` goes through an `LD_PRELOAD` shim
+  (`stops-python-without-memory.so`), so look at `__rdl_alloc` callers, not `malloc`'s.
+
+Results (warm, median of 9): first-paint style wiki 13.1 -> 11.0 ms, docs 11.3 -> 9.7 ms;
+layout wiki 25.8 -> 23.0 ms; spa style after scripts 25.9 -> 24.0 ms; the three pages
+fully loaded 376 -> 340 ms.
+
+Findings for other areas (not changed here):
+- JS engine: a page realm costs about 100M instructions after the per-thread prelude
+  compile: `install_dom_extras` preludes (`eval_code`, 12 per realm), `webapi::cssom::install`
+  (35M per realm) and `dom::element::natives` (22M per realm).
+- `MobileViewportGuard::enforce_and_measure` moves every `LayoutBox` out of and back into
+  its parent's `Vec` (65k memcpys on the encyclopedia page, about 3 ms a frame); an
+  in-place walk would avoid it.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

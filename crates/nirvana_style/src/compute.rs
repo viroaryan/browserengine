@@ -4342,14 +4342,14 @@ fn apply_declaration(
         }
         "font-family" => match &decl.value {
             PropertyValue::FontFamily(list) => {
-                computed.font_family = list.clone();
+                computed.font_family = list.as_slice().into();
                 font_dirty = true;
             }
             // A single family name reached through `var()`.
             PropertyValue::Keyword(k) if !k.contains('(') && !k.trim().is_empty() => {
                 let name = k.trim().trim_matches(['"', '\'']).to_string();
                 if !matches!(name.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert") {
-                    computed.font_family = vec![name];
+                    computed.font_family = std::sync::Arc::from([name]);
                     font_dirty = true;
                 }
             }
