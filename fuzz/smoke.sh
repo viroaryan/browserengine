@@ -13,9 +13,12 @@ for target in $(cargo +nightly fuzz list); do
     # fuzz_targets/js_eval.rs.
     limit=10
     case "${target}" in js_eval | dom_script) limit=60 ;; esac
+    # JS targets get a word list of real API names (fuzz/dicts/js_dom.dict).
+    dict=()
+    case "${target}" in js_* | dom_script) dict=(-dict=dicts/js_dom.dict) ;; esac
     mkdir -p "corpus/${target}"
     if ! cargo +nightly fuzz run -O "${target}" -- \
-        -max_total_time="${SECS}" -timeout="${limit}" -rss_limit_mb=2048 -max_len=65536 \
+        -max_total_time="${SECS}" -timeout="${limit}" -rss_limit_mb=2048 -max_len=65536 "${dict[@]}" \
         -print_final_stats=1 2>&1 | tail -n 25; then
         echo "::error::fuzz target ${target} failed (see fuzz/artifacts/${target}/)"
         status=1

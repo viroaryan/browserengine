@@ -112,7 +112,14 @@ every input builds a fresh runtime; run it with `-fork=N`. Seeds: the scripts in
 | page_render | 50 min | 1.17M | 27,863 |
 | js_eval | 30 min | 92k | 25,916 |
 | image_decode | 30 min | 14k | 5,687 |
-| dom_script | 30 min on 3 cores | | 44k+ |
+| dom_script | 30 min on 3 cores | 16.6k | 45,574 |
+
+## Round 8 (31 Dec): a word list for the JS targets
+
+`fuzz/dicts/js_dom.dict` holds 381 JS and DOM names taken from the tests
+(`appendChild`, `attachShadow`, `new Uint8Array`, ...). With it js_eval reached cov 26,257
+in 8 minutes, more than 25,916 in 30 minutes without it. `smoke.sh` passes it to every
+`js_*` target and `dom_script`.
 
 ## Next
 
