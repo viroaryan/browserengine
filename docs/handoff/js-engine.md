@@ -17,6 +17,35 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 45 (Dec 31 2026, unfinished: on branch wip/round-45, not on main)
+
+Stopped on Aryan's word before the full test pass. test262 with this code: built-ins
+23,840 -> 23,871, language 23,966, annexB 1,060, intl402 3,420, no new failures.
+NOT yet run: priti12 cargo tests, workspace tests, clippy (incl. Android), debug tests,
+realworld. Run those, then merge to main.
+
+- **Sparse arrays:** new `ObjectKind::SparseArray(u32)` (heap.rs). Elements are ordinary
+  own properties in dictionary mode; only the length is kept. Arrays switch to it
+  (`Vm::make_sparse`) when an index or length passes `MAX_DENSE_ELEMENTS`, or a write
+  leaves a gap of a million holes that is also most of the array (`should_go_sparse`).
+  Covered: [[Set]], [[DefineOwnProperty]] (ArraySetLength via `sparse_truncate`),
+  `define_v`, `own_slot`, own keys, delete, freeze, isFrozen, IsArray, toString tag, JSON,
+  `new Array(n)`, the Sink used by slice/splice-like methods. Builtins' dense fast paths
+  skip it and fall back to the generic code.
+- Own keys: frozen dense arrays listed `length` twice; String objects now put index
+  properties above the string's indices before `length`.
+- for-in on an array element defined non-enumerable listed it anyway.
+- toExponential/toPrecision round exact halves up (`sci_half_up`).
+- Reflect.set with a receiver other than the target goes through the receiver's own
+  descriptor (no setter call); Reflect/Object.defineProperty do ToPropertyKey first.
+- %Object.prototype% refuses a new prototype (immutable prototype exotic object).
+- Sloppy functions with non-simple parameters get an unmapped `arguments` with the
+  %ThrowTypeError% `callee` (`FunctionCode::unmapped_args`).
+- `new proxy()` without a construct trap keeps the proxy as newTarget.
+
+Next: write tests/round45_*.rs (cases in /tmp/r45/a.js and c.js matched Node), run the
+checks above, push to main.
+
 ## Round 44 (Dec 31 2026): built-in conformance fixes
 
 test262 built-ins 23,791 -> 23,840 (68 failures left); other directories unchanged.

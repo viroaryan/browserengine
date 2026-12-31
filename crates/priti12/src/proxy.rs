@@ -150,7 +150,11 @@ fn reflect_construct(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>)
 
 fn reflect_define_property(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "defineProperty")?;
-    let key = arg(args, 1);
+    // ToPropertyKey runs before the descriptor is looked at (§28.1.3 step 2).
+    let key = match arg(args, 1) {
+        k @ Val::Symbol(_) => k,
+        k => Val::String(vm.to_property_key_v(&k)?),
+    };
     let desc = arg(args, 2);
     Ok(Val::Bool(vm.define_own_property_v(target, &key, &desc)?))
 }
