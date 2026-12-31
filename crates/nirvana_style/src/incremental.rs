@@ -101,9 +101,10 @@ impl PseudoStateFlags {
     pub const OPEN: Self = Self(1 << 21);
     pub const POPOVER_OPEN: Self = Self(1 << 22);
     pub const PLACEHOLDER_SHOWN: Self = Self(1 << 23);
+    pub const MODAL: Self = Self(1 << 24);
 
     /// All tracked pseudo-state bits combined.
-    pub const ALL: Self = Self((1 << 24) - 1);
+    pub const ALL: Self = Self((1 << 25) - 1);
 
     /// Creates an empty pseudo-state bitset.
     #[inline]
@@ -211,6 +212,7 @@ impl PseudoStateFlags {
             "open" => Some(Self::OPEN),
             "popover-open" => Some(Self::POPOVER_OPEN),
             "placeholder-shown" => Some(Self::PLACEHOLDER_SHOWN),
+            "modal" => Some(Self::MODAL),
             _ => None,
         }
     }
@@ -242,6 +244,7 @@ impl PseudoStateFlags {
             (PseudoStateFlags::OPEN, "open"),
             (PseudoStateFlags::POPOVER_OPEN, "popover-open"),
             (PseudoStateFlags::PLACEHOLDER_SHOWN, "placeholder-shown"),
+            (PseudoStateFlags::MODAL, "modal"),
         ];
         let mut names = Vec::new();
         for &(flag, name) in TABLE {
@@ -333,6 +336,12 @@ impl PseudoStateFlags {
             && (tag.eq_ignore_ascii_case("details") || tag.eq_ignore_ascii_case("dialog"))
         {
             flags.insert(Self::OPEN);
+        }
+        if dom.is_popover_open(node) {
+            flags.insert(Self::POPOVER_OPEN);
+        }
+        if dom.is_modal(node) {
+            flags.insert(Self::MODAL);
         }
 
         if dom.get_node(node).is_none_or(|n| n.first_child.is_none()) {

@@ -247,6 +247,25 @@ Tests: nirvana_js/tests/select_test.rs (2).
   `NirvanaView.onSingleTapUp`. A navigation closes the pending picker.
 Tests: nirvana_android/tests/select_picker_test.rs (2).
 
+## Round 16 (Dec 31)
+- Top layer for real. `DomTree::{top_layer, add_to_top_layer, remove_from_top_layer,
+  is_modal, is_popover_open}` (`TopLayerKind`). `:modal` and `:popover-open` match in
+  the style matcher, the incremental flags (new `MODAL` bit) and the JS selector. UA CSS:
+  `dialog:modal` fixed and centred, `[popover]` hidden until open, fixed and centred.
+  Paint (`nirvana_gfx::builder`): the main walk leaves top layer boxes out, then each
+  paints last in top layer order, a modal dialog over a `::backdrop` veil (rgba 0,0,0,.1)
+  that is also a hit box, so taps can't reach the page under it.
+- JS (dom_prelude): `show/showModal/close/requestClose` with HTML's errors, focus on
+  open and back on close, async `close` event, `returnValue`; `showPopover/
+  hidePopover/togglePopover`, `beforetoggle` (cancelable) and `toggle` (ToggleEvent),
+  auto popovers close each other and on a tap outside, `popovertarget` buttons,
+  `popover`, `popoverTargetElement/Action` reflection. Natives `__nirvanaTopLayer*`.
+- A `method=dialog` form tapped in the app closed nothing (the native submit path
+  returned None). Now the engine calls `__nirvanaDialogSubmit` through the new
+  `JsRuntime::call_global_with_nodes`.
+- Removed the dead second `option.index` / `option.text` getters the round 14 ones hid.
+Tests: nirvana_js/tests/dialog_popover_test.rs (2), nirvana_android/tests/top_layer_test.rs (2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

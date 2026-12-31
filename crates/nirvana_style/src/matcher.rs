@@ -260,6 +260,8 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                         t.eq_ignore_ascii_case("details") || t.eq_ignore_ascii_case("dialog")
                     })
             }
+            "popover-open" => dom.is_popover_open(node_id),
+            "modal" => dom.is_modal(node_id),
             "required" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_some(),
             "optional" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_none(),
             "read-write" => is_read_write(dom, node_id),

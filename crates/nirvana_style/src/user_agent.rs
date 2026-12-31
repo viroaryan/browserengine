@@ -38,6 +38,33 @@ dialog {
     color: canvastext;
 }
 
+dialog:modal {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    overflow: auto;
+}
+
+[popover]:not(:popover-open):not(dialog[open]) {
+    display: none;
+}
+
+[popover] {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: fit-content;
+    height: fit-content;
+    margin: auto;
+    border: solid;
+    padding: 0.25em;
+    overflow: auto;
+    color: canvastext;
+    background-color: canvas;
+}
+
 template[shadowrootmode], template[shadowroot] {
     display: contents;
 }

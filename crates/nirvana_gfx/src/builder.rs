@@ -234,6 +234,8 @@ pub fn build_display_list_full_with_viewport(
 }
 
 thread_local! {
+    /// Top layer elements the walk being run leaves out (they paint on their own, last).
+    static TOP_LAYER_SKIP: std::cell::RefCell<Vec<nirvana_dom::NodeId>> = const { std::cell::RefCell::new(Vec::new()) };
     /// How many transformed stacking contexts enclose the box being painted.
     static TRANSFORM_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Offsets of sticky boxes that stick inside an element scroller, by box address.
@@ -370,6 +372,12 @@ fn build_display_list_inner(
     let root_bottom = layout_root.dimensions.border_box().bottom();
     let sticky = crate::sticky::element_sticky_offsets(layout_root, style_tree, form_state);
     let prev_sticky = ELEMENT_STICKY.with(|c| c.replace(sticky));
+    // The top layer (modal dialogs, showing popovers) paints after everything else, in
+    // its own order, whatever its place in the tree and the stacking contexts around it
+    // (CSS Positioned Layout 4 §3). The main walk leaves those boxes out.
+    let layer = dom.top_layer().to_vec();
+    let layer_ids: Vec<nirvana_dom::NodeId> = layer.iter().map(|&(id, _)| id).collect();
+    let prev_skip = TOP_LAYER_SKIP.with(|c| c.replace(layer_ids.clone()));
     render_stacking_context(
         layout_root,
         style_tree,
@@ -379,6 +387,24 @@ fn build_display_list_inner(
         root_bottom,
         &mut list,
     );
+    for &(id, kind) in &layer {
+        let Some(b) = find_layout_box(layout_root, id, usize::MAX) else { continue };
+        if kind == nirvana_dom::TopLayerKind::Modal {
+            // `dialog::backdrop` (HTML §15.3.1): a light veil over the page that takes the
+            // taps meant for the content under it.
+            let vp = PAINT_VIEWPORT.with(|c| c.get()).unwrap_or_else(|| {
+                let v = nirvana_layout::layout::last_layout_viewport();
+                Rect::new(0.0, 0.0, v.width, v.height)
+            });
+            list.push(DisplayCommand::FixedBegin);
+            list.push(DisplayCommand::SolidColor { rect: vp, color: Rgba::new(0, 0, 0, 26) });
+            list.push(DisplayCommand::HitBox { rect: vp, node: id });
+            list.push(DisplayCommand::FixedEnd);
+        }
+        TOP_LAYER_SKIP.with(|c| *c.borrow_mut() = layer_ids.iter().copied().filter(|&n| n != id).collect());
+        render_stacking_context(b, style_tree, dom, images, form_state, root_bottom, &mut list);
+    }
+    TOP_LAYER_SKIP.with(|c| c.replace(prev_skip));
     CANVAS_BG_NODE.with(|c| c.set(prev_canvas));
     VIEWPORT_OVERFLOW_NODE.with(|c| c.set(prev_viewport_overflow));
     ELEMENT_STICKY.with(|c| c.replace(prev_sticky));
@@ -905,6 +931,11 @@ fn walk_in_stacking_context<'a>(
     normal_list: &mut DisplayList,
 ) {
     use nirvana_style::values::Position;
+    if let Some(id) = layout_box.node_id()
+        && TOP_LAYER_SKIP.with(|c| c.borrow().contains(&id))
+    {
+        return;
+    }
     let style = layout_box.node_id().and_then(|id| style_tree.get_style(id));
     // Stacking contexts, and positioned boxes with `z-index: auto` too: CSS 2.1 Appendix E
     // step 8 paints those after the in-flow content of the stacking context, in tree
