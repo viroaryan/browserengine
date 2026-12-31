@@ -96,3 +96,15 @@ fn a_percentage_column_keeps_its_share_beside_a_spanning_cell() {
     let a = border_box(&dom, &root, "a").width();
     assert!((a - 360.0).abs() < 1.5, "90% of a 400px table: {a}");
 }
+
+#[test]
+fn an_inline_block_keeps_its_min_content_width_unless_size_contained() {
+    let (dom, root) = layout(
+        r#"<!DOCTYPE html><body style="margin:0"><div style="width:100px">x<span id=a style="display:inline-block"><div style="width:200px; height:10px"></div></span>z</div>
+        <div style="width:100px">x<span id=b style="display:inline-block; contain:inline-size"><div style="width:200px; height:10px"></div></span>z</div>"#,
+    );
+    let a = border_box(&dom, &root, "a").width();
+    assert!((a - 200.0).abs() < 0.6, "overflows the line at its content's width: {a}");
+    let b = border_box(&dom, &root, "b").width();
+    assert!(b <= 100.5, "a size-contained box is measured as empty: {b}");
+}

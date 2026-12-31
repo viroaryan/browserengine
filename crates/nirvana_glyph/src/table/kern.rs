@@ -45,12 +45,11 @@ impl TableKern {
         let mut stream = Stream::new(kern);
         let version_major = stream.read_u16()?;
 
-        let header;
-        match version_major {
-            0x0000 => header = Self::read_ot_header(&mut stream)?,
-            0x0001 => header = Self::read_aat_header(&mut stream)?,
-            _ => return None, // Font.kern: Unsupported kern table version.
-        }
+        let header = match version_major {
+            0x0000 => Self::read_ot_header(&mut stream)?,
+            0x0001 => Self::read_aat_header(&mut stream)?,
+            _ => return None, // Unsupported kern table version.
+        };
 
         for _ in 0..header.number_sub_tables {
             let sub_table_start = stream.offset();

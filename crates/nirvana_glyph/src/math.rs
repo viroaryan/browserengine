@@ -2,7 +2,7 @@ use crate::platform::{self, abs, f32x4};
 use crate::font::{Glyph, OutlineBounds};
 
 #[derive(Copy, Clone, PartialEq, Debug)]
-struct AABB {
+struct Aabb {
     /// Coordinate of the left-most edge.
     xmin: f32,
     /// Coordinate of the right-most edge.
@@ -13,9 +13,9 @@ struct AABB {
     ymax: f32,
 }
 
-impl Default for AABB {
+impl Default for Aabb {
     fn default() -> Self {
-        AABB {
+        Aabb {
             xmin: 0.0,
             xmax: 0.0,
             ymin: 0.0,
@@ -172,7 +172,7 @@ impl Line {
         }
     }
 
-    fn reposition(&mut self, bounds: AABB, reverse: bool) {
+    fn reposition(&mut self, bounds: Aabb, reverse: bool) {
         let (mut x0, mut y0, mut x1, mut y1) = if !reverse {
             self.coords.copied()
         } else {
@@ -196,7 +196,7 @@ impl Line {
 pub struct Geometry {
     v_lines: Vec<Line>,
     m_lines: Vec<Line>,
-    effective_bounds: AABB,
+    effective_bounds: Aabb,
     start_point: Point,
     previous_point: Point,
     area: f32,
@@ -296,7 +296,7 @@ impl Geometry {
         Geometry {
             v_lines: Vec::new(),
             m_lines: Vec::new(),
-            effective_bounds: AABB {
+            effective_bounds: Aabb {
                 xmin: f32::MAX,
                 xmax: f32::MIN,
                 ymin: f32::MAX,
@@ -326,7 +326,7 @@ impl Geometry {
 
     pub(crate) fn finalize(mut self, glyph: &mut Glyph) {
         if self.v_lines.is_empty() && self.m_lines.is_empty() {
-            self.effective_bounds = AABB::default();
+            self.effective_bounds = Aabb::default();
         } else {
             self.reverse_points = self.area > 0.0;
             for line in self.v_lines.iter_mut().chain(self.m_lines.iter_mut()) {
@@ -345,7 +345,7 @@ impl Geometry {
         };
     }
 
-    fn recalculate_bounds(bounds: &mut AABB, x: f32, y: f32) {
+    fn recalculate_bounds(bounds: &mut Aabb, x: f32, y: f32) {
         if x < bounds.xmin {
             bounds.xmin = x;
         }

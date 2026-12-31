@@ -162,23 +162,26 @@ fn cmap_lookup(face: &Face, c: char) -> u16 {
 impl Font {
     /// Parses the face's tables. No glyph outline is built yet.
     pub fn from_bytes(data: FontData, settings: FontSettings) -> Result<Font, &'static str> {
-        let face = Face::parse((*data).as_ref(), settings.collection_index).map_err(convert_error)?;
-        let horizontal_kern = face
-            .raw_face()
-            .table(Tag::from_bytes(b"kern"))
-            .and_then(TableKern::new)
-            .map(|t| t.horizontal_mappings);
-        let glyph_count = face.number_of_glyphs();
-        let mut ascii = [0u16; 128];
-        for (b, slot) in ascii.iter_mut().enumerate() {
-            *slot = cmap_lookup(&face, b as u8 as char);
-        }
-        let horizontal_line_metrics = Some(LineMetrics::new(face.ascender(), face.descender(), face.line_gap()));
-        let vertical_line_metrics = face
-            .vertical_ascender()
-            .map(|a| LineMetrics::new(a, face.vertical_descender().unwrap_or(0), face.vertical_line_gap().unwrap_or(0)));
-        let units_per_em = face.units_per_em() as f32;
-        drop(face);
+        // The face borrows `data`; read everything needed before `data` moves into the font.
+        let (horizontal_kern, glyph_count, ascii, horizontal_line_metrics, vertical_line_metrics, units_per_em) = {
+            let face = Face::parse((*data).as_ref(), settings.collection_index).map_err(convert_error)?;
+            let horizontal_kern = face
+                .raw_face()
+                .table(Tag::from_bytes(b"kern"))
+                .and_then(TableKern::new)
+                .map(|t| t.horizontal_mappings);
+            let glyph_count = face.number_of_glyphs();
+            let mut ascii = [0u16; 128];
+            for (b, slot) in ascii.iter_mut().enumerate() {
+                *slot = cmap_lookup(&face, b as u8 as char);
+            }
+            let horizontal_line_metrics = Some(LineMetrics::new(face.ascender(), face.descender(), face.line_gap()));
+            let vertical_line_metrics = face
+                .vertical_ascender()
+                .map(|a| LineMetrics::new(a, face.vertical_descender().unwrap_or(0), face.vertical_line_gap().unwrap_or(0)));
+            let units_per_em = face.units_per_em() as f32;
+            (horizontal_kern, glyph_count, ascii, horizontal_line_metrics, vertical_line_metrics, units_per_em)
+        };
         Ok(Font {
             data,
             settings,

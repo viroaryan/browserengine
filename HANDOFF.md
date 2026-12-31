@@ -1,12 +1,21 @@
 # Nirvana Browser Engine — Handoff Report
 
-## Latest status (19 December 2026, work paused by Aryan until next Friday)
+## Latest status (31 December 2026, work resumed; six threads run in parallel)
 
-- **main is at round 56** (commit 101a7ce): CSS Typed OM style values and property maps for scripts, and real `CSS.supports()` / `@supports`. Workspace tests 3,556 pass, 0 fail; `cargo clippy --workspace --all-targets` clean; layout reftests 5,807 (unchanged from round 55).
-- Round 56 web test scores: Typed OM 297 → 11,670 checks; css-conditional 1,406 → 1,885 checks and 97 → 134 reftests; cssom 3,428 → 3,436; filter-effects 335 → 345.
-- **Round 57 is unfinished, on branch `wip/round-57`**: a real XML parser for documents served as XHTML (`crates/nirvana_html/src/xml_parser.rs`, used by `parse_xhtml_document` in `xhtml.rs` and the navigation path in `engine.rs`). 699 failing reftests across the suites are `.xht`/`.xhtml` files that the HTML parser misreads (`<div/>` does not close, tables get `<tbody>`). First measurement: css-flexbox reftests 561 → 578.
-  - Still to do before merging: two flexbox tests regress (`flexbox-basic-textarea-horiz-001.xhtml`, `-vert-001.xhtml`, likely textarea content handling in the XML tree), then the full WPT run, workspace tests and clippy.
-- Known accepted losses from round 56: `CSS-supports-CSSStyleDeclaration` "marker" (the style declaration lists `marker`, the CSSOM has no `marker` shorthand) and `selector(::details-content:lang())`.
+Other threads write their notes in `docs/handoff/<area>.md` (JS engine, languages, dead code, errors and tests, page-load speed). This file is the browser rendering thread's.
+
+- **Round 57 merged** (browser rendering): documents served as XHTML are parsed as XML (`crates/nirvana_html/src/xml_parser.rs`, `parse_xhtml_document`), plus the layout fixes that this exposed:
+  - Column flex containers are as wide as their widest item; growing columns honour `min-height`/`max-height`; `flex-basis: auto` takes only a fixed `height`.
+  - A wrapped atomic inline starts its line where the line above ends.
+  - Border rings paint on whole device pixels (backgrounds keep layout positions).
+  - Auto table layout: percentage columns take their share first; a spanning cell widens auto columns first.
+  - An auto-width inline-block is never narrower than its min-content width; size-contained boxes measure as empty.
+- **Speed**: the scroll benchmark (`performance_bench_test`, carousel + 20 scroll frames, callgrind) went from 2.50G to 1.27G instructions:
+  - `crates/nirvana_glyph` (new): fontdue 0.9.5's outline and raster code (MIT), without `unsafe`, building each glyph's outline on first use instead of all outlines at parse time. `nirvana_font` uses it instead of fontdue. Coverage matches fontdue within one step (tested).
+  - The implicit fallback fonts are parsed only when a character needs them.
+  - Circular corners take a one-square-root path in `Radii::inside_distance`.
+- Scores: layout reftests 5,807 → 5,861; flexbox 561 → 581; lists 726 → 729; cssom 3,436 → 3,441. Workspace tests 3,600 pass, 0 fail.
+- Accepted losses (earlier accidental passes, now that XHTML style sheets apply): `margin-em-inherit-001.xht` (1 px font-descent difference) and `line-clamp-033.html` (line-clamp counts lines by position, so a zero-height line merges with the next; needs line indices from inline layout).
 - Detailed per-round notes: `/mnt/project-files/.task-notes/cmsg_01GVAKWRoGJo7daSmGEtrbJwGKJnbt23YFjBeuXy2Z34Y7/working-notes.md` (project files).
 
 ---
