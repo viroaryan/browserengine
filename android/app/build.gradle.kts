@@ -63,7 +63,6 @@ android {
         // AGP's lint-vital step crashes parsing this SDK's version ("37.2"); lint still
         // runs on demand with `gradlew lint`.
         checkReleaseBuilds = false
-        textReport = true
     }
 
     buildFeatures {
@@ -89,13 +88,13 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.2")
     // Video player: MP4/WebM/MKV/TS/FLV/Ogg containers, HLS, DASH and SmoothStreaming,
     // decoded by the phone's hardware codecs (H.264, H.265, VP8, VP9, AV1 where present).
-    val media3 = "1.6.1"
+    val media3 = "1.11.2"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
