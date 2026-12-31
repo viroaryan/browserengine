@@ -132,6 +132,12 @@ in 8 minutes, more than 25,916 in 30 minutes without it. `smoke.sh` passes it to
 | websocket_frames (new) | 10 min | 599 |
 | net_streams (new, 27 in all) | 5 min, 2.6M | 263 |
 
+## Round 12 (31 Dec): 30 minute runs on the newer targets, 1 bug fixed
+
+| Where | Input | Effect | Fix |
+|---|---|---|---|
+| `nirvana_wasm` WAT parser | `(module (func (type 2)))` with fewer types declared | panic (index past the type list) | unknown type index is a parse error |
+
 ## Found along the way (for the page-load speed work)
 
 `JsRuntime::with_dom` costs ~26 ms in a release build on this machine, before any page

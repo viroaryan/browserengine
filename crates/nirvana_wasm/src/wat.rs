@@ -709,7 +709,11 @@ fn parse_type_use(env: &mut Env, items: &[SExpr]) -> Result<(u32, HashMap<String
         && sub.first().and_then(as_atom) == Some("type")
     {
         let tok = sub.get(1).and_then(as_atom).ok_or_else(|| WasmError::Wat("missing type index".into()))?;
-        explicit_ti = Some(Env::resolve_idx(&env.type_names, tok, "type")?);
+        let ti = Env::resolve_idx(&env.type_names, tok, "type")?;
+        if ti as usize >= env.raw.types.len() {
+            return Err(WasmError::Wat(format!("unknown type {tok}")));
+        }
+        explicit_ti = Some(ti);
         k += 1;
     }
     let sig_start = k;
