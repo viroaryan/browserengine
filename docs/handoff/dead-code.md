@@ -535,6 +535,21 @@ Tests: fullscreen_test.rs (+2).
   callbacks never ran: it now calls them back. The analytics stub replays a queued `ga.q`;
   the GTM stub calls `event_callback` from `gtag(...)` arguments pushed to `dataLayer`.
 - Test: `nirvana_android/tests/tracker_surrogate_test.rs` (5).
+
+## Round 32: word-spacing (Dec 31)
+- CSS `word-spacing` was parsed, inherited and compared for restyle, but no layout code
+  read it. `block_flow_text.rs` now adds it at each word gap: the line's run ends at the
+  space and the next word starts its own run past the extra gap, so painting, hit testing
+  and caret code need no change. Whitespace-only text between inline boxes and the
+  trailing space get it too; it counts in line wrapping and in flex/table max-content
+  widths (`word_spacing_extra`). `normal` now resets an inherited value to 0.
+  Not yet: `white-space: pre` text (spaces stay inside one run).
+- Canvas: `ctx.wordSpacing` was missing. It is now a validated length (px/em/rem) that
+  `measureText` counts and the T op draws (a word at a time, `canvas2d.rs`).
+  `fontKerning` now only takes auto/normal/none, but kerning itself is always on
+  (no no-kern path in `nirvana_font` yet).
+- Tests: `nirvana_layout/tests/word_spacing_test.rs` (4),
+  `nirvana_android/tests/canvas_word_spacing_test.rs` (3).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

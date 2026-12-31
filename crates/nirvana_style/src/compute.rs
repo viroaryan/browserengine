@@ -4421,11 +4421,16 @@ fn apply_declaration(
                 }
             }
         },
-        "word-spacing" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
-                computed.word_spacing = px;
+        "word-spacing" => match &decl.value {
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
+                computed.word_spacing = 0.0
             }
-        }
+            other => {
+                if let Some(px) = resolve_px(other, elem_fs) {
+                    computed.word_spacing = px;
+                }
+            }
+        },
         "white-space" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.white_space = match k.to_ascii_lowercase().as_str() {

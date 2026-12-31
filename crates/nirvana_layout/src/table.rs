@@ -1044,7 +1044,10 @@ fn measure_subtree_intrinsic_inner(
             // Preserved white space keeps every space; the widest line sets the width.
             one_line = txt.lines().max_by_key(|l| l.len()).unwrap_or("").to_string();
         }
-        let max_w = nirvana_font::measure_run(font, &one_line, font_size, ls) + h_chrome;
+        let ws = tstyle.map_or(0.0, |s| s.word_spacing);
+        let max_w = nirvana_font::measure_run(font, &one_line, font_size, ls)
+            + crate::block_flow_text::word_spacing_extra(&one_line, ws)
+            + h_chrome;
         let min_w = if !wraps {
             max_w
         } else {

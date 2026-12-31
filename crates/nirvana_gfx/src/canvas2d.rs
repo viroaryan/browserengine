@@ -240,7 +240,8 @@ fn draw_op(pixmap: &mut Pixmap, line: &str, images: &ImageMap, base: Transform, 
             let text = f.next().map(decode).unwrap_or_default();
             let spacing = num(f.next());
             let stroke_width = num(f.next()).max(0.0);
-            let fill = TextFill { token, images, base, spacing, stroke_width };
+            let word_spacing = num(f.next());
+            let fill = TextFill { token, images, base, spacing, word_spacing, stroke_width };
             draw_text(pixmap, base.pre_concat(m), &fill, alpha, blend, &family, weight, italic, size, &text, clip);
         }
         Some("I") => {
@@ -712,6 +713,8 @@ struct TextFill<'a> {
     base: Transform,
     /// `letterSpacing` in px, added after each character.
     spacing: f32,
+    /// `wordSpacing` in px, added after each space.
+    word_spacing: f32,
     /// `strokeText`'s line width; 0 for `fillText`.
     stroke_width: f32,
 }
@@ -748,7 +751,27 @@ fn draw_text(
         .filter(|f| !f.is_empty())
         .collect();
     let font = nirvana_font::resolve_font(&families, weight, italic);
-    let width = nirvana_font::measure_run(&font, text, size, fill.spacing).max(0.0);
+    // `wordSpacing` widens each space: the text is drawn a word at a time, each piece
+    // shifted by the extra space before it.
+    let mut pieces: Vec<(&str, f32)> = Vec::new();
+    let mut x = 0.0f32;
+    if fill.word_spacing.abs() < 0.001 {
+        pieces.push((text, 0.0));
+    } else {
+        for piece in text.split_inclusive([' ', '\u{a0}']) {
+            pieces.push((piece, x));
+            x += nirvana_font::measure_run(&font, piece, size, fill.spacing) + fill.spacing;
+            if piece.ends_with([' ', '\u{a0}']) {
+                x += fill.word_spacing;
+            }
+        }
+    }
+    let width = if pieces.len() > 1 {
+        x - fill.spacing
+    } else {
+        nirvana_font::measure_run(&font, text, size, fill.spacing)
+    }
+    .max(0.0);
     // strokeText outlines the glyphs: the ring between their coverage grown and shrunk
     // by half the line width (drawn with room for it on every side).
     let pad = if fill.stroke_width > 0.0 { (fill.stroke_width / 2.0).ceil().min(64.0) } else { 0.0 };
@@ -756,7 +779,9 @@ fn draw_text(
     let th = ((size * 1.6).ceil() as u32 + 2 + 2 * pad as u32).min(4096);
     let mut layer = crate::canvas::Canvas::new(tw, th);
     let opaque = Rgba::new(color.r, color.g, color.b, color.a);
-    layer.draw_text(&font, text, pad, pad, size, opaque, fill.spacing, false, false);
+    for (piece, dx) in &pieces {
+        layer.draw_text(&font, piece, pad + dx.max(0.0), pad, size, opaque, fill.spacing, false, false);
+    }
     let m = m.pre_translate(-pad, -pad);
     if fill.stroke_width > 0.0 {
         use crate::filters::{FeMorphology, MorphologyOp, RgbaBuffer};

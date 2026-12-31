@@ -1329,7 +1329,7 @@ pub(crate) fn estimate_flex_item_natural_width(
             &transformed,
             style.font_size,
             style.letter_spacing,
-        );
+        ) + crate::block_flow_text::word_spacing_extra(&transformed, style.word_spacing);
         if EXACT_TEXT_ESTIMATE.with(|c| c.get()) {
             // Exact: the spaces around the run are part of the line; the caller drops the
             // ones at the very start and end of the line.

@@ -17,6 +17,15 @@ pub(crate) fn measure_styled(
     nirvana_font::measure_run_directed(font, text, font_size, letter_spacing, rtl)
 }
 
+/// The extra advance CSS `word-spacing` adds to `text`: its value once per word separator
+/// (U+0020 and U+00A0, CSS Text 3 §7.1).
+pub(crate) fn word_spacing_extra(text: &str, word_spacing: f32) -> f32 {
+    if word_spacing.abs() < 0.001 {
+        return 0.0;
+    }
+    word_spacing * text.chars().filter(|&c| c == ' ' || c == '\u{a0}').count() as f32
+}
+
 /// How far a run may pass the line's end and still fit: sums of separately measured runs
 /// differ from one measurement in the last bits, and a shrink-to-fit box is exactly as wide
 /// as its line (browsers lay out on a 1/64px grid for the same reason).
@@ -128,6 +137,7 @@ pub(crate) fn flow_text_node(
     let font = &style.font;
     let font_size = style.font_size;
     let letter_spacing = style.letter_spacing;
+    let word_spacing = style.word_spacing;
     let rtl = style.direction == Direction::Rtl;
     let text = style.text_transform.apply(&text);
     let line_h = used_line_height(style);
@@ -144,7 +154,7 @@ pub(crate) fn flow_text_node(
     }
 
     if text.trim().is_empty() {
-        let space_w = measure_styled(font, " ", font_size, letter_spacing, rtl);
+        let space_w = measure_styled(font, " ", font_size, letter_spacing, rtl) + word_spacing;
         if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + space_w <= cursor.max_right {
             lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, space_w, line_h);
             cursor.cursor_x += space_w;
@@ -273,7 +283,8 @@ pub(crate) fn flow_text_node(
             } else {
                 word.clone()
             };
-            let mut token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
+            let mut token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl)
+                + word_spacing_extra(&token_str, word_spacing);
 
             if can_wrap
                 && cursor.cursor_x > cursor.origin_x
@@ -295,7 +306,8 @@ pub(crate) fn flow_text_node(
                 line_start_x = cursor.cursor_x;
                 line_start_y = cursor.cursor_y;
                 token_str = word.clone();
-                token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
+                token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl)
+                    + word_spacing_extra(&token_str, word_spacing);
             }
             // A word that does not fit beside the floats on an empty line moves the line
             // down past them.
@@ -365,6 +377,33 @@ pub(crate) fn flow_text_node(
                     cursor.cursor_x += pw;
                     cursor.line_height = cursor.line_height.max(line_h);
                 }
+            } else if word_spacing.abs() >= 0.001 && token_str.starts_with(' ') {
+                // `word-spacing` widens the space before the word: the line so far ends at
+                // the space, and the word starts a run of its own past the extra gap.
+                let sp_w = measure_styled(font, " ", font_size, letter_spacing, rtl);
+                if !line_buf.is_empty() {
+                    line_buf.push(' ');
+                    if let Some(run) = flush_run(
+                        &mut line_buf,
+                        line_start_x,
+                        line_start_y,
+                        line_h,
+                        font,
+                        font_size,
+                        letter_spacing,
+                        rtl,
+                    ) {
+                        lbox.text_runs.push(run);
+                    }
+                }
+                cursor.cursor_x += sp_w + word_spacing;
+                line_start_x = cursor.cursor_x;
+                line_start_y = cursor.cursor_y;
+                let word_part = &token_str[1..];
+                line_buf.push_str(word_part);
+                cursor.cursor_x += measure_styled(font, word_part, font_size, letter_spacing, rtl)
+                    + word_spacing_extra(word_part, word_spacing);
+                cursor.line_height = cursor.line_height.max(line_h);
             } else {
                 line_buf.push_str(&token_str);
                 cursor.cursor_x += token_w;
@@ -387,7 +426,7 @@ pub(crate) fn flow_text_node(
         }
 
         if trailing_space && !preserve && cursor.cursor_x > cursor.origin_x {
-            let sp_w = measure_styled(font, " ", font_size, letter_spacing, rtl);
+            let sp_w = measure_styled(font, " ", font_size, letter_spacing, rtl) + word_spacing;
             if cursor.cursor_x + sp_w <= cursor.max_right {
                 cursor.cursor_x += sp_w;
             }

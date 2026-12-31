@@ -248,7 +248,7 @@
       cap: 'butt', join: 'miter', miter: 10, dash: [], dashOff: 0, font: '10px sans-serif',
       align: 'start', baseline: 'alphabetic', comp: 'source-over', direction: 'inherit',
       shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0,
-      smoothing: true, filter: 'none', letterSpacing: '0px'
+      smoothing: true, filter: 'none', letterSpacing: '0px', wordSpacing: '0px', fontKerning: 'auto'
     };
   }
   function copyState(s) {
@@ -380,9 +380,9 @@
     this._rec.ops = []; this._rec.lastShadow = undefined; this._rec.lastFilter = undefined; this._rec.dirty = true;
   };
 
-  // letterSpacing in px: a px, em or rem length (em against the context's font size).
-  function spacingPx(ctx) {
-    var mm = /^(-?(?:\d+\.?\d*|\.\d+))(px|em|rem)?$/.exec(String(ctx._st.letterSpacing).trim());
+  // letterSpacing / wordSpacing in px: a px, em or rem length (em against the context's font size).
+  function spacingPx(ctx, which) {
+    var mm = /^(-?(?:\d+\.?\d*|\.\d+))(px|em|rem)?$/.exec(String(ctx._st[which || 'letterSpacing']).trim());
     if (!mm) return 0;
     var n = +mm[1];
     if (mm[2] === 'em') n *= parseFont(ctx._st.font).size;
@@ -390,7 +390,8 @@
     return isFinite(n) ? n : 0;
   }
   function spacedWidth(ctx, text) {
-    return measure(ctx._st.font, text) + spacingPx(ctx) * Array.from(text).length;
+    var spaces = (text.match(/[ \u00a0]/g) || []).length;
+    return measure(ctx._st.font, text) + spacingPx(ctx) * Array.from(text).length + spacingPx(ctx, 'wordSpacing') * spaces;
   }
   function textOp(ctx, kind, text, x, y, maxWidth) {
     if (!finite(x, y)) return;
@@ -415,7 +416,7 @@
     var style = kind === 'fill' ? s.fill : s.stroke;
     rec(ctx, 'T ' + common(ctx) + ' ' + styleToken(style, s.m) + ' ' + m.map(fmt).join(',') + ' ' +
       esc(f.family) + ' ' + f.weight + ' ' + (f.italic ? 1 : 0) + ' ' + fmt(f.size) + ' ' + esc(text) + ' ' + fmt(spacingPx(ctx)) +
-      ' ' + fmt(kind === 'stroke' ? s.lw : 0));
+      ' ' + fmt(kind === 'stroke' ? s.lw : 0) + ' ' + fmt(spacingPx(ctx, 'wordSpacing')));
   }
   C.fillText = function (t, x, y, mw) { textOp(this, 'fill', String(t), x, y, mw); };
   C.strokeText = function (t, x, y, mw) { textOp(this, 'stroke', String(t), x, y, mw); };
@@ -720,7 +721,8 @@
   prop('filter', 'filter', function (v) { return typeof v === 'string'; });
   // A letterSpacing that isn't a length is ignored (the old value stays).
   prop('letterSpacing', 'letterSpacing', function (v) { return /^\s*-?(?:\d+\.?\d*|\.\d+)(px|em|rem)\s*$/.test(String(v)); });
-  prop('fontKerning', 'fontKerning');
+  prop('wordSpacing', 'wordSpacing', function (v) { return /^\s*-?(?:\d+\.?\d*|\.\d+)(px|em|rem)\s*$/.test(String(v)); });
+  prop('fontKerning', 'fontKerning', function (v) { return /^(auto|normal|none)$/.test(v); });
   prop('imageSmoothingQuality', 'smoothQuality');
 
   // ---- HTMLCanvasElement ----
