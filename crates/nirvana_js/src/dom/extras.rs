@@ -498,6 +498,24 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         }
     });
     global_set(vm, "__nirvanaFullscreenElement", Value::Object(fs_el));
+    // Screen Wake Lock: __nirvanaWakeLock(+1 | -1) -> the number of locks held.
+    let h = handle.clone();
+    let wake = host_fn(vm, "__nirvanaWakeLock", 1, move |vm, _this, args, _| {
+        let delta = arg_num(vm, args, 0, 0.0);
+        let n = h.wake_locks.get();
+        let n = if delta > 0.0 { n.saturating_add(1).min(64) } else if delta < 0.0 { n.saturating_sub(1) } else { n };
+        h.wake_locks.set(n);
+        Ok(Value::Number(n as f64))
+    });
+    global_set(vm, "__nirvanaWakeLock", Value::Object(wake));
+    // __nirvanaWindowClose(): the app closes the tab when a script opened it.
+    let h = handle.clone();
+    let close = host_fn(vm, "__nirvanaWindowClose", 0, move |_vm, _this, _args, _| {
+        h.close_request.set(true);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaWindowClose", Value::Object(close));
+
     // __nirvanaPrint() -> whether the app's print / save-as-PDF sheet will open: once per
     // tap, so a page can't open it over and over.
     let h = handle.clone();

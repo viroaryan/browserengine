@@ -2922,7 +2922,9 @@
     if (r !== 1 || /(^|,)\s*no(opener|referrer)\b/i.test(String(features || ''))) return null;
     return { closed: false, opener: g, close: function () { this.closed = true; }, focus: function () {}, blur: function () {}, postMessage: function () {} };
   });
-  wval('close', function () {});
+  // window.close(): the app closes the tab when the page was opened by window.open (it
+  // ignores the request otherwise, as browsers do for windows the user opened).
+  wval('close', function () { if (typeof g.__nirvanaWindowClose === 'function') g.__nirvanaWindowClose(); });
   wval('postMessage', function (data, _origin) {
     setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: data, origin: String(g.location && g.location.origin), source: g })); }, 0);
   });
@@ -3589,6 +3591,42 @@
     nval('mimeTypes', []);
     nval('javaEnabled', function () { return false; });
     nval('vibrate', function () { return false; });
+    // Screen Wake Lock: the app keeps the screen on while the page holds a sentinel; it is
+    // released by release() or when the page goes away.
+    if (typeof g.__nirvanaWakeLock === 'function') {
+      var WakeLockSentinel = function WakeLockSentinel() { throw new TypeError('Illegal constructor'); };
+      var WLP = WakeLockSentinel.prototype;
+      if (g.EventTarget) Object.setPrototypeOf(WLP, g.EventTarget.prototype);
+      WLP.release = function () {
+        var s = this;
+        if (!s._released) {
+          s._released = true;
+          g.__nirvanaWakeLock(-1);
+          setTimeout(function () {
+            var ev = new g.Event('release');
+            // EventTarget's dispatch also runs `onrelease`.
+            if (typeof s.dispatchEvent === 'function') s.dispatchEvent(ev);
+            else if (typeof s.onrelease === 'function') s.onrelease(ev);
+          }, 0);
+        }
+        return Promise.resolve();
+      };
+      Object.defineProperty(WLP, 'released', { get: function () { return !!this._released; }, configurable: true });
+      Object.defineProperty(WLP, 'type', { get: function () { return 'screen'; }, configurable: true });
+      g.WakeLockSentinel = WakeLockSentinel;
+      nval('wakeLock', {
+        request: function (type) {
+          var t = type === undefined ? 'screen' : String(type);
+          if (t !== 'screen') return Promise.reject(new TypeError("Failed to execute 'request' on 'WakeLock': The provided value '" + t + "' is not a valid enum value of type WakeLockType."));
+          if (g.document && g.document.visibilityState !== 'visible') return Promise.reject(new g.DOMException('The requesting page is not visible', 'NotAllowedError'));
+          var s = Object.create(WLP);
+          s._released = false; s.onrelease = null;
+          if (g.EventTarget) { try { g.EventTarget.call(s); } catch (e) {} }
+          g.__nirvanaWakeLock(1);
+          return Promise.resolve(s);
+        }
+      });
+    }
     // Web Share: title, text and an http(s) url go to the app's share sheet after a tap.
     function shareData(data) {
       if (!data || typeof data !== 'object') throw new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied.");

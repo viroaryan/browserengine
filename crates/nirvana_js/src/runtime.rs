@@ -587,6 +587,16 @@ impl JsRuntime {
     }
 
     /// URLs the page opened with `window.open` (during a tap) since the last call.
+    /// Whether the page holds a screen wake lock now.
+    pub fn holds_wake_lock(&self) -> bool {
+        self.dom_handle.as_ref().is_some_and(|h| h.wake_locks.get() > 0)
+    }
+
+    /// Whether the page called `window.close()` since the last call.
+    pub fn take_close_request(&self) -> bool {
+        self.dom_handle.as_ref().is_some_and(|h| h.close_request.replace(false))
+    }
+
     /// Whether the page called `window.print()` since the last call.
     pub fn take_print_request(&self) -> bool {
         self.dom_handle.as_ref().is_some_and(|h| h.print_request.replace(false))
