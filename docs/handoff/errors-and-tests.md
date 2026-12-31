@@ -125,3 +125,15 @@ page 3.2 s. `NIRVANA_STRESS_VERBOSE=1` now keeps the panic message and location.
 - `NIRVANA_BTREE_CASES=150` with overflow checks and debug assertions on in release:
   all pass (storage B-tree against a model map, in memory and on disk, plus corrupted
   files). Nothing to fix.
+
+## Rounds 8-10: app address bar, search links, page navigations (Kotlin, with JVM tests)
+
+- `OmniboxRouter.looksLikeUrl`: `3.14`, `e.g.`, `v1.2` loaded as https:// addresses;
+  `mailto:`/`ftp://`/`javascript:` input became `https://mailto:...`. Now searches; a
+  host needs a 2+ letter TLD, an IPv4 address or `[IPv6]`.
+- `SmartSearchService.unwrapSearchUrl`: followed `uddg=` from any URL containing
+  `duckduckgo.com/l/`, to any scheme. Now only real DuckDuckGo hosts, only http(s).
+- `NavigationPolicy.pageMayNavigate` (new): taps and script navigations opened any
+  scheme as a top-level load, so a web page could open `file:` addresses (the app's
+  private files). Pages may now open only http(s); `file:` pages may open `file:`.
+  `window.open` already had the http(s) rule in `nirvana_js`.
