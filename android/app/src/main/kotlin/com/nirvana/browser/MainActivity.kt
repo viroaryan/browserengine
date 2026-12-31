@@ -41,6 +41,7 @@ import com.nirvana.browser.data.SearchEngine
 import com.nirvana.browser.data.ShortcutItem
 import com.nirvana.browser.data.SmartSearchService
 import com.nirvana.browser.engine.HistoryIndex
+import com.nirvana.browser.engine.JsDialogs
 import com.nirvana.browser.engine.NirvanaEngine
 import com.nirvana.browser.engine.NirvanaView
 import com.nirvana.browser.notify.SiteRequestPresenter
@@ -227,6 +228,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        JsDialogs.detach(this)
         navGeneration.incrementAndGet()
         suggestExecutor.shutdownNow()
         navExecutor.shutdownNow()
@@ -439,6 +441,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        JsDialogs.attach(this)
         if (tabs.isNotEmpty()) {
             applyThemeStyling()
             updateEnginePillsUi()

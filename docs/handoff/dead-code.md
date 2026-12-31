@@ -195,6 +195,19 @@ Tests: nirvana_js/tests/event_source_test.rs (4), sse chunked unit test, CORS un
   6th argument of `__nirvanaHttpStart` / `__nirvanaHttpSync`.
 Tests: nirvana_js/tests/cors_test.rs (5).
 
+## Round 12 (Dec 31)
+- `alert`, `confirm`, `prompt` show the app's dialog and return the user's answer; they
+  were no-ops (confirm false, prompt null), and still answer that way with no embedder.
+  JS: `__nirvanaDialog(kind, message, default)` (dom/extras.rs) -> `DomHandle.dialog_handler`
+  (`JsRuntime::set_dialog_handler`, `nirvana_js::dom::{DialogKind, DialogAnswer}`).
+  Engine: `connect_dialog_handler` titles the dialog with the page's host and, from the
+  third dialog, offers to stop the page's dialogs (then they answer as dismissed).
+  Android: `nirvana_android/src/js_dialog.rs` calls `JsDialogs.show` (Kotlin,
+  `engine/JsDialogs.kt`) over a stored JavaVM like `platform_codec.rs`; the engine thread
+  waits on a latch while the UI thread shows an `AlertDialog` (never on the UI thread
+  itself; dismissed after 10 minutes). MainActivity attaches in onResume.
+Tests: nirvana_js/tests/dialogs_test.rs (2), js_dialog answer parsing unit test.
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
@@ -203,7 +216,7 @@ Wire (no live equivalent, matters for real pages):
 - Hyphenation / CJK-Thai word breaking (`nirvana_font/intl_shaping_bidi.rs`, check first).
 - JS fakes: select default selectedness, popovers / dialog top layer
   (`nirvana_style/top_layer_ui.rs`), execCommand undo/redo, pointer capture, visualViewport,
-  text tracks, window.open/confirm/prompt, Selection.modify,
+  text tracks, window.open, Selection.modify,
   XHR upload events, CanvasPattern.setTransform.
 - Animated AVIF frame table (`nirvana_gfx/avif_decode.rs`), then delete the rest of it.
 

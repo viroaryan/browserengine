@@ -21,6 +21,7 @@ pub mod hit_test;
 pub mod ime_pointer;
 pub mod interaction;
 pub mod jni_api;
+pub mod js_dialog;
 pub mod loading_metrics;
 pub mod media_a11y_bridge;
 mod mse_jni;

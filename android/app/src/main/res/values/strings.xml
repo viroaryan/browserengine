@@ -38,4 +38,6 @@
     <string name="bookmark_this_page">Bookmark this page</string>
     <string name="clear_all">Clear all</string>
     <string name="new_private_tab">New private tab</string>
+    <string name="js_dialog_title">%1$s says</string>
+    <string name="js_dialog_block">Don\'t let this page show more dialogs</string>
 </resources>
