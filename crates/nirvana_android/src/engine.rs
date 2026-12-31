@@ -1858,6 +1858,7 @@ impl NirvanaEngine {
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
         self.connect_canvas_backend(&js);
+        self.connect_dialog_handler(&js, &url_str);
         self.run_document_start_scripts(&mut js);
 
         let base_url = self.current_url.clone();
@@ -1904,6 +1905,7 @@ impl NirvanaEngine {
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, shared_dom);
         self.connect_canvas_backend(&js);
+        self.connect_dialog_handler(&js, final_url_str);
         self.run_document_start_scripts(&mut js);
         js
     }
@@ -5439,6 +5441,36 @@ impl NirvanaEngine {
             pixels: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_pixels(w, h, ops, &images.borrow())),
             png: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_png(w, h, ops, &png_images.borrow())),
         });
+    }
+
+    /// `alert` / `confirm` / `prompt` open the app's dialog and wait for the answer. After
+    /// the second dialog a page's dialog offers to stop its further dialogs; once the user
+    /// says so, the rest answer at once as if dismissed.
+    fn connect_dialog_handler(&self, js: &nirvana_js::JsRuntime, page_url: &str) {
+        use nirvana_js::dom::{DialogAnswer, DialogKind};
+        let origin = Url::parse(page_url)
+            .ok()
+            .and_then(|u| u.host().map(str::to_string))
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "This page".to_string());
+        let shown = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let blocked = std::rc::Rc::new(std::cell::Cell::new(false));
+        js.set_dialog_handler(std::rc::Rc::new(move |kind: DialogKind, message: &str, default: &str| {
+            if blocked.get() {
+                return Some(DialogAnswer { ok: false, text: String::new() });
+            }
+            let code = match kind {
+                DialogKind::Alert => 0,
+                DialogKind::Confirm => 1,
+                DialogKind::Prompt => 2,
+            };
+            let answer = crate::js_dialog::show(code, &origin, message, default, shown.get() >= 2)?;
+            shown.set(shown.get() + 1);
+            if answer.block_more {
+                blocked.set(true);
+            }
+            Some(DialogAnswer { ok: answer.ok, text: answer.text })
+        }));
     }
 
     fn connect_animation_host(&self, js: &nirvana_js::JsRuntime, dom: &std::rc::Rc<std::cell::RefCell<DomTree>>) {

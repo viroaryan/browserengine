@@ -796,6 +796,7 @@ class NirvanaEngine internal constructor(
         init {
             NativeLibrary.ensure()
             ImageCodec.install()
+            JsDialogs.install()
         }
     }
 }

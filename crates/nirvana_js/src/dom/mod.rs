@@ -96,6 +96,25 @@ pub type HitTester = Rc<dyn Fn(f32, f32, f32, f32) -> Vec<NodeId>>;
 /// in a loop runs out of its per-frame allowance and reads the last geometry).
 pub type LayoutFlush = Rc<dyn Fn(FlushKind) -> Option<LayoutSnapshot>>;
 
+/// Which simple dialog a script opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
+/// The user's answer: OK or Cancel, and the text for a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogAnswer {
+    pub ok: bool,
+    pub text: String,
+}
+
+/// Shows `alert` / `confirm` / `prompt` (kind, message, prompt default) and waits for the
+/// answer; None when no dialog could be shown.
+pub type DialogHandler = Rc<dyn Fn(DialogKind, &str, &str) -> Option<DialogAnswer>>;
+
 /// Rasterises a canvas: (width, height, recorded commands) -> bytes.
 pub type CanvasRasterFn = Box<dyn Fn(u32, u32, &str) -> Option<Vec<u8>>>;
 
@@ -139,6 +158,8 @@ pub struct DomHandle {
     pub pending_form_post: Rc<RefCell<Option<FormPost>>>,
     /// Set by the embedder; without it canvas read-back gives transparent pixels.
     pub canvas_backend: Rc<RefCell<Option<Rc<CanvasBackend>>>>,
+    /// Set by the embedder; without it alert/confirm/prompt answer as if no one is there.
+    pub dialog_handler: Rc<RefCell<Option<DialogHandler>>>,
     /// Pending scroll action triggered by `window.scrollTo(...)` or `el.scrollIntoView()`.
     pub pending_scroll: Rc<RefCell<Option<ScrollIntent>>>,
     /// Document lifecycle readiness (`"loading"`, `"interactive"`, `"complete"`).
@@ -206,6 +227,7 @@ impl DomHandle {
             pending_navigation: Rc::new(RefCell::new(None)),
             pending_form_post: Rc::new(RefCell::new(None)),
             canvas_backend: Rc::new(RefCell::new(None)),
+            dialog_handler: Rc::new(RefCell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),

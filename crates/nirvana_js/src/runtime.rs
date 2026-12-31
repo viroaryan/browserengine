@@ -518,6 +518,13 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
+    /// Lets `alert`, `confirm` and `prompt` show the embedder's dialogs.
+    pub fn set_dialog_handler(&self, handler: crate::dom::DialogHandler) {
+        if let Some(h) = self.dom_handle.as_ref() {
+            *h.dialog_handler.borrow_mut() = Some(handler);
+        }
+    }
+
     /// Gives canvas read-back (`getImageData`, `toDataURL`, `toBlob`) the embedder's rasteriser.
     pub fn set_canvas_backend(&self, backend: crate::dom::CanvasBackend) {
         if let Some(h) = self.dom_handle.as_ref() {

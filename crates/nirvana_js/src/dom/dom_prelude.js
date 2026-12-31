@@ -2442,9 +2442,20 @@
   wval('blur', function () {});
   wval('print', function () {});
   wval('stop', function () {});
-  wval('alert', function () {});
-  wval('confirm', function () { return false; });
-  wval('prompt', function () { return null; });
+  // alert / confirm / prompt ask the embedder (the app shows a real dialog and the script
+  // waits for the answer). Without one (headless, tests) they answer as a browser that
+  // can't show dialogs: alert returns, confirm is false, prompt is null.
+  function askUser(kind, message, dflt) {
+    if (typeof __nirvanaDialog !== 'function') return null;
+    try { return __nirvanaDialog(kind, message === undefined ? '' : String(message), dflt === undefined ? '' : String(dflt)); }
+    catch (e) { return null; }
+  }
+  wval('alert', function (message) { askUser(0, arguments.length ? message : ''); });
+  wval('confirm', function (message) { var a = askUser(1, message); return !!(a && a[0]); });
+  wval('prompt', function (message, dflt) {
+    var a = askUser(2, message, dflt === undefined ? '' : dflt);
+    return a && a[0] ? String(a[1] == null ? '' : a[1]) : null;
+  });
   wval('open', function () { return null; });
   wval('close', function () {});
   wval('postMessage', function (data, _origin) {

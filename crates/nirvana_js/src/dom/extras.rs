@@ -194,6 +194,26 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         global_set(vm, name, Value::Object(f));
     }
 
+    // __nirvanaDialog(kind 0|1|2, message, default) -> [ok, text] or null.
+    let h = handle.clone();
+    let dialog = host_fn(vm, "__nirvanaDialog", 3, move |vm, _this, args, _| {
+        let kind = match arg_num(vm, args, 0, 0.0) as u32 {
+            1 => crate::dom::DialogKind::Confirm,
+            2 => crate::dom::DialogKind::Prompt,
+            _ => crate::dom::DialogKind::Alert,
+        };
+        let message = arg_str(vm, args, 1)?;
+        let dflt = arg_str(vm, args, 2)?;
+        // Clone out of the cell: the handler blocks for the user, and the page may not
+        // touch the handler slot meanwhile.
+        let Some(handler) = h.dialog_handler.borrow().clone() else { return Ok(Value::Null) };
+        match handler(kind, &message, &dflt) {
+            Some(answer) => Ok(array(vm, vec![Value::Bool(answer.ok), js_str(&answer.text)])),
+            None => Ok(Value::Null),
+        }
+    });
+    global_set(vm, "__nirvanaDialog", Value::Object(dialog));
+
     install_media_natives(vm);
     crate::dom::range::install_natives(vm, &handle);
 
