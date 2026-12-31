@@ -59,6 +59,19 @@ pub fn parse_eval_in(src: &str, strict: bool, allow_new_target: bool, allow_supe
     p.parse_program()
 }
 
+/// Parses again the plain function (`function name(...) {...}`, not async, a generator,
+/// a method or an arrow) whose `function` keyword starts at `at` in `src`, for a function
+/// compiled lazily: the whole source was parsed (and its early errors reported) already.
+/// `strict` is the enclosing code's strictness.
+pub fn parse_function_at(src: &str, at: Span, module: bool, strict: bool, is_decl: bool, unnamed_decl: bool) -> PResult<Function> {
+    let mut p = Parser::new(src, module)?;
+    p.lexer.seek_to(at);
+    p.peeked = None;
+    p.tok = p.lexer.next_token()?;
+    p.ctx.strict = strict || module;
+    p.function(false, is_decl, unnamed_decl)
+}
+
 /// Parses module code (always strict; `import`/`export` and top-level `await` allowed).
 pub fn parse_module(src: &str) -> PResult<Program> {
     Parser::new(src, true)?.parse_program()
@@ -2739,7 +2752,7 @@ impl<'a> Parser<'a> {
                     return Err(self.err(start, "expected regular expression"));
                 };
                 // Early error (ES 13.2.7.2): the body and flags must form a valid pattern.
-                if let Err(msg) = crate::regexp::CompiledRegExp::compile(&pattern, &flags) {
+                if let Err(msg) = validate_regexp(&pattern, &flags) {
                     return Err(self.err(start, format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
                 }
                 self.advance()?;
@@ -3631,6 +3644,30 @@ fn lower_using_body(mut stmts: Vec<Stmt>) -> Vec<Stmt> {
 /// `o["name"]` is the same property access as `o.name`, so a string-literal key that is not
 /// an array index takes the named path, with its inline cache. Obfuscated scripts write
 /// nearly every access this way (`this["jLZ"]`).
+/// The early-error check of a RegExp literal (ES 13.2.7.2). Bundles repeat the same
+/// literal hundreds of times (minified helpers inlined per module), so pairs that passed
+/// are remembered and not compiled again.
+fn validate_regexp(pattern: &str, flags: &str) -> Result<(), String> {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    thread_local! {
+        static VALID: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
+    }
+    let key = (pattern.to_string(), flags.to_string());
+    if VALID.with(|v| v.borrow().contains(&key)) {
+        return Ok(());
+    }
+    crate::regexp::CompiledRegExp::compile(pattern, flags)?;
+    VALID.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.len() >= 1024 {
+            v.clear();
+        }
+        v.insert(key);
+    });
+    Ok(())
+}
+
 fn computed_member_prop(mut key: Expr) -> MemberProp {
     if let Expr::Str(name, _) = &mut key
         && !is_array_index_string(name)
