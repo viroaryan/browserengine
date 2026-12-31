@@ -17,6 +17,40 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 41 (Dec 31 2026): built-ins that allocated on every use
+
+Allocation counts (callgrind) on babel, acorn and typescript pointed at a few built-ins
+and property reads that made garbage on every call.
+
+1. **Iterator `next()`** (`builtins::iterator_next`, the `next` of the built-in array,
+   Map, Set and string iterators) made two key strings and grew a fresh object per call;
+   it now uses `Vm::make_iter_result_v` (the shared `{ value, done }` shape).
+2. **`bind()`** read `length`/`name` through full lookups and added both properties one
+   at a time. A target still on the shared closure shape has them in slots 0 and 1, and
+   the bound function is built directly on that shape (same keys, order and attributes).
+3. **`for (k in o)`** cloned the whole iterator state, key list included, on every step
+   (`iter_next_v`), so a loop over n keys copied n^2 keys. Steps now read the list in
+   place. Script iterators whose `next()` returns a literal `{ value, done }` (the shared
+   result shape) are read from the slots instead of two `[[Get]]`s.
+4. **`typeof`** pushes one of eight per-thread strings (`type_string`) instead of a new
+   one. **`str[i]`** reads the character directly in `get_elem_v`, and **number keys**
+   below 1024 come from a per-thread table (`index_key`); larger ones are written into a
+   stack buffer (one allocation, not two).
+5. **Bug fixed**: an index past the end of a string (`"ab"[5]`) returned `undefined`
+   without looking at `String.prototype`; it now does the normal lookup.
+
+Numbers (callgrind instructions, Round 40 -> Round 41): typescript 3.34G -> 3.15G
+(-5.9%); babel 9.88G -> 9.51G (-3.7%); react-ssr 808M -> 775M (-4.1%); acorn 6.09G ->
+5.95G (-2.2%); lodash 384M -> 380M (-1.1%); prettier, d3, three-math flat. test262
+unchanged in all four directories (JIT on and off).
+
+Tests: `tests/round41_builtin_fast_paths_test.rs` (9 cases, expected values from Node).
+
+Next ideas: acorn (7x Node) spends ~138 instructions per bytecode op; fetching and
+dispatching an op is ~15 of them and calls are the rest of the big items (`Frame` is
+~160 bytes; moving `home`, `new_target`, `this_cell`, `construct` and `generator` behind
+one optional box would shrink every push and pop).
+
 ## Round 40 (Dec 31 2026): smaller syntax tree, cheaper tokens
 
 Round 39's profile still had parse+compile spending most of its time moving and

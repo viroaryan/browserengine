@@ -7173,7 +7173,7 @@ impl Vm {
                     None => Val::Undefined,
                 };
                 let t = self.type_of_v(&v);
-                self.stack.push(Val::str(t));
+                self.stack.push(type_string(t));
             }
             Op::DeleteGlobal(n) => {
                 let key = const_name(n);
@@ -7260,7 +7260,7 @@ impl Vm {
                     Val::Undefined
                 };
                 let t = self.type_of_v(&v);
-                self.stack.push(Val::str(t));
+                self.stack.push(type_string(t));
             }
             Op::DeleteEvalDyn(n) => {
                 let key = const_name(n);
@@ -8126,7 +8126,7 @@ impl Vm {
             Op::TypeOf => {
                 let v = pop(&mut self.stack);
                 let t = self.type_of_v(&v);
-                self.stack.push(Val::str(t));
+                self.stack.push(type_string(t));
             }
             Op::ConcatN(n) => {
                 let at = self.stack.len() - n as usize;
@@ -9239,17 +9239,22 @@ impl Vm {
                 if key == "length" {
                     return Ok(Val::Number(self.str_len16(s) as f64));
                 }
-                if let Some(i) = array_index(key) {
-                    return Ok(self.str_unit_at(s, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
+                // An index past the end is not an own property: it is looked up on the
+                // prototype chain like any other key (`String.prototype[5]`).
+                if let Some(i) = array_index(key)
+                    && let Some(u) = self.str_unit_at(s, i)
+                {
+                    return Ok(self.unit_string(u));
                 }
             }
             Val::Rope(r) => {
                 if key == "length" {
                     return Ok(Val::Number(r.utf16_len as f64));
                 }
-                if let Some(i) = array_index(key) {
-                    let flat = r.flatten();
-                    return Ok(self.str_unit_at(&flat, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
+                if let Some(i) = array_index(key)
+                    && let Some(u) = self.str_unit_at(&r.flatten(), i)
+                {
+                    return Ok(self.unit_string(u));
                 }
             }
             _ => {}
@@ -9335,6 +9340,16 @@ impl Vm {
             } else if matches!(self.heap.get(*o).kind, ObjectKind::TypedArray { .. }) {
                 return Ok(Val::Undefined);
             }
+        }
+        // `str[i]` inside the string: the same answer `get_v` gives for the index key,
+        // without making the key. Past the end, the key is looked up on the prototype chain.
+        if let (Val::String(s), Val::Number(n)) = (base, key)
+            && *n >= 0.0
+            && n.fract() == 0.0
+            && *n < u32::MAX as f64
+            && let Some(u) = self.str_unit_at(s, *n as usize)
+        {
+            return Ok(self.unit_string(u));
         }
         if let Val::Symbol(sym) = key {
             return self.get_sym_v(base, *sym);
@@ -10930,7 +10945,7 @@ impl Vm {
         match v {
             Val::String(s) => Ok(s.clone()),
             Val::Rope(r) => Ok(r.flatten()),
-            Val::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e15 => Ok(Rc::from((*n as u64).to_string())),
+            Val::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e15 => Ok(index_key(*n as u64)),
             _ => self.to_string_v(v),
         }
     }
@@ -11626,44 +11641,60 @@ impl Vm {
             }
             return Ok(item);
         }
+        // `for (k in o)` steps read their key list in place: cloning the state would copy the
+        // whole list on every step.
+        if let ObjectKind::Iterator(IterState::Keys { obj, index, .. }) = &self.heap.get(io).kind {
+            let obj = *obj;
+            let mut i = *index;
+            loop {
+                let k = match &self.heap.get(io).kind {
+                    ObjectKind::Iterator(IterState::Keys { keys, .. }) => keys.get(i).cloned(),
+                    _ => None,
+                };
+                let Some(k) = k else { break };
+                i += 1;
+                // Skip keys deleted during the loop (proxies already snapshot validated descriptors).
+                let still = match obj {
+                    Some(o) => self.has_property_v(o, &k)?,
+                    None => true,
+                };
+                if still {
+                    if let ObjectKind::Iterator(IterState::Keys { index, .. }) = &mut self.heap.get_mut(io).kind {
+                        *index = i;
+                    }
+                    return Ok(Some(Val::String(k)));
+                }
+            }
+            if let ObjectKind::Iterator(IterState::Keys { index, .. }) = &mut self.heap.get_mut(io).kind {
+                *index = i;
+            }
+            return Ok(None);
+        }
         let ObjectKind::Iterator(state) = &self.heap.get(io).kind else { return Ok(None) };
         match state.clone() {
-            IterState::Array { .. } => unreachable!(),
+            IterState::Array { .. } | IterState::Keys { .. } => unreachable!(),
             IterState::Indexed { target, index, mode } => self.indexed_iter_next(io, target, index, mode),
             IterState::String { s, pos } => {
                 let Some(c) = s[pos..].chars().next() else { return Ok(None) };
                 if let ObjectKind::Iterator(IterState::String { pos, .. }) = &mut self.heap.get_mut(io).kind {
                     *pos += c.len_utf8();
                 }
-                Ok(Some(Val::String(Rc::from(c.to_string()))))
-            }
-            IterState::Keys { obj, keys, index } => {
-                let mut i = index;
-                while i < keys.len() {
-                    let k = keys[i].clone();
-                    i += 1;
-                    // Skip keys deleted during the loop (proxies already snapshot validated descriptors).
-                    let still = match obj {
-                        Some(o) => self.has_property_v(o, &k)?,
-                        None => true,
-                    };
-                    if still {
-                        if let ObjectKind::Iterator(IterState::Keys { index, .. }) = &mut self.heap.get_mut(io).kind {
-                            *index = i;
-                        }
-                        return Ok(Some(Val::String(k)));
-                    }
-                }
-                if let ObjectKind::Iterator(IterState::Keys { index, .. }) = &mut self.heap.get_mut(io).kind {
-                    *index = i;
-                }
-                Ok(None)
+                Ok(Some(if c.is_ascii() { self.unit_string(c as u16) } else { Val::String(Rc::from(c.to_string())) }))
             }
             IterState::Script { iterator, next } => {
                 let r = self.call_v(&next, iterator, &[])?;
-                if !matches!(r, Val::Object(_)) {
+                let Val::Object(ro) = r else {
                     let s = self.display_v(&r);
                     return Err(self.type_error_v(&format!("Iterator result {s} is not an object")));
+                };
+                // `{ value, done }` written as a literal in that order has the shared result
+                // shape: both are plain data properties, so reading the slots is the same
+                // as the two [[Get]]s.
+                let obj = self.heap.get(ro);
+                if obj.shape == self.realm.iter_result_shape
+                    && let (Some(Slot::Data(value)), Some(Slot::Data(done))) = (obj.slots.first(), obj.slots.get(1))
+                {
+                    return Ok((!done.truthy()).then(|| value.clone()));
                 }
                 if self.get_v(&r, "done")?.truthy() {
                     return Ok(None);
@@ -12786,6 +12817,61 @@ fn mark_prelude_methods(code: &mut Rc<FunctionCode>) {
         }
         mark_prelude_methods(f);
     }
+}
+
+/// The property key for a non-negative integer. Keys below 1024 are made once per thread
+/// and shared (`obj[3]` on an object that is not an array then allocates nothing); larger
+/// ones are written into a stack buffer and copied once.
+fn index_key(n: u64) -> Rc<str> {
+    const CACHED: usize = 1024;
+    thread_local! {
+        static KEYS: std::cell::RefCell<Vec<Option<Rc<str>>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let write = |n: u64| -> Rc<str> {
+        let mut buf = [0u8; 20];
+        let mut at = buf.len();
+        let mut v = n;
+        loop {
+            at -= 1;
+            buf[at] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        Rc::from(std::str::from_utf8(&buf[at..]).unwrap_or("0"))
+    };
+    if (n as usize) < CACHED {
+        return KEYS.with(|k| {
+            let mut k = k.borrow_mut();
+            if k.is_empty() {
+                k.resize(CACHED, None);
+            }
+            k[n as usize].get_or_insert_with(|| write(n)).clone()
+        });
+    }
+    write(n)
+}
+
+/// A `typeof` result. The eight possible strings are made once per thread and shared, so
+/// `typeof x` allocates nothing.
+fn type_string(t: &'static str) -> Val {
+    thread_local! {
+        static NAMES: [Val; 8] =
+            ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"].map(Val::str);
+    }
+    let i = match t {
+        "undefined" => 0,
+        "object" => 1,
+        "boolean" => 2,
+        "number" => 3,
+        "string" => 4,
+        "function" => 5,
+        "symbol" => 6,
+        "bigint" => 7,
+        _ => return Val::str(t),
+    };
+    NAMES.with(|n| n[i].clone())
 }
 
 /// IsLooselyEqual without conversions, for the cases that need none: two values of the

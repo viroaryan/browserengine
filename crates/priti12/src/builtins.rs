@@ -753,29 +753,44 @@ fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
     };
     let bound_args: Vec<Val> = args.iter().skip(1).cloned().collect();
     // §20.2.3.2 steps 4-6: only an own `length` counts; ToIntegerOrInfinity of a Number.
-    let len_key = Val::str("length");
-    let has_len = has_own(vm, target, &len_key)?;
-    let target_len = if has_len {
-        match vm.get_v(&this, "length")? {
-            Val::Number(n) if n == f64::INFINITY => f64::INFINITY,
-            Val::Number(n) if n.is_nan() => 0.0,
-            Val::Number(n) => n.trunc(),
-            _ => 0.0,
-        }
-    } else {
-        0.0
+    let to_len = |v: Val| match v {
+        Val::Number(n) if n == f64::INFINITY => f64::INFINITY,
+        Val::Number(n) if n.is_nan() => 0.0,
+        Val::Number(n) => n.trunc(),
+        _ => 0.0,
     };
-    let name = vm.get_v(&this, "name")?;
+    let t = vm.heap.get(target);
+    let (target_len, name) = if t.shape == vm.realm.closure_shape
+        && matches!(t.kind, ObjectKind::Closure { .. } | ObjectKind::Bound { .. })
+    {
+        // Fast path: `length` and `name` are still the two own data properties every
+        // function starts with (slots 0 and 1 of the shared shape), so reading them runs no
+        // code and needs no lookups.
+        let slot = |i: usize| match &t.slots[i] {
+            Slot::Data(v) => v.clone(),
+            _ => Val::Undefined,
+        };
+        (to_len(slot(0)), slot(1))
+    } else {
+        let has_len = has_own(vm, target, &Val::str("length"))?;
+        let target_len = if has_len { to_len(vm.get_v(&this, "length")?) } else { 0.0 };
+        (target_len, vm.get_v(&this, "name")?)
+    };
+    thread_local! {
+        static BOUND_PREFIX: Val = Val::str("bound ");
+    }
+    let prefix = BOUND_PREFIX.with(Val::clone);
     let name = if name.str_byte_len().is_some() { name } else { Val::str("") };
     // Keep the name as a rope: `f.bind().bind()...` must not copy an ever-growing string.
-    let name = crate::value::concat_str_vals(Val::str("bound "), name).unwrap_or_else(|| Val::str("bound "));
+    let name = crate::value::concat_str_vals(prefix.clone(), name).unwrap_or(prefix);
     let len = (target_len - bound_args.len() as f64).max(0.0);
     let kind = ObjectKind::Bound { target, this: arg(args, 0), args: bound_args };
-    let f = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), kind));
-    let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(f, Rc::from("length"), ro(Val::Number(len)));
-    vm.heap.insert_prop(f, Rc::from("name"), ro(name));
-    Ok(Val::Object(f))
+    // The same `length` then `name` (non-writable, non-enumerable, configurable) that
+    // adding them one by one would give: the shared closure shape.
+    let mut obj = Object::new(Some(vm.realm.function_proto), kind);
+    obj.shape = vm.realm.closure_shape;
+    obj.slots = vec![Slot::Data(Val::Number(len)), Slot::Data(name)];
+    Ok(Val::Object(vm.heap.alloc(obj)))
 }
 
 /// Whether `s` is an IdentifierName (the NativeFunction form only allows a
@@ -2493,11 +2508,9 @@ fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>)
 #[inline(never)]
 pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let next = vm.iter_next_v(&this)?;
-    let r = new_plain(vm);
     let done = next.is_none();
-    vm.define_v(r, Rc::from("value"), next.unwrap_or(Val::Undefined));
-    vm.define_v(r, Rc::from("done"), Val::Bool(done));
-    Ok(Val::Object(r))
+    // `{ value, done }` built on the shared result shape: no key strings, no transitions.
+    Ok(vm.make_iter_result_v(next.unwrap_or(Val::Undefined), done))
 }
 
 // ---------------------------------------------------------------------------
