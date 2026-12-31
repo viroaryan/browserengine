@@ -356,3 +356,11 @@ fn attribute_case_flags_lang_bloom_index_and_invalidation() {
     assert_eq!(legacy.ancestors.len(), 1);
     assert_eq!(AnPlusB::parse("2n+1").unwrap().to_string(), "2n+1");
 }
+
+#[test]
+fn supports_conditions_with_multibyte_text_do_not_panic() {
+    // Keyword checks for `not`, `and`, `or` sliced the rest of the input by bytes.
+    for cond in ["n\u{e9}t (display: grid)", "(display: grid) a\u{e9}d (color: red)", "\u{1cde}", "o\u{e9}"] {
+        let _ = SupportsCondition::parse(cond);
+    }
+}

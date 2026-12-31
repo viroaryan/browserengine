@@ -77,3 +77,33 @@ fn overlay_bands_survive_a_layer_projected_beyond_i32() {
         }
     }
 }
+
+#[test]
+fn a_huge_backdrop_filter_does_not_overflow_the_tile_margin() {
+    // A backdrop-filter box far bigger than any screen used to push the tile margin
+    // past u32 (`2 * reach + 2`), which panicked in debug and wrapped to 0 in release.
+    let mut canvas = Canvas::new(64, 64);
+    let mut list = DisplayList::new();
+    list.push(DisplayCommand::SolidColor {
+        rect: Rect::new(0.0, 0.0, 64.0, 64.0),
+        color: Rgba::new(0, 0, 255, 255),
+    });
+    list.push(DisplayCommand::BackdropFilter {
+        rect: Rect::new(0.0, 0.0, 1.0e12, 1.0e12),
+        radius: nirvana_core::Radii::ZERO,
+        filters: vec![nirvana_style::effects::FilterOp::Invert(1.0)],
+        opacity: 1.0,
+    });
+    canvas.render_display_list_with_scale(&list, 0.0, 0.0, 1.0);
+    // The page still renders; the filter covers the whole canvas.
+    assert_ne!(canvas.pixel_at(10, 10), Rgba::new(0, 0, 0, 0));
+}
+
+#[test]
+fn a_clip_path_fill_rule_with_multibyte_text_does_not_panic() {
+    // The `evenodd` / `nonzero` prefix check sliced the arguments by bytes.
+    use nirvana_gfx::paint_controls_svg::ClipPathShape;
+    for v in ["path(even\u{1cde}odd, 'M0 0')", "path(\u{e9}\u{e9}\u{e9}\u{e9}, 'M0 0')", "path(nonz\u{e9}ro 'M0 0')"] {
+        let _ = ClipPathShape::parse(v);
+    }
+}

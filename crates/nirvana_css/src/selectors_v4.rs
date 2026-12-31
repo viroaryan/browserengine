@@ -3164,7 +3164,7 @@ impl<'a> SupportsParser<'a> {
     fn consume_keyword_ci(&mut self, kw: &str) -> bool {
         self.skip_ws();
         let rest = self.rest();
-        if rest.len() >= kw.len() && rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        if rest.get(..kw.len()).is_some_and(|h| h.eq_ignore_ascii_case(kw)) {
             let after = rest[kw.len()..].chars().next();
             if after.is_none_or(|c| c.is_ascii_whitespace() || c == '(') {
                 self.pos += kw.len();

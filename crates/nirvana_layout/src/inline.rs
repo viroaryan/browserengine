@@ -1306,20 +1306,31 @@ fn flowed_visual_bounds(lbox: &LayoutBox, min_x: &mut f32, min_y: &mut f32, max_
         let (mut a, mut b, mut cc, mut d) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         collect_visual_bounds(lbox, &mut a, &mut b, &mut cc, &mut d);
         if a.is_finite() {
+            // `c` is stored as origin + size, so its right and bottom edges are rounded
+            // once more than the bounds; allow a few f32 steps at that magnitude.
+            let near = |p: f32, q: f32| (p - q).abs() <= 0.01_f32.max(p.abs().max(q.abs()) * f32::EPSILON * 4.0);
             debug_assert!(
-                (a - c.x()).abs() < 0.01 && (b - c.y()).abs() < 0.01 && (cc - c.right()).abs() < 0.01 && (d - c.bottom()).abs() < 0.01,
+                near(a, c.x()) && near(b, c.y()) && near(cc, c.right()) && near(d, c.bottom()),
                 "inline wrapper content {c:?} differs from its children's bounds ({a}, {b}, {cc}, {d})"
             );
         } else {
             debug_assert!(c.width() <= 0.0 && c.height() <= 0.0, "empty inline wrapper has content {c:?}");
         }
     }
-    if c.width() > 0.0 || c.height() > 0.0 {
+    if has_extent(&c) {
         *min_x = (*min_x).min(c.x());
         *min_y = (*min_y).min(c.y());
         *max_x = (*max_x).max(c.right());
         *max_y = (*max_y).max(c.bottom());
     }
+}
+
+/// Whether `r` covers any ground once placed. Far down a page (`y` near 1e9) an f32 has no
+/// room for a small height, so a run 18px tall can end where it starts; a rect like that adds
+/// no extent, and counting it here (but not in a wrapper's already-collapsed content box)
+/// made the two paths in [`flowed_visual_bounds`] disagree.
+fn has_extent(r: &Rect) -> bool {
+    r.right() > r.x() || r.bottom() > r.y()
 }
 
 pub(crate) fn collect_visual_bounds(
@@ -1331,7 +1342,7 @@ pub(crate) fn collect_visual_bounds(
 ) {
     if !lbox.text_runs.is_empty() {
         for run in &lbox.text_runs {
-            if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
+            if has_extent(&run.rect) {
                 *min_x = (*min_x).min(run.rect.x());
                 *min_y = (*min_y).min(run.rect.y());
                 *max_x = (*max_x).max(run.rect.right());
@@ -1342,7 +1353,7 @@ pub(crate) fn collect_visual_bounds(
     }
     if lbox.children.is_empty() {
         let bb = lbox.dimensions.border_box();
-        if bb.width() > 0.0 || bb.height() > 0.0 {
+        if has_extent(&bb) {
             *min_x = (*min_x).min(bb.x());
             *min_y = (*min_y).min(bb.y());
             *max_x = (*max_x).max(bb.right());

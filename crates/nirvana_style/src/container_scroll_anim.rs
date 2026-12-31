@@ -2571,7 +2571,7 @@ impl<'a> QueryCursor<'a> {
         if rest.len() < kw.len() {
             return false;
         }
-        if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        if !rest.get(..kw.len()).is_some_and(|h| h.eq_ignore_ascii_case(kw)) {
             return false;
         }
         let next = rest[kw.len()..].chars().next();

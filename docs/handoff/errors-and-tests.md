@@ -173,3 +173,29 @@ clippy (all targets, all features) 0 warnings; rustdoc 0; release tests 3,742 pa
 0 fail; debug tests 3,742 pass, 0 fail. JNI exports: 115 checked, all catch panics
 except `MseBridge.nativeSwitchTime`, now wrapped like the others (a panic unwinding into
 Java aborts the app).
+
+## Round 16: 8,000-case stress run (debug build)
+
+`NIRVANA_STRESS_CASES=8000` on `brutal_pipeline_stress_test` (with ~30 more CSS
+properties in its generator: 3D transforms, backdrop-filter, blend modes, columns,
+container queries, counters, scroll snap and others) found 35 crashing seeds, from 5 bugs:
+
+- **Tile margin overflow** (`nirvana_gfx/src/canvas.rs`, most of the seeds): a huge
+  `backdrop-filter` box made `2 * reach + 2` overflow u32 (panic in debug, wrapped to a
+  0 margin in release, so backdrop pixels near tile edges came out wrong). Now
+  saturating. Test in `scroll_rendering_test.rs`.
+- **`transform` / `filter` parser cut inside a character** (`nirvana_style/src/effects.rs`):
+  `(byte as char).is_whitespace()` read UTF-8 continuation bytes such as 0xA0 (from
+  U+0838 and others) as whitespace and sliced mid-character. A panic in release too, so
+  any page could crash the tab. Now `is_ascii_whitespace()`. `transform_parse_test.rs`.
+- **Case-insensitive prefix checks sliced by bytes**, same panic in release, in 5
+  parsers: `@container` (nirvana_css), `@supports` keywords (selectors_v4), the style
+  crate's container-query parser, `matchMedia` keywords (nirvana_js) and `clip-path`
+  fill rules (nirvana_gfx). Now `str::get(..n)`. One test each; all 5 failed before.
+- **Inline bounds disagreed far down a page** (`nirvana_layout/src/inline.rs`): at
+  y ~ 1e9 an 18px run ends where it starts in f32. The full walk counted it, the O(1)
+  path for a nested wrapper did not. Both now count a rect only if it covers ground
+  (`has_extent`). Test in `far_down_inline_test.rs`.
+- **The same debug check was too strict** for tall wrappers: origin + height rounds one
+  f32 step (1/32 px at y = 322,547) away from the children's edge. The check now allows a
+  few f32 steps at that magnitude. Test in `nirvana_android/tests/stress_regressions_test.rs`.

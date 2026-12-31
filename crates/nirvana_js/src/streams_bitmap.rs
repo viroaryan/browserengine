@@ -6282,7 +6282,7 @@ fn strip_prefix_keyword<'a>(input: &'a str, kw: &str) -> Option<&'a str> {
     if bytes.len() < kw.len() {
         return None;
     }
-    if !input[..kw.len()].eq_ignore_ascii_case(kw) {
+    if !input.get(..kw.len()).is_some_and(|h| h.eq_ignore_ascii_case(kw)) {
         return None;
     }
     if bytes.len() == kw.len() || bytes[kw.len()].is_ascii_whitespace() || bytes[kw.len()] == b'('

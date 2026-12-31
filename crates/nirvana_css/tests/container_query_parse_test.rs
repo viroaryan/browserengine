@@ -163,3 +163,14 @@ fn container_units_in_gradients_resolve_against_the_container() {
     let px: Vec<f32> = g.stops.iter().filter_map(|s| s.position.map(|p| p.to_px(0.0))).collect();
     assert_eq!(px, vec![20.0, 30.0]);
 }
+
+#[test]
+fn a_prelude_starting_with_a_multibyte_character_does_not_panic() {
+    // The case-insensitive prefix checks sliced `s[..len]` by bytes, which panicked
+    // when byte `len` fell inside a character (here U+1CDE, three bytes, at byte 5).
+    for prelude in ["(wid\u{1cde}th > 1px)", "n\u{1cde}t (width > 1px)", "sty\u{1cde}le(--x: 1)", "\u{1cde}"] {
+        let _ = parse_container_query_list(prelude);
+    }
+    let css = "@container (wid\u{1cde}th > 1px) { a { color: red } }";
+    let _ = parse_css(css);
+}

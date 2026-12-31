@@ -1295,7 +1295,7 @@ impl Canvas {
         let tiles = rayon::current_num_threads().clamp(2, 8);
         // Two reaches, so a backdrop blur sitting on top of another one near a tile
         // edge still sees correct pixels.
-        let margin = backdrop_reach.map_or(0, |r| (2 * r + 2).min(512));
+        let margin = backdrop_reach.map_or(0, |r| r.saturating_mul(2).saturating_add(2).min(512));
         let rows_per_tile = (self.height as usize).div_ceil(tiles);
         let worth_tiling = margin == 0 || rows_per_tile >= 2 * margin as usize;
         if worth_tiling && self.height >= 400 && list.commands.len() >= 80 && tiles >= 2 {

@@ -287,16 +287,16 @@ fn functions(s: &str) -> Vec<(String, String)> {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        while i < b.len() && (b[i] as char).is_whitespace() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
             i += 1;
         }
         let start = i;
-        while i < b.len() && b[i] != b'(' && !(b[i] as char).is_whitespace() {
+        while i < b.len() && b[i] != b'(' && !b[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= b.len() || b[i] != b'(' {
             // A bare word (e.g. a keyword or a colour outside a function): skip it.
-            while i < b.len() && !(b[i] as char).is_whitespace() {
+            while i < b.len() && !b[i].is_ascii_whitespace() {
                 i += 1;
             }
             continue;
