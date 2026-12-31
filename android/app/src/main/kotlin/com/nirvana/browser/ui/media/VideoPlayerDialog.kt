@@ -27,6 +27,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -326,7 +327,9 @@ object VideoPlayerDialog {
             val duration = info?.duration?.takeIf { d -> d > 0.0 } ?: 0.0
             clipDurationSec = maxOf(clipDurationSec, duration)
             return if (clipDurationSec > 0.0) {
-                ClippingMediaSource(base, 0L, (clipDurationSec * 1_000_000).toLong())
+                ClippingMediaSource.Builder(base)
+                    .setEndPositionUs((clipDurationSec * 1_000_000).toLong())
+                    .build()
             } else {
                 base
             }

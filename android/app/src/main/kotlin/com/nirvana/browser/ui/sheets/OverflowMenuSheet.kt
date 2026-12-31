@@ -190,7 +190,7 @@ object OverflowMenuSheet {
                 behavior.state = BottomSheetBehavior.STATE_EXPANDED
             }
         }
-        dialog.window?.navigationBarColor = p.surfaceBg
+        dialog.window?.let { Ui.setSystemBarColors(it, status = null, navigation = p.surfaceBg) }
         dialog.show()
     }
 }

@@ -83,7 +83,7 @@ object BrowserListsSheet {
                 if (fullHeight) behavior.state = BottomSheetBehavior.STATE_EXPANDED
             }
         }
-        dialog.window?.navigationBarColor = p.surfaceBg
+        dialog.window?.let { Ui.setSystemBarColors(it, status = null, navigation = p.surfaceBg) }
         return Frame(dialog, body, action)
     }
 

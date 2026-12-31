@@ -7,10 +7,12 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -32,6 +34,21 @@ object Ui {
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
 
     fun dp(context: Context, value: Int): Int = dp(context, value.toFloat())
+
+    /**
+     * Paints the status and navigation bars. From Android 15 (API 35) apps are drawn
+     * edge to edge and the window ignores bar colours: the bars show whatever the
+     * layout draws behind them, so the colours only need setting on older releases.
+     * A null colour leaves that bar as it is.
+     */
+    fun setSystemBarColors(window: Window, status: Int?, navigation: Int?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        @Suppress("DEPRECATION")
+        run {
+            if (status != null) window.statusBarColor = status
+            if (navigation != null) window.navigationBarColor = navigation
+        }
+    }
 
     /** Page background behind grouped cards (a step darker than the cards in light themes). */
     fun groupedPageBg(p: BrowserPalette): Int = when {

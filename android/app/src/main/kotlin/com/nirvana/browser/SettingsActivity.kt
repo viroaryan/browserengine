@@ -135,8 +135,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun build() {
         pal = BrowserTheme.resolveForContext(this, prefs.appTheme, isIncognito = false)
         val pageBg = Ui.groupedPageBg(pal)
-        window.statusBarColor = pageBg
-        window.navigationBarColor = pageBg
+        Ui.setSystemBarColors(window, status = pageBg, navigation = pageBg)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !pal.isDark
             isAppearanceLightNavigationBars = !pal.isDark

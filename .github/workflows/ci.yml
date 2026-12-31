@@ -19,7 +19,7 @@ jobs:
     name: Rust Clippy & Release Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -40,11 +40,38 @@ jobs:
       - name: Release workspace test suite
         run: cargo test --release --workspace --no-fail-fast
 
+  rust-android:
+    name: Rust for Android (aarch64) Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-linux-android
+
+      # The phone build is the one that ships, and code behind cfg(target_os = "android")
+      # is never compiled by the host jobs. The NDK on the runner provides the C compiler
+      # that ring's build script needs and the linker (the checked-in .cargo/config.toml
+      # points at a Windows NDK path, which these variables override).
+      - name: Clippy for aarch64-linux-android
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          cargo clippy --target aarch64-linux-android -p nirvana_android --lib
+
   android:
     name: Android Kotlin & Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -53,7 +80,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
 
       - name: Compile Kotlin & run Android unit tests
         working-directory: android

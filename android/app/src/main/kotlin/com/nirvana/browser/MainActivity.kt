@@ -460,8 +460,7 @@ class MainActivity : AppCompatActivity() {
         val insets = WindowInsetsControllerCompat(window, window.decorView)
         insets.isAppearanceLightStatusBars = !pal.isDark
         insets.isAppearanceLightNavigationBars = !pal.isDark
-        window.statusBarColor = barColor
-        window.navigationBarColor = barColor
+        Ui.setSystemBarColors(window, status = barColor, navigation = barColor)
 
         rootLayout.setBackgroundColor(barColor)
         toolbarLayout.setBackgroundColor(barColor)

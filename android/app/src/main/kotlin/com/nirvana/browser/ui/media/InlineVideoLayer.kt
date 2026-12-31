@@ -319,7 +319,7 @@ class InlineVideoLayer(
             .build()
         val base = sourceFactory.createMediaSource(item)
         val duration = streamInfo(id)?.optDouble("duration", -1.0)?.takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
-        return if (duration > 0.0) ClippingMediaSource(base, 0L, (duration * 1_000_000).toLong()) else base
+        return if (duration > 0.0) ClippingMediaSource.Builder(base).setEndPositionUs((duration * 1_000_000).toLong()).build() else base
     }
 
     private fun streamInfo(id: Long): JSONObject? =
