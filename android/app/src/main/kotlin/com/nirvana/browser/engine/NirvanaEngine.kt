@@ -408,6 +408,27 @@ class NirvanaEngine internal constructor(
     }
 
     /** URLs the page opened with `window.open` during a tap, to open in new tabs. */
+    /** The picker for a `<select>` the user just tapped, as JSON, or null (see [SelectPicker]). */
+    @Synchronized
+    fun takeSelectPicker(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeSelectPicker(nativePtr)
+    }
+
+    /** Applies the user's pick (option indices); fires the page's input and change events. */
+    @Synchronized
+    fun chooseSelectOptions(indices: List<Int>): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeChooseSelectOptions(nativePtr, indices.joinToString(","))
+    }
+
+    /** Closes the select picker without a pick. */
+    @Synchronized
+    fun cancelSelectPicker() {
+        if (nativePtr == 0L) return
+        nativeCancelSelectPicker(nativePtr)
+    }
+
     fun takeNewTabRequests(): List<String> {
         if (nativePtr == 0L) return emptyList()
         val raw = nativeTakeNewTabRequests(nativePtr) ?: return emptyList()
@@ -668,6 +689,9 @@ class NirvanaEngine internal constructor(
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
     private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
     private external fun nativeTakeNewTabRequests(enginePtr: Long): String?
+    private external fun nativeTakeSelectPicker(enginePtr: Long): String?
+    private external fun nativeChooseSelectOptions(enginePtr: Long, chosen: String): Boolean
+    private external fun nativeCancelSelectPicker(enginePtr: Long)
     /** Recommended loop delay (ms) from the VSync smooth-scroll/animation coalescer. */
     @Synchronized
     fun recommendedLoopDelayMs(): Long {

@@ -658,6 +658,23 @@ class NirvanaView @JvmOverloads constructor(
                 }
 
                 nudgeLoop()
+                val picker = synchronized(engineLock) { _engine?.takeSelectPicker() }
+                if (picker != null) {
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    SelectPicker.show(
+                        context,
+                        picker,
+                        onPick = { chosen ->
+                            synchronized(engineLock) {
+                                val eng = _engine
+                                if (eng != null && eng.chooseSelectOptions(chosen)) drawFrameLocked(eng)
+                            }
+                            nudgeLoop()
+                        },
+                        onCancel = { synchronized(engineLock) { _engine?.cancelSelectPicker() } },
+                    )
+                    return true
+                }
                 if (hit != null && (hit.tag == "video" || hit.tag == "audio") && !hit.href.isNullOrEmpty()) {
                     val media = if (hit.href.startsWith("mse:") || hit.href.startsWith("blob:")) {
                         hit.href
