@@ -937,9 +937,12 @@ fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree
         let est = est - edge_space(edge_text(cell, true), true) - edge_space(edge_text(cell, false), false);
         raw.max_content = raw.max_content.max(est);
     }
+    // Content that cannot be narrower than the table keeps its width (the table grows
+    // past its container); what it would like beyond the table's width is cut to it.
+    let min_content = raw.min_content.max(0.0);
     IntrinsicWidth {
-        min_content: css_clamp_size(raw.min_content, 0.0, table_w),
-        max_content: css_clamp_size(raw.max_content, 0.0, table_w),
+        min_content,
+        max_content: css_clamp_size(raw.max_content, min_content, table_w.max(min_content)),
     }
 }
 
