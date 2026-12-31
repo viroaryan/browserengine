@@ -93,3 +93,31 @@ fn web_redirects_still_work() {
     e.navigate(&format!("http://127.0.0.1:{port}/start")).expect("redirect followed");
     assert!(page_text(&mut e).contains("LANDED"));
 }
+
+/// Scripts and frames on a web page can't read local files either: `fetch`,
+/// `XMLHttpRequest` and `<iframe>` with a `file:` address all fail without the content.
+#[test]
+fn a_web_page_cannot_read_local_files_by_script_or_frame() {
+    let target = secret_file("script");
+    let mut e = NirvanaEngine::new(400, 300);
+    let html = format!(
+        r#"<html><body><iframe id=f src="{target}"></iframe><script>
+            window.got = [];
+            try {{ fetch("{target}").then(r => r.text()).then(t => got.push("fetch:" + t)).catch(() => got.push("fetch:blocked")); }} catch (e) {{ got.push("fetch:threw"); }}
+            try {{ var x = new XMLHttpRequest(); x.open("GET", "{target}", false); x.send(); got.push("xhr:" + x.responseText); }} catch (e) {{ got.push("xhr:threw"); }}
+        </script></body></html>"#
+    );
+    e.load_html(&html, Some("https://example.org/"));
+    for _ in 0..20 {
+        e.step_timers(50);
+        e.render();
+    }
+    let got = e.evaluate_js("JSON.stringify(window.got)").unwrap_or_default();
+    let frame = e
+        .evaluate_js("(function(){try{var d=document.getElementById('f').contentDocument;return d?d.documentElement.outerHTML:''}catch(e){return 'denied'}})()")
+        .unwrap_or_default();
+    assert!(got.contains("xhr:") && got.contains("fetch:"), "both requests ran: {got}");
+    assert!(!got.contains("PRIVATE-MARKER"), "a script read the file: {got}");
+    assert!(!frame.contains("PRIVATE-MARKER"), "the frame shows the file: {frame}");
+    assert!(!page_text(&mut e).contains("PRIVATE-MARKER"));
+}
