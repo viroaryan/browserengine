@@ -109,6 +109,20 @@ pub fn apply_backdrop_filters(
         return;
     }
     let (rw, rh) = (x1 - x0, y1 - y0);
+    // The backdrop beyond the box is the box mirrored, so it repeats every two box widths.
+    // A blur much wider than that period only leaves the box's average: past 1.5 box sizes
+    // what is left of the slowest wave is under 2e-5 of its contrast. Blurring with that
+    // instead keeps the pixels and lets the buffer (box + 2 * 3 sigma) stay near the box's
+    // size, where `blur(100000px)` on a small box used to fill and blur 1024x1024 pixels.
+    let sigma_cap = 1.5 * rw.max(rh) as f32 / scale.max(f32::MIN_POSITIVE);
+    use nirvana_style::effects::FilterOp;
+    let too_wide = |f: &FilterOp| matches!(f, FilterOp::Blur(r) if *r > sigma_cap);
+    let capped: std::borrow::Cow<'_, [FilterOp]> = if filters.iter().any(too_wide) {
+        filters.iter().map(|f| if too_wide(f) { FilterOp::Blur(sigma_cap) } else { f.clone() }).collect()
+    } else {
+        std::borrow::Cow::Borrowed(filters)
+    };
+    let filters = &capped[..];
     let reach = (crate::layer::filter_outset(filters, scale).max(0) as usize).min(512);
     let (bw, bh) = (rw + 2 * reach, rh + 2 * reach);
     let stride = fb_w as usize;

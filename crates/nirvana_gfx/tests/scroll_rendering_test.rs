@@ -107,3 +107,27 @@ fn a_clip_path_fill_rule_with_multibyte_text_does_not_panic() {
         let _ = ClipPathShape::parse(v);
     }
 }
+
+#[test]
+fn a_backdrop_blur_far_wider_than_its_box_leaves_the_box_average() {
+    // `blur(100000px)` on a small box used to fill and blur a 1024x1024 buffer for every
+    // such box (300 of them took 11 s). The blur is now capped at 1.5 box sizes, which
+    // already leaves only the box's average colour, at full opacity.
+    let mut canvas = Canvas::new(64, 64);
+    let mut list = DisplayList::new();
+    list.push(DisplayCommand::SolidColor { rect: Rect::new(0.0, 0.0, 32.0, 64.0), color: Rgba::new(255, 0, 0, 255) });
+    list.push(DisplayCommand::SolidColor { rect: Rect::new(32.0, 0.0, 32.0, 64.0), color: Rgba::new(0, 0, 255, 255) });
+    list.push(DisplayCommand::BackdropFilter {
+        rect: Rect::new(16.0, 16.0, 32.0, 16.0),
+        radius: nirvana_core::Radii::ZERO,
+        filters: vec![nirvana_style::effects::FilterOp::Blur(1.0e5)],
+        opacity: 1.0,
+    });
+    canvas.render_display_list_with_scale(&list, 0.0, 0.0, 1.0);
+    for (x, y) in [(17, 17), (32, 24), (46, 30)] {
+        let p = canvas.pixel_at(x, y);
+        assert!(p.r.abs_diff(128) <= 2 && p.b.abs_diff(128) <= 2 && p.g == 0 && p.a == 255, "pixel ({x}, {y}) is {p:?}");
+    }
+    // Outside the box nothing changes.
+    assert_eq!(canvas.pixel_at(4, 4), Rgba::new(255, 0, 0, 255));
+}

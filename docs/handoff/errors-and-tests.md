@@ -199,3 +199,13 @@ container queries, counters, scroll snap and others) found 35 crashing seeds, fr
 - **The same debug check was too strict** for tall wrappers: origin + height rounds one
   f32 step (1/32 px at y = 322,547) away from the children's edge. The check now allows a
   few f32 steps at that magnitude. Test in `nirvana_android/tests/stress_regressions_test.rs`.
+- **A huge `backdrop-filter: blur()` made its box transparent and slow**
+  (`nirvana_gfx/src/effects.rs`): `blur(100000px)` blurred a 1024x1024 mirrored buffer
+  for every such box, and with a kernel wider than the buffer the box came out with
+  alpha 0. The release stress run caught it as 11 s for one document (300 small boxes).
+  The blur is now capped at 1.5 box sizes, where only the box's average is left anyway:
+  the reduced document went from 3.0 s to 0.15 s, the box keeps its colour. Test in
+  `scroll_rendering_test.rs` (it failed before: alpha 0).
+
+Results on the branch: clippy (all targets, all features) 0; debug tests 3,763 pass,
+0 fail; release default stress run passes, slowest document 3.2 s (limit 8 s).
