@@ -243,6 +243,29 @@ fn expand_macros(line: &str, defines: &HashMap<String, String>) -> String {
     out
 }
 
+/// Puts every top-level statement on a line of its own: the declarations below are read
+/// a line at a time, and a minified shader (`attribute vec2 p; void main() { ... }` on one
+/// line) otherwise lost every attribute, uniform and varying after the first.
+fn split_top_level_statements(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut depth = 0i32;
+    for c in src.chars() {
+        out.push(c);
+        match c {
+            '{' | '(' => depth += 1,
+            '}' | ')' => {
+                depth -= 1;
+                if depth == 0 && c == '}' {
+                    out.push('\n');
+                }
+            }
+            ';' if depth == 0 => out.push('\n'),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn strip_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -287,7 +310,8 @@ pub fn translate_glsl_es(
     let mut next_vary_loc = 0u32;
     let mut next_uni_loc = 0u32;
 
-    for raw_line in preprocessed.lines() {
+    let split = split_top_level_statements(&preprocessed);
+    for raw_line in split.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;

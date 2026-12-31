@@ -334,6 +334,9 @@ pub fn install_webgl(vm: &mut Vm, state: WebGlHostState) {
                     ctx.draw_elements(num(vm, a, 0) as u32, num(vm, a, 1) as i32, num(vm, a, 2) as u32, num(vm, a, 3).max(0.0) as usize);
                     Ok(Value::Undefined)
                 }
+                // The drawing buffer may be smaller than the canvas asked for (WebGL 1.0 §2.2).
+                "drawingBufferWidth" => Ok(Value::Number(f64::from(ctx.width()))),
+                "drawingBufferHeight" => Ok(Value::Number(f64::from(ctx.height()))),
                 "readPixels" => {
                     let pixels = ctx.read_pixels(num(vm, a, 0) as i32, num(vm, a, 1) as i32, num(vm, a, 2) as i32, num(vm, a, 3) as i32);
                     let arr = pixels.into_iter().map(|b| Value::Number(b as f64)).collect();
@@ -370,9 +373,9 @@ const WEBGL_JS: &str = r#"
 (function(g) {
     function WebGLRenderingContext(canvas, w, h) {
         this.canvas = canvas;
-        this.drawingBufferWidth = w;
-        this.drawingBufferHeight = h;
         this.__cid = __nirvanaGlNew(w, h);
+        this.drawingBufferWidth = __nirvanaGlCall(this.__cid, 'drawingBufferWidth');
+        this.drawingBufferHeight = __nirvanaGlCall(this.__cid, 'drawingBufferHeight');
     }
 
     var C = {

@@ -77,3 +77,26 @@ fn js_canvas_get_context_webgl_renders_triangle_and_reads_pixels() {
         r#"{"isWebGL":true,"vendor":"Nirvana Sovereign Engine","vsOk":true,"linkOk":true,"err":0,"rgba":[0,255,128,255]}"#
     );
 }
+
+#[test]
+fn a_canvas_asking_for_a_billion_pixels_gets_a_capped_drawing_buffer() {
+    // `canvas.width = 1e9` used to make the engine allocate the whole drawing buffer.
+    let mut rt = JsRuntime::with_storage_and_cookies(
+        Rc::new(RefCell::new(StorageBackend::new())),
+        "https://webgl.nirvana.test",
+        Rc::new(RefCell::new(nirvana_net::cookie::CookieJar::new())),
+        "https://webgl.nirvana.test/",
+    );
+    let dom = parse_html("<!doctype html><html><body><canvas id='c' width='1000000000' height='1000000000'></canvas></body></html>");
+    rt.attach_dom(Rc::new(RefCell::new(dom))).expect("attach dom");
+    let res = rt
+        .eval(
+            r#"
+            const gl = document.getElementById('c').getContext('webgl');
+            const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            [gl.drawingBufferWidth <= max, gl.drawingBufferHeight <= max, gl.drawingBufferWidth > 0].join(',');
+            "#,
+        )
+        .expect("eval");
+    assert_eq!(res, "true,true,true");
+}

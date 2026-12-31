@@ -13,6 +13,8 @@ use crate::texture::Texture2D;
 
 pub const MAX_VERTEX_ATTRIBS: usize = 16;
 pub const MAX_TEXTURE_UNITS: usize = 16;
+/// The largest texture, renderbuffer and drawing buffer side (`MAX_TEXTURE_SIZE`).
+pub const MAX_SIZE: u32 = 4096;
 
 /// Handle IDs returned to callers / JS bindings.
 pub type BufferId = GLuint;
@@ -136,8 +138,10 @@ pub struct WebGlContext {
 
 impl WebGlContext {
     pub fn new(width: u32, height: u32) -> Self {
-        let w = width.max(1);
-        let h = height.max(1);
+        // The size comes from the page's canvas; a drawing buffer may be smaller than
+        // asked (WebGL 1.0 §2.2), and past the advertised limit it would only exhaust memory.
+        let w = width.clamp(1, MAX_SIZE);
+        let h = height.clamp(1, MAX_SIZE);
         let px = (w as usize) * (h as usize);
         Self {
             width: w,
@@ -178,8 +182,8 @@ impl WebGlContext {
 
     /// Resizes the default drawing buffer and resets viewport to `(0, 0, width, height)`.
     pub fn resize(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let w = width.clamp(1, MAX_SIZE);
+        let h = height.clamp(1, MAX_SIZE);
         self.width = w;
         self.height = h;
         let px = (w as usize) * (h as usize);
@@ -424,7 +428,7 @@ impl WebGlContext {
             return;
         };
         if let Some(buf) = self.buffers.get_mut(&id) {
-            if offset + data.len() > buf.len() {
+            if offset.checked_add(data.len()).is_none_or(|end| end > buf.len()) {
                 self.record_error(gl::INVALID_VALUE);
                 return;
             }
@@ -838,6 +842,10 @@ impl WebGlContext {
         if target != gl::TEXTURE_2D {
             return;
         }
+        if width > MAX_SIZE || height > MAX_SIZE {
+            self.record_error(gl::INVALID_VALUE);
+            return;
+        }
         let Some(tid) = self.bound_textures_2d[self.active_texture_unit] else {
             self.record_error(gl::INVALID_OPERATION);
             return;
@@ -937,6 +945,10 @@ impl WebGlContext {
             self.record_error(gl::INVALID_ENUM);
             return;
         }
+        if width > MAX_SIZE || height > MAX_SIZE {
+            self.record_error(gl::INVALID_VALUE);
+            return;
+        }
         if let Some(rbid) = self.bound_renderbuffer
             && let Some(rb) = self.renderbuffers.get_mut(&rbid)
         {
@@ -992,7 +1004,14 @@ impl WebGlContext {
             self.record_error(gl::INVALID_VALUE);
             return;
         }
-        let indices: Vec<u32> = (first as u32..(first + count) as u32).collect();
+        // WebGL 1.0 §6.6: a draw that reads past the end of a vertex buffer is an
+        // INVALID_OPERATION (and must never read or allocate past it).
+        let end = first as u64 + count as u64;
+        if count > 0 && self.vertex_limit().is_some_and(|limit| end > limit) {
+            self.record_error(gl::INVALID_OPERATION);
+            return;
+        }
+        let indices: Vec<u32> = (first as u32..end as u32).collect();
         self.draw_indexed(mode, &indices);
     }
 
@@ -1008,6 +1027,25 @@ impl WebGlContext {
         let Some(bytes) = self.buffers.get(&eb_id) else {
             return;
         };
+        // WebGL 1.0 §6.6: the indices must lie inside the index buffer, at an offset that
+        // is a multiple of the index size, and every index inside the vertex buffers.
+        let index_size = match index_type {
+            gl::UNSIGNED_BYTE => 1usize,
+            gl::UNSIGNED_SHORT => 2,
+            gl::UNSIGNED_INT => 4,
+            _ => {
+                self.record_error(gl::INVALID_ENUM);
+                return;
+            }
+        };
+        let in_range = (count as usize)
+            .checked_mul(index_size)
+            .and_then(|n| n.checked_add(offset))
+            .is_some_and(|end| end <= bytes.len());
+        if !offset.is_multiple_of(index_size) || !in_range {
+            self.record_error(gl::INVALID_OPERATION);
+            return;
+        }
         let mut indices = Vec::with_capacity(count as usize);
         for i in 0..count as usize {
             match index_type {
@@ -1034,7 +1072,35 @@ impl WebGlContext {
                 }
             }
         }
+        if let Some(limit) = self.vertex_limit()
+            && indices.iter().any(|&i| u64::from(i) >= limit)
+        {
+            self.record_error(gl::INVALID_OPERATION);
+            return;
+        }
         self.draw_indexed(mode, &indices);
+    }
+
+    /// How many vertices the enabled arrays the current program reads can supply (the
+    /// smallest of them), or `None` when it reads no array.
+    fn vertex_limit(&self) -> Option<u64> {
+        let prog = self.current_program.and_then(|p| self.programs.get(&p))?;
+        let mut limit: Option<u64> = None;
+        for &loc in prog.attrib_locs.values() {
+            let Some(a) = self.attribs.get(loc as usize).filter(|a| a.enabled) else { continue };
+            let len = a.buffer.and_then(|b| self.buffers.get(&b)).map_or(0, |b| b.len()) as u64;
+            let comp = match a.data_type {
+                gl::BYTE | gl::UNSIGNED_BYTE => 1u64,
+                gl::SHORT | gl::UNSIGNED_SHORT => 2,
+                _ => 4,
+            };
+            let elem = comp * a.size.max(1) as u64;
+            let stride = if a.stride == 0 { elem } else { a.stride as u64 };
+            let offset = a.offset as u64;
+            let n = if len < offset.saturating_add(elem) { 0 } else { (len - offset - elem) / stride + 1 };
+            limit = Some(limit.map_or(n, |l| l.min(n)));
+        }
+        limit
     }
 
     fn draw_indexed(&mut self, mode: GLenum, indices: &[u32]) {
@@ -1162,7 +1228,9 @@ impl WebGlContext {
         } else {
             binding.stride as usize
         };
-        let base = binding.offset + vertex_idx * stride;
+        let Some(base) = vertex_idx.checked_mul(stride).and_then(|o| o.checked_add(binding.offset)) else {
+            return binding.generic_val;
+        };
         let mut out = [0.0, 0.0, 0.0, 1.0];
         for (c, slot) in out.iter_mut().enumerate().take((binding.size as usize).min(4)) {
             let p = base + c * comp_bytes;
@@ -1194,7 +1262,9 @@ impl WebGlContext {
 
     /// Reads an RGBA8 rectangle from the currently bound framebuffer (bottom-up per OpenGL/WebGL spec).
     pub fn read_pixels(&self, x: GLint, y: GLint, width: GLsizei, height: GLsizei) -> Vec<u8> {
-        if width <= 0 || height <= 0 {
+        // A rectangle past the size limit cannot be backed by any page's buffer; refuse it
+        // instead of allocating width * height * 4 bytes.
+        if width <= 0 || height <= 0 || width as u32 > MAX_SIZE || height as u32 > MAX_SIZE {
             return Vec::new();
         }
         let (src_w, src_h, src_buf): (u32, u32, &[u8]) = if let Some(fbid) = self.bound_framebuffer
@@ -1210,13 +1280,13 @@ impl WebGlContext {
 
         let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
         for row in 0..height {
-            let sy = y + row;
-            if sy < 0 || sy >= src_h as i32 {
+            let sy = i64::from(y) + i64::from(row);
+            if sy < 0 || sy >= i64::from(src_h) {
                 continue;
             }
             for col in 0..width {
-                let sx = x + col;
-                if sx < 0 || sx >= src_w as i32 {
+                let sx = i64::from(x) + i64::from(col);
+                if sx < 0 || sx >= i64::from(src_w) {
                     continue;
                 }
                 let si = (sy as usize * src_w as usize + sx as usize) * 4;
@@ -1241,8 +1311,8 @@ impl WebGlContext {
     /// Returns numeric WebGL capability parameters.
     pub fn get_parameter_int(&self, pname: GLenum) -> Option<i32> {
         match pname {
-            gl::MAX_TEXTURE_SIZE => Some(4096),
-            gl::MAX_RENDERBUFFER_SIZE => Some(4096),
+            gl::MAX_TEXTURE_SIZE => Some(MAX_SIZE as i32),
+            gl::MAX_RENDERBUFFER_SIZE => Some(MAX_SIZE as i32),
             gl::MAX_VERTEX_ATTRIBS => Some(MAX_VERTEX_ATTRIBS as i32),
             gl::MAX_TEXTURE_IMAGE_UNITS => Some(MAX_TEXTURE_UNITS as i32),
             gl::MAX_COMBINED_TEXTURE_IMAGE_UNITS => Some(MAX_TEXTURE_UNITS as i32),

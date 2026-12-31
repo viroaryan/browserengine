@@ -263,3 +263,24 @@ Ranked crates by code lines per test: `nirvana_workers` (580), `nirvana_sw` (549
   export already handled 20,000 levels; a test keeps it so. `accname_edge_test.rs`
   (6 tests: labelledby cycles, several ids, hidden references, blank aria-label,
   wrapping labels, title fallback, depth).
+
+## Round 20: WebGL limits (nirvana_webgl)
+
+New `nirvana_webgl/tests/webgl_limits_test.rs` (7 tests). Before the fixes the test
+binary died with "memory allocation of 4000000000000000000 bytes failed".
+
+- **Drawing buffer size**: `WebGlContext::new`/`resize` allocated width x height x 4 for
+  whatever the page's canvas asked (`canvas.width = 1e9` kills the app). Now capped at
+  `MAX_SIZE` (4096, the advertised `MAX_TEXTURE_SIZE`); WebGL 1.0 §2.2 allows a smaller
+  drawing buffer, and `drawingBufferWidth/Height` in JS now report the real size
+  (`webgl_js_api_test.rs`).
+- **Out-of-range draws** (§6.6): `drawArrays` overflowed `first + count` and collected
+  `count` indices (8 GB at `i32::MAX`); `drawElements` reserved `count` up front and
+  overflowed `offset + i * size`. Both now check the vertex and index buffers and give
+  `INVALID_OPERATION`, including indices past the vertex data and unaligned offsets.
+- **Sizes and offsets**: `bufferSubData` overflowed `offset + len`; `texImage2D` and
+  `renderbufferStorage` over 4096 are `INVALID_VALUE`; `readPixels` with a rectangle over
+  the limit returns nothing instead of allocating it; vertex fetch uses checked math.
+- **Minified shaders** (`glsl_es.rs`): declarations were read a line at a time, so a
+  one-line shader lost every attribute, uniform and varying after the first statement.
+  Top-level statements are now split first; a one-line shader renders (test).
