@@ -11,6 +11,23 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `url_parse` | `nirvana_url::Url::parse` + `Url::join` |
 | `js_eval` | `priti12::parser::parse_script` + step-bounded `priti12::Vm::eval` |
 | `image_decode` | `nirvana_gfx::image::decode_image_with_animation` (PNG/JPEG/WebP/GIF/BMP/ICO/AVIF/JXL/TIFF) |
+| `js_parse` | `priti12::parser::parse_script` + `parse_module` (fast; `js_eval` runs a VM per input) |
+| `regexp` | `priti12::regexp::CompiledRegExp::compile` + `exec` (pattern, flags, subject) |
+| `lzma` | `priti12::intl::lzma::unpack` + `decode_raw` (the JS engine's in-house LZMA decoder) |
+| `font_parse` | `nirvana_font` web font unwrapping (WOFF/WOFF2), `Font::from_bytes`, shaping, rasterizing |
+| `media_containers` | `nirvana_media::mse::parse_box_headers` (MP4) + `parse_webm` |
+| `media_text` | HLS, DASH, WebVTT, SRT, TTML, codec strings |
+| `net_headers` | Set-Cookie, cookie/HTTP dates, Vary, CSP (1 and 3), HSTS, SRI, Accept-CH |
+| `net_binary` | HPACK, Huffman, DNS-over-HTTPS messages, zstd |
+| `http1_response` | the real HTTP/1 client (`nirvana_net::h1::read_response`) over a loopback socket |
+| `adblock_rules` | filter-list parsing, the blocking engine and cosmetic CSS |
+
+## CI
+
+`fuzz/smoke.sh 20` builds every target and runs each for 20 seconds; the `fuzz-smoke`
+job in `.github/workflows/ci.yml` runs it on every push and keeps crashing inputs as an
+artifact. A crash worth fixing becomes a test: copy the input to the crate's
+`tests/fixtures/fuzz/` and add it to that crate's `tests/fuzz_regressions_test.rs`.
 
 ## Usage
 

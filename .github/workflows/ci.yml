@@ -96,6 +96,44 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
           cargo clippy --target aarch64-linux-android -p nirvana_android --lib -- -D warnings
 
+      # The opt-in mimalloc allocator is C code, built by the NDK compiler: build and link
+      # the phone library with it once, so the feature can't rot unnoticed.
+      - name: Build for aarch64-linux-android with mimalloc
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          cargo build --release --target aarch64-linux-android -p nirvana_android --lib --features mimalloc
+
+  fuzz-smoke:
+    name: Fuzz smoke run (every parser and decoder)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          key: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # 20 seconds per target from an empty corpus: catches crashes that are easy to reach.
+      # Longer runs: fuzz/README.md.
+      - name: Run every fuzz target
+        run: fuzz/smoke.sh 20
+
+      - name: Keep crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+
   android:
     name: Android Kotlin & Unit Tests
     runs-on: ubuntu-latest
