@@ -454,7 +454,7 @@ pub struct PropIcEntry {
     /// Slot offset in `obj.slots` or `holder.slots`.
     pub slot: u16,
     /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add,
-    /// 5 = absent everywhere on the chain.
+    /// 5 = absent everywhere on the chain, 6 = proto data hit on a dictionary-mode holder.
     pub kind: u8,
 }
 
@@ -474,7 +474,7 @@ impl PropIc {
         if shape == 0 {
             return;
         }
-        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION || entry.kind == PROP_IC_ABSENT;
+        let check_proto = matches!(entry.kind, PROP_IC_PROTO | PROP_IC_TRANSITION | PROP_IC_ABSENT | PROP_IC_PROTO_DICT);
         for i in 0..PROP_IC_CAP {
             let s = self.shapes[i].get();
             if s == 0 {
@@ -497,6 +497,10 @@ impl PropIc {
 pub const PROP_IC_OWN_WRITABLE: u8 = 1;
 pub const PROP_IC_OWN_READONLY: u8 = 2;
 pub const PROP_IC_PROTO: u8 = 3;
+/// A data property found on a dictionary-mode prototype (one with more properties than a
+/// shape holds, like a big class prototype): `aux` is the holder, `slot` the entry's index
+/// in its property map. Valid while `proto_epoch` holds, as for `PROP_IC_PROTO`.
+pub const PROP_IC_PROTO_DICT: u8 = 6;
 pub const PROP_IC_TRANSITION: u8 = 4;
 /// A read that finds nothing: the receiver's shape lacks the key and so does every object on
 /// its prototype chain, as of `epoch`. Only plain objects, arrays and functions qualify.
@@ -592,6 +596,9 @@ pub struct FunctionCode {
     /// argument, local, `this` and constant loads plus element reads, then `Return`. Calls run
     /// them without a frame when every element read hits a dense array (see `Vm::try_elem_leaf`).
     pub elem_leaf: bool,
+    /// Whether the code reads its `this` (0 = not computed yet, 1 = yes, 2 = no); see
+    /// [`FunctionCode::reads_this`].
+    pub reads_this: Cell<u8>,
     /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
@@ -659,6 +666,7 @@ impl FunctionCode {
             leaf_max_arg: self.leaf_max_arg,
             leaf_max_stack: self.leaf_max_stack,
             elem_leaf: self.elem_leaf,
+            reads_this: Cell::new(self.reads_this.get()),
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
             cols: self.cols.clone(),
@@ -670,6 +678,38 @@ impl FunctionCode {
             jit: crate::jit::JitSlot::default(),
             source_text: self.source_text.clone(),
         })
+    }
+
+    /// Whether running this code can observe its `this` value: a `this` or `super`
+    /// expression, a direct `eval`, or an arrow function (which sees the enclosing `this`).
+    /// A sloppy-mode call skips ToObject of `this` when nothing can read it.
+    pub fn reads_this(&self) -> bool {
+        match self.reads_this.get() {
+            1 => true,
+            2 => false,
+            _ => {
+                let r = self.code.iter().any(|op| match op {
+                    Op::This
+                    | Op::ThisGetProp(_)
+                    | Op::ThisGetMethod(_)
+                    | Op::ThisSetPropLocal { .. }
+                    | Op::BindThis
+                    | Op::GetSuperProp(_)
+                    | Op::SetSuperProp(_)
+                    | Op::SuperElemRef(_)
+                    | Op::GetSuperRef
+                    | Op::SetSuperRef
+                    | Op::SuperCall(_)
+                    | Op::SuperCallSpread
+                    | Op::DirectEval { .. }
+                    | Op::DirectEvalSpread { .. } => true,
+                    Op::Closure(i) => self.functions.get(*i as usize).is_none_or(|f| f.is_arrow),
+                    _ => false,
+                });
+                self.reads_this.set(if r { 1 } else { 2 });
+                r
+            }
+        }
     }
 
     /// The source text of this function (`Function.prototype.toString`), if it has one.

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::bigint::BigInt;
 use crate::bytecode::{
-    FunctionCode, Op, PROP_IC_ABSENT, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_TRANSITION,
+    FunctionCode, Op, PROP_IC_ABSENT, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_PROTO_DICT, PROP_IC_TRANSITION,
     PropIcEntry,
 };
 use crate::heap::*;
@@ -168,7 +168,12 @@ struct Frame {
     base: usize,
     this: Val,
     ctx: Option<CtxRef>,
+    /// The call's arguments, unless `stack_argc` says they sit on the operand stack.
     args: Vec<Val>,
+    /// When set, the arguments are `stack[base - argc..base]`, left where the caller
+    /// pushed them (`args` is empty), and the callee and `this` the caller pushed sit just
+    /// below them: returning truncates the stack to `base - argc - 2`.
+    stack_argc: Option<u32>,
     callee: Option<ObjRef>,
     home: Option<ObjRef>,
     new_target: Option<ObjRef>,
@@ -1256,6 +1261,7 @@ impl Vm {
             this,
             ctx,
             args,
+            stack_argc: None,
             callee,
             home,
             new_target,
@@ -1267,6 +1273,74 @@ impl Vm {
             saved_realm,
         });
         Ok(())
+    }
+
+    /// A frame for a plain script function called by `Op::Call`, whose `argc` arguments
+    /// stay on the operand stack where the caller pushed them (above the callee and
+    /// `this`), so the call moves no values.
+    #[allow(clippy::too_many_arguments)]
+    fn push_frame_stack_args(
+        &mut self,
+        code: Rc<FunctionCode>,
+        ctx: Option<CtxRef>,
+        this: Val,
+        argc: u32,
+        callee: ObjRef,
+        home: Option<ObjRef>,
+        new_target: Option<ObjRef>,
+    ) -> Result<(), Val> {
+        if self.frames.len() >= MAX_FRAMES {
+            return Err(self.range_error_v("Maximum call stack size exceeded"));
+        }
+        self.ticks += 1;
+        if self.ticks & 255 == 0 {
+            self.check_budget_v()?;
+        }
+        let base = self.stack.len();
+        self.stack.resize(base + code.nlocals as usize, Val::Undefined);
+        let saved_realm = self.heap.cur_realm;
+        let r = self.heap.get(callee).realm;
+        if r != saved_realm {
+            self.enter_realm(r);
+        }
+        self.frames.push(Frame {
+            code,
+            ip: 0,
+            base,
+            this,
+            ctx,
+            args: Vec::new(),
+            stack_argc: Some(argc),
+            callee: Some(callee),
+            home,
+            new_target,
+            this_cell: None,
+            handlers: Vec::new(),
+            construct: None,
+            generator: None,
+            stop: false,
+            saved_realm,
+        });
+        Ok(())
+    }
+
+    /// The arguments frame `fi` was called with.
+    #[inline]
+    fn frame_args(&self, fi: usize) -> &[Val] {
+        let f = &self.frames[fi];
+        match f.stack_argc {
+            None => &f.args,
+            Some(n) => &self.stack[f.base - n as usize..f.base],
+        }
+    }
+
+    /// Where the operand stack goes back to when frame `f` leaves.
+    #[inline]
+    fn frame_pop_to(f: &Frame) -> usize {
+        match f.stack_argc {
+            None => f.base,
+            Some(n) => f.base - n as usize - 2,
+        }
     }
 
     /// Makes realm `id` the current realm: its intrinsics, global object and global
@@ -1414,21 +1488,55 @@ impl Vm {
     /// Follows a chain of bound functions to its final target: returns that target,
     /// the innermost bound `this`, and the bound arguments of every layer (innermost
     /// first) followed by `args`.
-    fn unwrap_bound_chain(&self, f: ObjRef, args: Vec<Val>) -> (ObjRef, Val, Vec<Val>) {
-        let mut layers: Vec<&[Val]> = Vec::new();
+    fn unwrap_bound_chain(&mut self, f: ObjRef, args: Vec<Val>) -> (ObjRef, Val, Vec<Val>) {
         let mut this = Val::Undefined;
         let mut cur = f;
+        let mut depth = 0usize;
+        let mut extra = 0usize;
         while let ObjectKind::Bound { target, this: t, args: a } = &self.heap.get(cur).kind {
-            layers.push(a);
+            extra += a.len();
             this = t.clone();
             cur = *target;
+            depth += 1;
         }
-        let extra: usize = layers.iter().map(|l| l.len()).sum();
-        let mut all = Vec::with_capacity(extra + args.len());
-        for l in layers.iter().rev() {
-            all.extend_from_slice(l);
+        // `fn.bind(obj)` with no bound arguments: the call's own argument list stands.
+        if extra == 0 {
+            return (cur, this, args);
         }
-        all.extend(args);
+        let mut all = self.take_args_buf(extra + args.len());
+        if depth > 4 {
+            // A long chain: gather the layers once (a walk per layer would be quadratic).
+            let mut layers: Vec<ObjRef> = Vec::with_capacity(depth);
+            let mut layer = f;
+            while let ObjectKind::Bound { target, .. } = &self.heap.get(layer).kind {
+                layers.push(layer);
+                layer = *target;
+            }
+            for &l in layers.iter().rev() {
+                if let ObjectKind::Bound { args: a, .. } = &self.heap.get(l).kind {
+                    all.extend_from_slice(a);
+                }
+            }
+            let mut args = args;
+            all.append(&mut args);
+            self.recycle_args(args);
+            return (cur, this, all);
+        }
+        // The innermost layer's arguments come first: walk from the outside `d` steps in.
+        for d in (0..depth).rev() {
+            let mut layer = f;
+            for _ in 0..d {
+                if let ObjectKind::Bound { target, .. } = &self.heap.get(layer).kind {
+                    layer = *target;
+                }
+            }
+            if let ObjectKind::Bound { args: a, .. } = &self.heap.get(layer).kind {
+                all.extend_from_slice(a);
+            }
+        }
+        let mut args = args;
+        all.append(&mut args);
+        self.recycle_args(args);
         (cur, this, all)
     }
 
@@ -1465,7 +1573,7 @@ impl Vm {
                 let home = *home;
                 let this = match lexical_this {
                     Some(t) => t.clone(),
-                    None if !code.strict && !matches!(this, Val::Object(_)) => self.sloppy_this(f, this)?,
+                    None if !code.strict && !matches!(this, Val::Object(_)) && code.reads_this() => self.sloppy_this(f, this)?,
                     None => this,
                 };
                 if !code.jit.rejected()
@@ -1901,7 +2009,7 @@ impl Vm {
         }
         let eff_this = match lexical_this {
             Some(t) => t.clone(),
-            None if !code.strict && !matches!(this_arg, Val::Object(_)) => {
+            None if !code.strict && !matches!(this_arg, Val::Object(_)) && code.reads_this() => {
                 // Primitives need boxing and other realms their own global: slow path.
                 if !this_arg.is_nullish() || self.heap.get(f_obj).realm != self.heap.cur_realm {
                     return None;
@@ -3267,7 +3375,7 @@ impl Vm {
                 }
                 let mut f = self.frames.pop().expect("frame");
                 self.restore_realm(f.saved_realm);
-                self.stack.truncate(f.base);
+                self.stack.truncate(Self::frame_pop_to(&f));
                 if f.args.capacity() > 0 && self.args_pool.len() < 64 {
                     f.args.clear();
                     self.args_pool.push(f.args);
@@ -3307,6 +3415,11 @@ impl Vm {
         let mut args = self.args_pool.pop().unwrap_or_else(|| Vec::with_capacity(argc));
         args.extend(self.stack.drain(at..));
         args
+    }
+
+    /// Returns a buffer from [`Vm::take_args_buf`] to the pool.
+    pub(crate) fn recycle_buf(&mut self, buf: Vec<Val>) {
+        self.recycle_args(buf);
     }
 
     fn recycle_args(&mut self, mut args: Vec<Val>) {
@@ -3365,6 +3478,8 @@ impl Vm {
 
     fn suspend_current_frame(&mut self) -> (Option<ObjRef>, Option<ObjRef>, Option<ObjRef>, bool) {
         let frame = self.frames.pop().expect("frame");
+        // Generator and async bodies always own their arguments.
+        debug_assert!(frame.stack_argc.is_none());
         self.restore_realm(frame.saved_realm);
         let handlers = frame
             .handlers
@@ -3644,6 +3759,7 @@ impl Vm {
             this: sf.this,
             ctx: sf.ctx,
             args: sf.args,
+            stack_argc: None,
             callee: sf.callee,
             home: sf.home,
             new_target: sf.new_target,
@@ -4483,7 +4599,7 @@ impl Vm {
                     self.heap.ctx_mut(c).slots[i as usize] = Val::Undefined;
                 }
                 Op::ArgToCtx { arg, slot } => {
-                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    let v = self.frame_args(fi).get(arg as usize).cloned().unwrap_or(Val::Undefined);
                     let c = self.ctx_at(self.frames[fi].ctx, 0);
                     self.heap.ctx_mut(c).slots[slot as usize] = v;
                 }
@@ -4527,7 +4643,7 @@ impl Vm {
                     }
                 }
                 Op::LoadArg(i) => {
-                    let v = self.frames[fi].args.get(i as usize).cloned().unwrap_or(Val::Undefined);
+                    let v = self.frame_args(fi).get(i as usize).cloned().unwrap_or(Val::Undefined);
                     self.stack.push(v);
                 }
                 Op::Callee => {
@@ -4614,7 +4730,7 @@ impl Vm {
                     self.stack.push(t);
                 }
                 Op::ArgToLocal { arg, slot } => {
-                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    let v = self.frame_args(fi).get(arg as usize).cloned().unwrap_or(Val::Undefined);
                     self.stack[base + slot as usize] = v;
                 }
                 Op::EqNull | Op::NotEqNull => {
@@ -5063,6 +5179,37 @@ impl Vm {
                         self.stack.push(v);
                         continue;
                     }
+                    // A plain script function the JIT has passed over: its frame takes the
+                    // arguments where they are, above the callee and `this`.
+                    if let Val::Object(f) = &self.stack[at - 2]
+                        && let ObjectKind::Closure { code: fc, ctx, this: lexical_this, home, arrow_env, .. } =
+                            &self.heap.get(*f).kind
+                        && (fc.jit.rejected() || !crate::jit::enabled())
+                        && !fc.is_class_constructor
+                        && !fc.is_async
+                        && !fc.is_generator
+                        && !fc.elem_leaf
+                        && (lexical_this.is_some() || fc.strict || matches!(self.stack[at - 1], Val::Object(_)) || !fc.reads_this())
+                    {
+                        let f = *f;
+                        let code = Rc::clone(fc);
+                        let ctx = *ctx;
+                        let home = *home;
+                        let arrow_env = *arrow_env;
+                        let this = match lexical_this {
+                            Some(t) => t.clone(),
+                            None => self.stack[at - 1].clone(),
+                        };
+                        let (arrow_nt, arrow_cell) = self.split_arrow_env(arrow_env);
+                        self.frames[fi].ip = ip;
+                        tri!(self.push_frame_stack_args(code, ctx, this, argc, f, home, arrow_nt));
+                        if arrow_cell.is_some()
+                            && let Some(fr) = self.frames.last_mut()
+                        {
+                            fr.this_cell = arrow_cell;
+                        }
+                        return Ok(StepOutcome::SwitchFrame);
+                    }
                     let args = self.take_call_args(argc as usize);
                     let this = pop!();
                     let callee = pop!();
@@ -5082,7 +5229,7 @@ impl Vm {
                     // Read what the caller needs, then drop the frame in place (no move).
                     let frame = &mut self.frames[fi];
                     let saved_realm = frame.saved_realm;
-                    let frame_base = frame.base;
+                    let frame_base = Self::frame_pop_to(frame);
                     let stop = frame.stop;
                     let construct = frame.construct;
                     let generator = frame.generator;
@@ -5619,11 +5766,12 @@ impl Vm {
         let strict = self.frames[fi].code.strict;
         let callee = self.frames[fi].callee;
         let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
-        let len = self.frames[fi].args.len();
+        let len = self.frame_args(fi).len();
         let cached = if len < ARGS_SHAPE_MAX { self.args_shapes[kind][len] } else { 0 };
         if cached != 0 {
             let mut slots = Vec::with_capacity(len + 2);
-            slots.extend(self.frames[fi].args.iter().cloned().map(Slot::Data));
+            let a: Vec<Val> = self.frame_args(fi).to_vec();
+            slots.extend(a.into_iter().map(Slot::Data));
             slots.push(Slot::Data(Val::Number(len as f64)));
             if strict {
                 let t = self.realm.throw_type_error;
@@ -5638,7 +5786,7 @@ impl Vm {
             obj.insert_sym(self.realm.sym_iterator, Property::hidden(Val::Object(self.realm.array_values)));
             return self.heap.alloc(obj);
         }
-        let args = self.frames[fi].args.clone();
+        let args = self.frame_args(fi).to_vec();
         let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
         obj.is_arguments = true;
         let o = self.heap.alloc(obj);
@@ -5743,6 +5891,13 @@ impl Vm {
                     && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
                 {
                     return Some(v.clone());
+                } else if e.kind == PROP_IC_PROTO_DICT
+                    && e.epoch == self.heap.proto_epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    && let Some(d) = &self.heap.get(ObjRef(e.aux)).dict
+                    && let Some((_, Property { slot: Slot::Data(v), .. })) = d.entry_at(e.slot as usize)
+                {
+                    return Some(v.clone());
                 } else if e.kind == PROP_IC_ABSENT
                     && e.epoch == self.heap.proto_epoch
                     && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
@@ -5763,13 +5918,25 @@ impl Vm {
             _ => "",
         };
         if let Val::Number(_) = obj {
-            if let Some(v) = self.num_prop_ic_get(code, ic_idx) {
+            let np = self.realm.number_proto;
+            if let Some(v) = self.prim_prop_ic_get(code, ic_idx, NUM_PSEUDO_SHAPE, np) {
                 return Ok(v);
             }
             let val = self.get_v(obj, key)?;
             if key != "length" && array_index(key).is_none() {
-                self.cache_number_prop(code, ic_idx, key, &val);
+                self.cache_prim_prop(code, ic_idx, key, &val, NUM_PSEUDO_SHAPE, np);
             }
+            return Ok(val);
+        }
+        // A string's own properties are its length and indices; anything else comes from
+        // `String.prototype`, cached like a number's properties.
+        if obj.is_str() && key != "length" && array_index(key).is_none() {
+            let sp = self.realm.string_proto;
+            if let Some(v) = self.prim_prop_ic_get(code, ic_idx, STR_PSEUDO_SHAPE, sp) {
+                return Ok(v);
+            }
+            let val = self.get_v(obj, key)?;
+            self.cache_prim_prop(code, ic_idx, key, &val, STR_PSEUDO_SHAPE, sp);
             return Ok(val);
         }
         let val = self.get_v(obj, key)?;
@@ -5801,6 +5968,27 @@ impl Vm {
                     let mut cur = self.heap.get(r).proto;
                     while let Some(h) = cur {
                         let h_shape = self.heap.get(h).shape;
+                        // A big prototype in dictionary mode: cache the entry's index.
+                        if h_shape == DICT_SHAPE
+                            && let Some(d) = &self.heap.get(h).dict
+                            && let Some(i) = d.position(key)
+                            && i <= u16::MAX as usize
+                            && matches!(d.entry_at(i), Some((_, Property { slot: Slot::Data(_), .. })))
+                            && matches!(self.heap.get(h).kind, ObjectKind::Ordinary | ObjectKind::Closure { .. })
+                            && let Some(ic) = code.prop_ic.get(ic_idx)
+                        {
+                            ic.insert(
+                                recv_shape.0,
+                                PropIcEntry {
+                                    proto: recv_proto,
+                                    aux: h.0,
+                                    epoch: self.heap.proto_epoch,
+                                    slot: i as u16,
+                                    kind: PROP_IC_PROTO_DICT,
+                                },
+                            );
+                            break;
+                        }
                         if h_shape != DICT_SHAPE
                             && let Some((slot_idx, _, Slot::Data(_))) = self.heap.get_prop_slot(h, key)
                             && slot_idx <= u16::MAX as u32
@@ -5842,13 +6030,14 @@ impl Vm {
         Ok(val)
     }
 
-    /// Cached read of a named property on a number primitive, which looks it up from the
-    /// realm's `Number.prototype`: a data property found on that chain, or a known absence.
-    fn num_prop_ic_get(&self, code: &FunctionCode, ic_idx: usize) -> Option<Val> {
+    /// Cached read of a named property on a number or string primitive (`pseudo` tells
+    /// which), which looks it up from the realm's prototype `proto`: a data property found
+    /// on that chain, or a known absence.
+    fn prim_prop_ic_get(&self, code: &FunctionCode, ic_idx: usize, pseudo: u32, proto: ObjRef) -> Option<Val> {
         let ic = code.prop_ic.get(ic_idx)?;
-        let np = self.realm.number_proto.0;
+        let np = proto.0;
         for k in 0..PROP_IC_CAP {
-            if ic.shapes[k].get() == NUM_PSEUDO_SHAPE {
+            if ic.shapes[k].get() == pseudo {
                 let e = ic.entries[k].get();
                 if e.epoch != self.heap.proto_epoch || e.proto != np {
                     continue;
@@ -5868,9 +6057,9 @@ impl Vm {
 
     /// Records in the IC where a number's property `key` (not `length` or an index) was found,
     /// valid while `Number.prototype` stays the realm's and `heap.proto_epoch` holds.
-    fn cache_number_prop(&mut self, code: &FunctionCode, ic_idx: usize, key: &str, val: &Val) {
-        let np = self.realm.number_proto;
-        // Changes to `Number.prototype` must move the epoch like any other prototype's.
+    fn cache_prim_prop(&mut self, code: &FunctionCode, ic_idx: usize, key: &str, val: &Val, pseudo: u32, np: ObjRef) {
+        // Changes to `Number.prototype` / `String.prototype` must move the epoch like any
+        // other prototype's.
         self.heap.get_mut(np).is_proto = true;
         let epoch = self.heap.proto_epoch;
         let mut cur = Some(np);
@@ -5886,7 +6075,7 @@ impl Vm {
             {
                 if let Some(ic) = code.prop_ic.get(ic_idx) {
                     ic.insert(
-                        NUM_PSEUDO_SHAPE,
+                        pseudo,
                         PropIcEntry { proto: np.0, aux: h.0, epoch, slot: slot_idx as u16, kind: PROP_IC_PROTO },
                     );
                 }
@@ -5901,7 +6090,7 @@ impl Vm {
             && self.absent_on_chain(np, key)
             && let Some(ic) = code.prop_ic.get(ic_idx)
         {
-            ic.insert(NUM_PSEUDO_SHAPE, PropIcEntry { proto: np.0, aux: 0, epoch, slot: 0, kind: PROP_IC_ABSENT });
+            ic.insert(pseudo, PropIcEntry { proto: np.0, aux: 0, epoch, slot: 0, kind: PROP_IC_ABSENT });
         }
     }
 
@@ -7124,7 +7313,7 @@ impl Vm {
                 self.stack.push(v);
             }
             Op::RestArgs(i) => {
-                let rest: Vec<Val> = self.frames[fi].args.iter().skip(i as usize).cloned().collect();
+                let rest: Vec<Val> = self.frame_args(fi).iter().skip(i as usize).cloned().collect();
                 let a = self.new_array_v(rest);
                 self.stack.push(a);
             }
@@ -7155,7 +7344,7 @@ impl Vm {
                 }
             }
             Op::MapArgParam(index, slot) => {
-                if (index as usize) < self.frames[fi].args.len()
+                if (index as usize) < self.frame_args(fi).len()
                     && let Some(Val::Object(o)) = self.stack.last()
                 {
                     let o = *o;
@@ -7497,9 +7686,17 @@ impl Vm {
                     _ => false,
                 };
                 let (callee, this, args) = if intrinsic_apply && self.is_callable_v(&func) {
-                    let n = self.frames[fi].args.len();
+                    let n = self.frame_args(fi).len();
                     let mut args = self.args_pool.pop().unwrap_or_else(|| Vec::with_capacity(n));
-                    args.extend(self.frames[fi].args.iter().cloned());
+                    let lo = match self.frames[fi].stack_argc {
+                        Some(c) => self.frames[fi].base - c as usize,
+                        None => usize::MAX,
+                    };
+                    if lo == usize::MAX {
+                        args.extend(self.frames[fi].args.iter().cloned());
+                    } else {
+                        args.extend(self.stack[lo..lo + n].iter().cloned());
+                    }
                     (func, this_arg, args)
                 } else {
                     // Not the intrinsic `apply` (or a non-callable receiver, whose TypeError
@@ -8003,6 +8200,7 @@ impl Vm {
                     None => default_proto,
                 };
                 let frame = self.frames.pop().expect("frame");
+                debug_assert!(frame.stack_argc.is_none());
                 self.restore_realm(frame.saved_realm);
                 let stop = frame.stop;
                 let saved_stack: Vec<Val> = self.stack.drain(frame.base..).collect();
@@ -12346,6 +12544,8 @@ const STR_INFO_SLOTS: usize = 16;
 pub(crate) const STR_INFO_MIN_LEN: usize = 48;
 /// IC key for property reads on number primitives (no real shape id gets this large).
 const NUM_PSEUDO_SHAPE: u32 = u32::MAX - 1;
+/// The inline-cache shape id that stands for any string primitive.
+const STR_PSEUDO_SHAPE: u32 = u32::MAX - 2;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StrInfo {

@@ -204,6 +204,30 @@ impl CharSet {
     /// Adds every case-insensitive equivalent of every member, using the orbit table
     /// for the active mode. The result is closed under case equivalence.
     pub fn close_over_case(&mut self, unicode: bool) {
+        // A few members (a literal character, a short class): follow each one's orbit with
+        // binary searches instead of a pass over the whole table per character.
+        if self.len() <= 32 {
+            let members: Vec<u32> = self.ranges.iter().flat_map(|&(a, b)| a..=b).collect();
+            for c in members {
+                let mut x = fold_next(c, unicode);
+                let mut steps = 0;
+                while x != c && steps < 8 {
+                    self.add(x);
+                    x = fold_next(x, unicode);
+                    steps += 1;
+                }
+                if x != c {
+                    // Not a short cycle: fall back to the full closure for this set.
+                    self.close_over_case_full(unicode);
+                    return;
+                }
+            }
+            return;
+        }
+        self.close_over_case_full(unicode);
+    }
+
+    fn close_over_case_full(&mut self, unicode: bool) {
         let table = fold_table(unicode);
         let mut extra = CharSet::new();
         for &(a, b) in table {
@@ -417,5 +441,29 @@ mod tests {
         assert!(s.contains(u32::from(b'K')) && !s.contains(0x212A));
         assert_eq!(canonical(0x17F, true), canonical(u32::from(b's'), true));
         assert_ne!(canonical(0x17F, false), canonical(u32::from(b's'), false));
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    /// The orbit walk for small sets gives the same closure as the whole-table pass.
+    #[test]
+    fn small_set_closure_matches_full_pass() {
+        for unicode in [false, true] {
+            for c in 0..0x1_F000u32 {
+                let mut a = CharSet::single(c);
+                a.close_over_case(unicode);
+                let mut b = CharSet::single(c);
+                b.close_over_case_full(unicode);
+                assert_eq!(a.ranges(), b.ranges(), "code point {c:#x}, unicode {unicode}");
+            }
+            let mut a = CharSet::range(0x41, 0x5a);
+            a.close_over_case(unicode);
+            let mut b = CharSet::range(0x41, 0x5a);
+            b.close_over_case_full(unicode);
+            assert_eq!(a.ranges(), b.ranges());
+        }
     }
 }

@@ -1498,57 +1498,62 @@ fn each_pure_dense(
 ) -> Result<(), Val> {
     if !need_elem && code.leaf_max_arg <= 1 {
         let mut i = 0usize;
-        let mut local_out: [Option<Val>; 64] = [const { None }; 64];
-        while i < n {
-            vm.native_tick()?;
-            let end = (i + 1024).min(n);
-            while i < end {
-                let chunk_end = (i + 64).min(end);
-                let mut chunk_len = 0usize;
-                let mut stateless_ok = false;
-                if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-                    let avail_end = chunk_end.min(el.len());
-                    if avail_end == chunk_end {
-                        stateless_ok = true;
-                        chunk_len = avail_end - i;
-                        for (off, item) in el[i..avail_end].iter().enumerate() {
-                            if matches!(item, Val::Empty) {
-                                // A hole may be filled by an accessor or the prototype
-                                // chain: the per-element loop below does the full lookup.
-                                stateless_ok = false;
-                                break;
-                            }
-                            if let Some(res) = eval_stateless_elem(code, item) {
-                                local_out[off] = Some(res);
-                            } else {
-                                stateless_ok = false;
-                                break;
+        // Results of one chunk, computed while the array is borrowed. A pooled buffer: a
+        // fixed 64-entry array cost a fill and a 64-slot drop on every call, even for one
+        // element.
+        let mut local_out = vm.take_args_buf(n.min(64));
+        let r = (|| {
+            while i < n {
+                vm.native_tick()?;
+                let end = (i + 1024).min(n);
+                while i < end {
+                    let chunk_end = (i + 64).min(end);
+                    let mut stateless_ok = false;
+                    local_out.clear();
+                    if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+                        let avail_end = chunk_end.min(el.len());
+                        if avail_end == chunk_end {
+                            stateless_ok = true;
+                            for item in &el[i..avail_end] {
+                                if matches!(item, Val::Empty) {
+                                    // A hole may be filled by an accessor or the prototype
+                                    // chain: the per-element loop below does the full lookup.
+                                    stateless_ok = false;
+                                    break;
+                                }
+                                if let Some(res) = eval_stateless_elem(code, item) {
+                                    local_out.push(res);
+                                } else {
+                                    stateless_ok = false;
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                if !stateless_ok {
-                    break;
-                }
-                for (off, slot) in local_out[..chunk_len].iter_mut().enumerate() {
-                    if let Some(res) = slot.take()
-                        && !visit(vm, i + off, Val::Undefined, res)?
-                    {
-                        return Ok(());
+                    if !stateless_ok {
+                        break;
                     }
-                }
-                i = chunk_end;
-            }
-            while i < end {
-                if let Some(v) = elem(vm, o, i)? {
-                    let r = call_pure_leaf_elem(vm, code, v, i, o)?;
-                    if !visit(vm, i, Val::Undefined, r)? {
-                        return Ok(());
+                    for (off, res) in local_out.drain(..).enumerate() {
+                        if !visit(vm, i + off, Val::Undefined, res)? {
+                            return Ok(false);
+                        }
                     }
+                    i = chunk_end;
                 }
-                i += 1;
+                while i < end {
+                    if let Some(v) = elem(vm, o, i)? {
+                        let r = call_pure_leaf_elem(vm, code, v, i, o)?;
+                        if !visit(vm, i, Val::Undefined, r)? {
+                            return Ok(false);
+                        }
+                    }
+                    i += 1;
+                }
             }
-        }
+            Ok(true)
+        })();
+        vm.recycle_buf(local_out);
+        r?;
         return Ok(());
     }
     for i in 0..n {
