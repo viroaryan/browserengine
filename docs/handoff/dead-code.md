@@ -332,6 +332,23 @@ Tests: nirvana_android/tests/visual_viewport_test.rs (1), nirvana_js/tests/xhr_u
   dispatched on the element by id, not by scanning `querySelectorAll('img')`.
 Tests: nirvana_js/tests/selection_modify_test.rs (2), nirvana_android/tests/image_lifecycle_test.rs (1).
 
+## Round 21 (Dec 31)
+- Text tracks were fake (`textTracks` an empty array, `addTextTrack` a dead object).
+  `media_prelude.js` now has TextTrack, TextTrackList, TextTrackCue/VTTCue,
+  TextTrackCueList, and `<track>` elements (kind, srclang, label, default, readyState,
+  track) that fetch and parse WebVTT (ids, timings, align/line/position/size/vertical,
+  NOTE/STYLE/REGION skipped) when their track is not disabled, firing `load` / `error`.
+  Active cues follow `currentTime` at each timeupdate/seeked: `enter` / `exit` on cues,
+  `cuechange` on the track and the `<track>`, `pauseOnExit`. The native player does not
+  draw the subtitles yet (the app's player would need the track URL).
+- Removed the dead media stubs in dom_prelude (play/pause/load/canPlayType/paused/... ):
+  media_prelude.js defines every one of them.
+- `showPicker()`: NotAllowedError without a tap, InvalidStateError when not mutable; a
+  `select.showPicker()` from a tap opens the app's select picker
+  (`JsRuntime::take_select_picker_request`, read in `handle_click`).
+- Found: the app has no file chooser, so `input type=file` cannot get a file. Next.
+Tests: nirvana_js/tests/text_tracks_test.rs (2), select_picker_test.rs (+1).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

@@ -309,6 +309,17 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaPointerCapture", Value::Object(cap));
 
+    // __nirvanaRequestSelectPicker(select): `select.showPicker()` asks the app to open
+    // the select's picker (the engine takes it with the tap that allowed it).
+    let h = handle.clone();
+    let req_picker = host_fn(vm, "__nirvanaRequestSelectPicker", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            h.select_picker_request.set(Some(id));
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaRequestSelectPicker", Value::Object(req_picker));
+
     // __nirvanaUserActivation() -> [isActive, hasBeenActive]
     let h = handle.clone();
     let activation = host_fn(vm, "__nirvanaUserActivation", 0, move |vm, _this, _args, _| {

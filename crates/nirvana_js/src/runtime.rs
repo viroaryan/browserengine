@@ -533,6 +533,11 @@ impl JsRuntime {
         })
     }
 
+    /// The `<select>` whose `showPicker()` the page called since the last call.
+    pub fn take_select_picker_request(&self) -> Option<NodeId> {
+        self.dom_handle.as_ref().and_then(|h| h.select_picker_request.take())
+    }
+
     /// A finger went down: the pointer is active (pointer id 1) and nothing captures it.
     pub fn begin_pointer(&self) {
         if let Some(h) = self.dom_handle.as_ref() {

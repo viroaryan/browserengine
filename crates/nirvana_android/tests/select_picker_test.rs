@@ -61,3 +61,23 @@ fn disabled_select_and_cancel_open_nothing() {
     assert!(!engine.choose_select_options(&[2]), "a cancelled picker takes no pick");
     assert_eq!(js(&mut engine, "s.value + '|' + log.length"), "a|0");
 }
+
+#[test]
+fn show_picker_opens_it_only_from_a_tap() {
+    let mut engine = NirvanaEngine::new(400, 300);
+    engine.load_html(
+        r#"<!DOCTYPE html><body style="margin:0"><button id=b style="display:block;width:200px;height:40px">pick</button>
+        <select id=s2><option>one</option><option>two</option></select><script>
+        var err = '';
+        try { document.getElementById('s2').showPicker(); } catch (e) { err = e.name; }
+        document.getElementById('b').addEventListener('click', function () { document.getElementById('s2').showPicker(); });
+        </script></body>"#,
+        None,
+    );
+    engine.render();
+    assert_eq!(engine.evaluate_js("err").unwrap().trim_matches('"'), "NotAllowedError", "no tap, no picker");
+    assert!(engine.take_select_picker().is_none());
+    engine.handle_click(50.0, 20.0);
+    let json = engine.take_select_picker().expect("a tap that calls showPicker opens the picker");
+    assert!(json.contains("\"label\":\"two\""), "{json}");
+}

@@ -567,4 +567,283 @@
     if (el) { try { el.play(); } catch (e) {} }
     return !!el;
   });
+
+  // ---- Text tracks (HTML §4.8.11.11) ---------------------------------------------------
+  // Subtitles, captions, chapters and metadata for script: TextTrack, cue lists, VTTCue,
+  // <track> elements loading WebVTT, and active cues that follow currentTime with
+  // `enter` / `exit` / `cuechange`.
+  function fireCancel(target, type) { fire(target, type); }
+  function TextTrackCue() { throw new TypeError('Illegal constructor'); }
+  TextTrackCue.prototype = Object.create(ET.prototype, { constructor: { value: TextTrackCue, writable: true, configurable: true } });
+  g.TextTrackCue = TextTrackCue;
+  function VTTCue(startTime, endTime, text) {
+    if (!(this instanceof VTTCue)) throw new TypeError("Failed to construct 'VTTCue': Please use the 'new' operator.");
+    if (arguments.length < 3) throw new TypeError("Failed to construct 'VTTCue': 3 arguments required.");
+    def(this, '_track', null);
+    this.id = '';
+    this.startTime = +startTime;
+    this.endTime = +endTime;
+    this.pauseOnExit = false;
+    this.text = String(text);
+    this.vertical = ''; this.snapToLines = true; this.line = 'auto'; this.lineAlign = 'start';
+    this.position = 'auto'; this.positionAlign = 'auto'; this.size = 100; this.align = 'center';
+    this.region = null;
+  }
+  VTTCue.prototype = Object.create(TextTrackCue.prototype, { constructor: { value: VTTCue, writable: true, configurable: true } });
+  acc(VTTCue.prototype, 'track', function () { return this._track; });
+  def(VTTCue.prototype, 'getCueAsHTML', function () {
+    var f = g.document.createDocumentFragment();
+    var lines = String(this.text).replace(/<[^>]*>/g, '').split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (i) f.appendChild(g.document.createElement('br'));
+      f.appendChild(g.document.createTextNode(lines[i].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')));
+    }
+    return f;
+  });
+  g.VTTCue = VTTCue;
+
+  function TextTrackCueList(list) { def(this, '_l', list); }
+  acc(TextTrackCueList.prototype, 'length', function () { return this._l.length; });
+  def(TextTrackCueList.prototype, 'item', function (i) { return this._l[i] || null; });
+  def(TextTrackCueList.prototype, 'getCueById', function (id) {
+    id = String(id);
+    if (!id) return null;
+    for (var i = 0; i < this._l.length; i++) if (this._l[i].id === id) return this._l[i];
+    return null;
+  });
+  if (typeof Symbol !== 'undefined' && Symbol.iterator) {
+    def(TextTrackCueList.prototype, Symbol.iterator, function () { return this._l[Symbol.iterator](); });
+  }
+  function cueList(arr) {
+    var l = new TextTrackCueList(arr);
+    return typeof Proxy === 'function' ? new Proxy(l, {
+      get: function (t, k) { return typeof k === 'string' && /^\d+$/.test(k) ? t._l[+k] : t[k]; }
+    }) : l;
+  }
+  g.TextTrackCueList = TextTrackCueList;
+
+  var TRACK_KINDS = ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'];
+  function TextTrack() { throw new TypeError('Illegal constructor'); }
+  TextTrack.prototype = Object.create(ET.prototype, { constructor: { value: TextTrack, writable: true, configurable: true } });
+  function newTrack(media, kind, label, language, id, trackEl) {
+    var t = Object.create(TextTrack.prototype);
+    def(t, '_media', media);
+    def(t, '_el', trackEl || null);
+    def(t, '_cues', []);
+    def(t, '_active', []);
+    def(t, '_mode', 'disabled');
+    def(t, '_kind', TRACK_KINDS.indexOf(kind) >= 0 ? kind : 'metadata');
+    def(t, '_label', String(label || ''));
+    def(t, '_language', String(language || ''));
+    def(t, '_id', String(id || ''));
+    return t;
+  }
+  acc(TextTrack.prototype, 'kind', function () { return this._kind; });
+  acc(TextTrack.prototype, 'label', function () { return this._label; });
+  acc(TextTrack.prototype, 'language', function () { return this._language; });
+  acc(TextTrack.prototype, 'id', function () { return this._id; });
+  acc(TextTrack.prototype, 'inBandMetadataTrackDispatchType', function () { return ''; });
+  acc(TextTrack.prototype, 'mode', function () { return this._mode; }, function (v) {
+    v = String(v);
+    if (['disabled', 'hidden', 'showing'].indexOf(v) < 0 || v === this._mode) return;
+    this._mode = v;
+    if (v === 'disabled') this._active = [];
+    if (this._el && v !== 'disabled') loadTrackElement(this._el);
+    var list = this._media && tracksOf(this._media);
+    if (list) later(function () { fire(list, 'change'); });
+    if (this._media) updateCues(this._media);
+  });
+  acc(TextTrack.prototype, 'cues', function () { return this._mode === 'disabled' ? null : cueList(this._cues.slice()); });
+  acc(TextTrack.prototype, 'activeCues', function () { return this._mode === 'disabled' ? null : cueList(this._active.slice()); });
+  def(TextTrack.prototype, 'addCue', function (cue) {
+    if (!(cue instanceof TextTrackCue)) throw new TypeError("Failed to execute 'addCue' on 'TextTrack': parameter 1 is not of type 'TextTrackCue'.");
+    if (cue._track) cue._track.removeCue(cue);
+    cue._track = this;
+    this._cues.push(cue);
+    this._cues.sort(function (a, b) { return a.startTime - b.startTime || b.endTime - a.endTime; });
+    if (this._media) updateCues(this._media);
+  });
+  def(TextTrack.prototype, 'removeCue', function (cue) {
+    var i = this._cues.indexOf(cue);
+    if (i < 0) throw domErr('NotFoundError', "Failed to execute 'removeCue' on 'TextTrack': The specified cue is not listed in the TextTrack's list of cues.");
+    this._cues.splice(i, 1);
+    cue._track = null;
+    var j = this._active.indexOf(cue);
+    if (j >= 0) this._active.splice(j, 1);
+  });
+  g.TextTrack = TextTrack;
+
+  function TextTrackList() { throw new TypeError('Illegal constructor'); }
+  TextTrackList.prototype = Object.create(ET.prototype, { constructor: { value: TextTrackList, writable: true, configurable: true } });
+  acc(TextTrackList.prototype, 'length', function () { return this._l.length; });
+  def(TextTrackList.prototype, 'getTrackById', function (id) {
+    for (var i = 0; i < this._l.length; i++) if (this._l[i].id === String(id)) return this._l[i];
+    return null;
+  });
+  if (typeof Symbol !== 'undefined' && Symbol.iterator) {
+    def(TextTrackList.prototype, Symbol.iterator, function () { return this._l[Symbol.iterator](); });
+  }
+  g.TextTrackList = TextTrackList;
+  function syncIndexes(list) {
+    for (var i = 0; i < Math.max(list._l.length + 1, 8); i++) {
+      if (i < list._l.length) Object.defineProperty(list, i, { value: list._l[i], configurable: true, enumerable: true });
+      else delete list[i];
+    }
+  }
+  // The media element's list: its <track> children (in order), then addTextTrack()'s.
+  function tracksOf(media) {
+    var list = media.__textTracks;
+    if (!list) {
+      list = Object.create(TextTrackList.prototype);
+      def(list, '_l', []);
+      def(media, '__textTracks', list);
+    }
+    var kids = media.children ? Array.prototype.slice.call(media.children) : [];
+    var fromEls = [];
+    kids.forEach(function (c) { if (c.localName === 'track') fromEls.push(trackOf(c, media)); });
+    var added = list._l.filter(function (t) { return !t._el; });
+    var next = fromEls.concat(added);
+    var changed = next.length !== list._l.length || next.some(function (t, i) { return t !== list._l[i]; });
+    if (changed) {
+      var fresh = next.filter(function (t) { return list._l.indexOf(t) < 0; });
+      list._l = next;
+      syncIndexes(list);
+      fresh.forEach(function (t) { later(function () { var e; try { e = new g.Event('addtrack'); } catch (x) { e = { type: 'addtrack' }; } e.track = t; list.dispatchEvent(e); }); });
+    }
+    return list;
+  }
+  function trackOf(el, media) {
+    if (el.__track) return el.__track;
+    var kind = (el.getAttribute('kind') || 'subtitles').toLowerCase();
+    if (TRACK_KINDS.indexOf(kind) < 0) kind = 'metadata';
+    var t = newTrack(media, kind, el.getAttribute('label'), el.getAttribute('srclang'), el.id, el);
+    def(el, '__track', t);
+    def(el, '__readyState', 0);
+    // A `default` track starts showing (subtitles/captions) or hidden (others).
+    if (el.hasAttribute('default')) t.mode = kind === 'subtitles' || kind === 'captions' ? 'showing' : 'hidden';
+    return t;
+  }
+  acc(MP, 'textTracks', function () { return tracksOf(this); });
+  def(MP, 'addTextTrack', function (kind, label, language) {
+    kind = String(kind);
+    if (TRACK_KINDS.indexOf(kind) < 0) throw new TypeError("Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '" + kind + "' is not a valid enum value of type TextTrackKind.");
+    var list = tracksOf(this);
+    var t = newTrack(this, kind, label, language, '', null);
+    t._mode = 'hidden';
+    list._l.push(t);
+    syncIndexes(list);
+    later(function () { var e; try { e = new g.Event('addtrack'); } catch (x) { e = { type: 'addtrack' }; } e.track = t; list.dispatchEvent(e); });
+    return t;
+  });
+
+  // <track>: src, kind, srclang, label, default, readyState, track.
+  var TrackP = g.HTMLTrackElement && g.HTMLTrackElement.prototype;
+  if (TrackP) {
+    TrackP.NONE = 0; TrackP.LOADING = 1; TrackP.LOADED = 2; TrackP.ERROR = 3;
+    g.HTMLTrackElement.NONE = 0; g.HTMLTrackElement.LOADING = 1; g.HTMLTrackElement.LOADED = 2; g.HTMLTrackElement.ERROR = 3;
+    acc(TrackP, 'track', function () {
+      var media = this.parentNode && /^(video|audio)$/.test(this.parentNode.localName || '') ? this.parentNode : null;
+      if (media) { tracksOf(media); }
+      return this.__track || trackOf(this, media);
+    });
+    acc(TrackP, 'readyState', function () { return this.__readyState || 0; });
+    acc(TrackP, 'kind', function () {
+      var k = (this.getAttribute('kind') || 'subtitles').toLowerCase();
+      return TRACK_KINDS.indexOf(k) >= 0 ? k : 'metadata';
+    }, function (v) { this.setAttribute('kind', v); });
+    acc(TrackP, 'srclang', function () { return this.getAttribute('srclang') || ''; }, function (v) { this.setAttribute('srclang', v); });
+    acc(TrackP, 'label', function () { return this.getAttribute('label') || ''; }, function (v) { this.setAttribute('label', v); });
+    acc(TrackP, 'default', function () { return this.hasAttribute('default'); }, function (v) { if (v) this.setAttribute('default', ''); else this.removeAttribute('default'); });
+  }
+
+  // WebVTT (W3C WebVTT §6): the cue blocks of a file, with ids, timings, settings, text.
+  function vttTime(s) {
+    var m = /^(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})$/.exec(s.trim());
+    if (!m) return NaN;
+    return (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000;
+  }
+  function parseVtt(text) {
+    text = String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    if (!/^WEBVTT(?:[ \t\n]|$)/.test(text)) return null;
+    var blocks = text.split(/\n{2,}/).slice(1), cues = [];
+    blocks.forEach(function (b) {
+      var lines = b.replace(/^\n+|\n+$/g, '').split('\n');
+      if (!lines[0] || /^(NOTE|STYLE|REGION)(?:\s|$)/.test(lines[0])) return;
+      var id = '';
+      if (lines[0].indexOf('-->') < 0) { id = lines.shift(); }
+      if (!lines.length || lines[0].indexOf('-->') < 0) return;
+      var parts = lines.shift().split('-->');
+      var start = vttTime(parts[0]);
+      var rest = parts[1].trim().split(/[ \t]+/);
+      var end = vttTime(rest.shift() || '');
+      if (isNaN(start) || isNaN(end)) return;
+      var cue = new VTTCue(start, end, lines.join('\n'));
+      cue.id = id;
+      rest.forEach(function (kv) {
+        var i = kv.indexOf(':'); if (i < 1) return;
+        var k = kv.slice(0, i), v = kv.slice(i + 1);
+        if (k === 'align' && /^(start|center|end|left|right)$/.test(v)) cue.align = v;
+        else if (k === 'vertical' && /^(rl|lr)$/.test(v)) cue.vertical = v;
+        else if (k === 'line') { var n = parseFloat(v); if (!isNaN(n)) { cue.line = n; cue.snapToLines = !/%/.test(v); } }
+        else if (k === 'position') { var p2 = parseFloat(v); if (!isNaN(p2)) cue.position = p2; }
+        else if (k === 'size') { var z = parseFloat(v); if (!isNaN(z)) cue.size = z; }
+      });
+      cues.push(cue);
+    });
+    return cues;
+  }
+  def(g, '__nirvanaParseVtt', parseVtt);
+  function loadTrackElement(el) {
+    if (el.__loadStarted) return;
+    def(el, '__loadStarted', true);
+    var src = el.getAttribute('src');
+    var track = el.__track;
+    function fail() { el.__readyState = 3; fire(el, 'error'); }
+    if (!src || typeof g.fetch !== 'function') { later(fail); return; }
+    el.__readyState = 1;
+    var media = el.parentNode;
+    var cors = media && media.getAttribute && media.getAttribute('crossorigin');
+    var opts = cors === null || cors === undefined ? {} : { mode: 'cors', credentials: cors === 'use-credentials' ? 'include' : 'same-origin' };
+    g.fetch(new g.URL(src, g.location.href).href, opts).then(function (r) {
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.text();
+    }).then(function (body) {
+      var cues = parseVtt(body);
+      if (!cues) return fail();
+      cues.forEach(function (c) { track.addCue(c); });
+      el.__readyState = 2;
+      fire(el, 'load');
+    }, fail);
+  }
+  // Active cues follow the playback position: `enter` / `exit` on cues, `cuechange` on
+  // the track and its <track> element (HTML "time marches on", simplified to the
+  // position at each timeupdate).
+  function updateCues(media) {
+    var list = media.__textTracks;
+    if (!list) return;
+    var t = media.currentTime;
+    list._l.forEach(function (track) {
+      if (track._mode === 'disabled') return;
+      var now = track._cues.filter(function (c) { return c.startTime <= t && t < c.endTime; });
+      var gone = track._active.filter(function (c) { return now.indexOf(c) < 0; });
+      var came = now.filter(function (c) { return track._active.indexOf(c) < 0; });
+      if (!gone.length && !came.length) return;
+      track._active = now;
+      gone.forEach(function (c) {
+        fireCancel(c, 'exit');
+        if (c.pauseOnExit && !media.paused) media.pause();
+      });
+      came.forEach(function (c) { fireCancel(c, 'enter'); });
+      fire(track, 'cuechange');
+      if (track._el) fire(track._el, 'cuechange');
+    });
+  }
+  ['timeupdate', 'seeked', 'emptied'].forEach(function (type) {
+    if (g.document && g.document.addEventListener) {
+      g.document.addEventListener(type, function (e) {
+        var el = e.target;
+        if (el && el.__textTracks) updateCues(el);
+      }, true);
+    }
+  });
 })(globalThis);

@@ -4263,6 +4263,9 @@ impl NirvanaEngine {
                 }
                 js_nav_url = js.take_pending_navigation();
                 js_scroll = js.take_pending_scroll();
+                if let Some(sel) = js.take_select_picker_request() {
+                    self.pending_select_picker = Some(sel);
+                }
                 if js.has_mutated() {
                     dom_mutated = true;
                 }

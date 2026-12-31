@@ -1697,7 +1697,20 @@
       fireSelect(this);
     });
   });
-  def(tagProtos.input, 'showPicker', function () {});
+  // showPicker() (HTML §4.10.5.4 / §4.10.7): needs a tap (transient activation) and a
+  // mutable control. A <select> opens the app's picker; the input types the app has no
+  // picker for (date, colour, file) open nothing, as the standard allows.
+  function showPickerChecks(el) {
+    if (el.disabled || (el.readOnly && el.localName === 'input')) throw new g.DOMException('The element is not mutable.', 'InvalidStateError');
+    var active = false;
+    try { active = typeof __nirvanaUserActivation === 'function' && !!__nirvanaUserActivation()[0]; } catch (e) {}
+    if (!active) throw new g.DOMException('showPicker() requires a user gesture.', 'NotAllowedError');
+  }
+  def(tagProtos.input, 'showPicker', function () { showPickerChecks(this); });
+  def(tagProtos.select, 'showPicker', function () {
+    showPickerChecks(this);
+    if (typeof g.__nirvanaRequestSelectPicker === 'function') g.__nirvanaRequestSelectPicker(this);
+  });
   var FormP = tagProtos.form, SelP = tagProtos.select, DlgP = tagProtos.dialog;
   getter(FormP, 'elements', function () {
     var list = this.querySelectorAll('input,select,textarea,button,fieldset,output,object');
@@ -2011,24 +2024,7 @@
       hideAutoPopoversExcept(null);
     }, true);
   }
-  // Media (the engine shows posters; playback happens in the native player).
-  var MP = HTMLMediaElement.prototype;
-  def(MP, 'play', function () { return Promise.resolve(); });
-  def(MP, 'pause', function () {});
-  def(MP, 'load', function () {});
-  def(MP, 'canPlayType', function (t) { return /mp4|webm|mpeg|ogg|aac/.test(String(t)) ? 'maybe' : ''; });
-  def(MP, 'addTextTrack', function () { return { mode: 'disabled', cues: [], addCue: function () {} }; });
-  getter(MP, 'paused', function () { return true; });
-  getter(MP, 'ended', function () { return false; });
-  getter(MP, 'currentTime', function () { return this.__t || 0; }, function (v) { this.__t = +v || 0; });
-  getter(MP, 'duration', function () { return NaN; });
-  getter(MP, 'readyState', function () { return 0; });
-  getter(MP, 'networkState', function () { return 0; });
-  getter(MP, 'volume', function () { return this.__v === undefined ? 1 : this.__v; }, function (v) { this.__v = +v; });
-  getter(MP, 'playbackRate', function () { return 1; }, function () {});
-  getter(MP, 'buffered', function () { return { length: 0, start: function () { return 0; }, end: function () { return 0; } }; });
-  getter(MP, 'textTracks', function () { return []; });
-  getter(MP, 'currentSrc', function () { return this.src || ''; });
+  // Media elements: state, playback, MSE and text tracks live in media_prelude.js.
   // Images.
   var IP = g.HTMLImageElement.prototype;
   // An image is complete when it has no source, has loaded, or failed (HTML §4.8.4.3);

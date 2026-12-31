@@ -167,6 +167,8 @@ pub struct DomHandle {
     /// has captured it, and the one `setPointerCapture` / `releasePointerCapture` asked
     /// for, which takes over at the next pointer event.
     pub pointer_down: Rc<Cell<bool>>,
+    /// A `<select>` whose `showPicker()` the page called, for the embedder.
+    pub select_picker_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     pub pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     pub pending_pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     /// Set by the embedder; without it alert/confirm/prompt answer as if no one is there.
@@ -245,6 +247,7 @@ impl DomHandle {
             has_been_active: Rc::new(Cell::new(false)),
             pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
             pointer_down: Rc::new(Cell::new(false)),
+            select_picker_request: Rc::new(Cell::new(None)),
             pointer_capture: Rc::new(Cell::new(None)),
             pending_pointer_capture: Rc::new(Cell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
