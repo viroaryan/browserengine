@@ -957,6 +957,20 @@ pub(crate) fn measure_subtree_intrinsic(
             + s.border_right_width
     });
 
+    // Size containment: the box is measured as if it had no content (CSS Contain 2 §3.2).
+    if let Some(s) = style
+        && !is_pseudo
+        && s.inline_size_contained()
+        && !matches!(s.width, Length::Px(_))
+    {
+        let floor = match s.min_width {
+            Length::Px(v) => v.max(0.0) + if s.box_sizing_border_box { 0.0 } else { h_chrome },
+            _ => 0.0,
+        };
+        let w = h_chrome.max(floor);
+        return IntrinsicWidth { min_content: w, max_content: w };
+    }
+
     if let Some(ref txt) = lbox.text_content
         && lbox.children.is_empty()
         && !lbox.is_replaced()

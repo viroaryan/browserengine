@@ -447,7 +447,12 @@ pub(crate) fn flow_inline_box(
             // min(max(min-content, available), max-content): a box whose content cannot
             // be narrower than the line (a 20em block in a 10em line) keeps that width
             // and overflows, rather than squeezing the content.
-            let min_inner = (crate::table::measure_subtree_intrinsic(lbox, style_tree, 0).min_content - pad_border).max(0.0);
+            // Size containment sizes the box as if it were empty, so its content sets no minimum.
+            let min_inner = if style.inline_size_contained() {
+                0.0
+            } else {
+                (crate::table::measure_subtree_intrinsic(lbox, style_tree, 0).min_content - pad_border).max(0.0)
+            };
             // (The natural-width estimate stops at the line's width, so it is raised to
             // the min-content width where that is wider.)
             let min_inner = min_inner.ceil();
