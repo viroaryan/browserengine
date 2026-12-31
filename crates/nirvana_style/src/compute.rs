@@ -2420,7 +2420,7 @@ fn apply_decl_with_vars_inner(
 /// Every property `apply_css_wide_keyword` knows, but `direction` (and `unicode-bidi`),
 /// which `all` leaves alone (CSS Cascade 4 §3.2), and the vendor aliases of others.
 const ALL_SHORTHAND_PROPERTIES: &[&str] = &[
-    "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns",
+    "touch-action", "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns",
     "grid-template-areas", "grid-column", "grid-row", "position", "color", "background-color",
     "background-clip", "background-image", "background-size", "background-position",
     "background-repeat", "background-origin", "mask-image", "mask", "mask-size", "mask-position",
@@ -4285,6 +4285,25 @@ fn apply_declaration(
                 let (first, second) = (first.as_str(), second.as_str());
                 computed.align_self = parse_align_self(first);
                 computed.justify_self = parse_align_self(second);
+            }
+        }
+        "touch-action" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                use crate::values::{TOUCH_PAN_X, TOUCH_PAN_Y};
+                let mut allowed = 0u8;
+                let mut ok = true;
+                for word in k.split_ascii_whitespace() {
+                    match word.to_ascii_lowercase().as_str() {
+                        "auto" | "manipulation" => allowed |= TOUCH_PAN_X | TOUCH_PAN_Y,
+                        "none" | "pinch-zoom" => {}
+                        "pan-x" | "pan-left" | "pan-right" => allowed |= TOUCH_PAN_X,
+                        "pan-y" | "pan-up" | "pan-down" => allowed |= TOUCH_PAN_Y,
+                        _ => ok = false,
+                    }
+                }
+                if ok {
+                    computed.touch_action = allowed;
+                }
             }
         }
         "pointer-events" => {

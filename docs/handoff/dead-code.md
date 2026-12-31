@@ -284,6 +284,22 @@ Tests: exec_command_test.rs (+2).
   revert` now also resets every property the CSS-wide keyword table knows (outline,
   display, sizes, ...), not only the hand-picked few. Tests: nirvana_android/tests/focus_ring_test.rs (3).
 
+## Round 18 (Dec 31)
+- Only taps reached page script: a drag sent nothing, so sliders, drawing canvases and
+  swipe carousels did not move, and `setPointerCapture` was a stub. Now the app calls
+  `NirvanaEngine::drag_start / drag_move / drag_end` from `NirvanaView.onScroll` and the
+  touch up/cancel (taps still go through `handle_click`). The page gets `pointerdown` +
+  `touchstart` at the down point, then `pointermove` (to the capturing element or the one
+  under the finger) and `touchmove` (to the touch target), then `pointerup` + `touchend`.
+  A cancelled `touchstart` / first `touchmove`, or `touch-action` without a pan in the
+  drag's direction, gives the gesture to the page (the view neither scrolls nor flings);
+  otherwise the view scrolls and the page gets `pointercancel`. Pages that listen for none
+  of these (and have no touch-action) run no script per move (`JsRuntime::wants_drag_events`).
+- Pointer capture: `setPointerCapture / releasePointerCapture / hasPointerCapture` with
+  NotFoundError / InvalidStateError, `gotpointercapture` / `lostpointercapture` at the next
+  pointer event, implicit release on lift. New computed `touch-action`.
+Tests: nirvana_android/tests/page_drag_test.rs (4).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

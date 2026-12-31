@@ -38,6 +38,11 @@ impl EventRegistry {
         }
     }
 
+    /// Whether any target has a listener for one of `types` (lower case).
+    pub fn listens_for_any(&self, types: &[&str]) -> bool {
+        self.listeners.borrow().iter().any(|((_, t), list)| !list.is_empty() && types.contains(&t.as_str()))
+    }
+
     /// Registers a bubble-phase listener on a DOM node (backwards-compatible helper).
     pub fn add_listener(&self, node_id: NodeId, event_type: &str, callback: ObjRef) {
         self.add_target_listener(EventTargetId::Node(node_id), event_type, callback, false, false);

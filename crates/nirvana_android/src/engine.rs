@@ -198,6 +198,20 @@ enum GestureTarget {
 /// A decoded page image: its URL, its key, the still image and its frames when animated.
 type DecodedImageEntry = (String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>);
 
+/// One drag of a finger across the page, as the page sees it: touch events go to the
+/// element the finger went down on, pointer events to the element under it (or the one
+/// that captured the pointer) until the browser takes the gesture for scrolling.
+#[derive(Debug, Clone, Copy)]
+struct PageDrag {
+    touch_target: NodeId,
+    /// The page handles the gesture (it cancelled a touch event, or `touch-action`
+    /// leaves the browser no pan in this direction): the app must not scroll for it.
+    page_owns: bool,
+    /// Pointer events still flow (no `pointercancel` yet).
+    pointer_live: bool,
+    moved: bool,
+}
+
 #[derive(Debug)]
 pub struct NirvanaEngine {
     width: u32,
@@ -246,6 +260,8 @@ pub struct NirvanaEngine {
     /// A `<select>` the user tapped, waiting for the app to show its picker; then the one
     /// whose picker is open, until the pick comes back.
     pending_select_picker: Option<NodeId>,
+    /// A finger dragging on the page (see [`NirvanaEngine::drag_start`]).
+    drag: Option<PageDrag>,
     open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
     display_list: Option<std::rc::Rc<DisplayList>>,
@@ -573,6 +589,7 @@ impl NirvanaEngine {
             hovered_element: None,
             target_element: None,
             pending_select_picker: None,
+            drag: None,
             open_select_picker: None,
             display_list: None,
             last_load_breakdown: String::new(),
@@ -1831,6 +1848,7 @@ impl NirvanaEngine {
         self.target_element = None;
         self.pending_select_picker = None;
         self.open_select_picker = None;
+        self.drag = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -2225,6 +2243,7 @@ impl NirvanaEngine {
         self.target_element = None;
         self.pending_select_picker = None;
         self.open_select_picker = None;
+        self.drag = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -5892,6 +5911,122 @@ impl NirvanaEngine {
     /// URLs the page opened with `window.open` during a tap, for the app to open in new tabs.
     pub fn take_new_tab_requests(&self) -> Vec<String> {
         self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
+    }
+
+    /// The pans `touch-action` allows over `node`: what every element from it up to the
+    /// root allows (CSS Pointer Events / touch-action §3).
+    fn allowed_pans(&self, node: NodeId) -> u8 {
+        let (Some(dom), Some(styles)) = (self.dom.as_ref(), self.style_tree.as_ref()) else {
+            return nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;
+        };
+        let mut allowed = nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;
+        let mut cur = Some(node);
+        while let Some(id) = cur {
+            if let Some(s) = styles.get_style(id) {
+                allowed &= s.touch_action;
+            }
+            cur = dom.parent(id);
+        }
+        allowed
+    }
+
+    fn client_and_page(&self, screen_x: f32, screen_y: f32) -> ((f32, f32), (f32, f32)) {
+        let scale = self.render_scale();
+        let client = (screen_x / scale, screen_y / scale);
+        (client, (client.0 + self.scroll_x, client.1 + self.scroll_y))
+    }
+
+    /// A finger that went down at `(down_x, down_y)` started to drag (the app saw it move
+    /// past the tap slop). The page gets `pointerdown` and `touchstart` at the down point,
+    /// then the first move. Returns 0 when nothing on the page reacts (no more drag calls
+    /// are needed), 1 when the page follows the drag but the app scrolls, 2 when the page
+    /// takes the gesture and the app must not scroll. Taps go through [`Self::handle_click`].
+    pub fn drag_start(&mut self, down_x: f32, down_y: f32, x: f32, y: f32) -> i32 {
+        self.drag = None;
+        let Some(target) = self.hit_node(down_x, down_y) else { return 0 };
+        let listens = self.js_runtime.as_ref().is_some_and(|js| js.wants_drag_events());
+        let all_pans = nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;
+        // Nothing on the page reacts to a drag: the app just scrolls.
+        if (!listens && self.allowed_pans(target) == all_pans) || self.js_runtime.is_none() {
+            return 0;
+        }
+        let (client, page) = self.client_and_page(down_x, down_y);
+        let (dx, dy) = (x - down_x, y - down_y);
+        let pans = self.allowed_pans(target);
+        let horizontal = dx.abs() > dy.abs();
+        let pan_ok = if horizontal {
+            pans & nirvana_style::values::TOUCH_PAN_X != 0
+        } else {
+            pans & nirvana_style::values::TOUCH_PAN_Y != 0
+        };
+        let mut page_owns = !pan_ok;
+        if let Some(js) = self.js_runtime.as_mut() {
+            js.begin_pointer();
+            let _ = js.dispatch_pointer_event(target, "pointerdown", client, page);
+            if let Ok(false) = js.dispatch_pointer_event(target, "touchstart", client, page) {
+                page_owns = true;
+            }
+        }
+        self.drag = Some(PageDrag { touch_target: target, page_owns, pointer_live: true, moved: false });
+        if self.drag_move(x, y) { 2 } else { 1 }
+    }
+
+    /// The dragging finger moved to `(x, y)`: `pointermove` to the capturing or hit
+    /// element, `touchmove` to the touch target. Cancelling the first `touchmove` gives
+    /// the gesture to the page. Once the app scrolls instead, the page gets
+    /// `pointercancel` and no more pointer events. Returns whether the page owns the
+    /// gesture.
+    pub fn drag_move(&mut self, x: f32, y: f32) -> bool {
+        let Some(mut drag) = self.drag else { return false };
+        let (client, page) = self.client_and_page(x, y);
+        let hit = self.hit_node(x, y);
+        let Some(js) = self.js_runtime.as_mut() else { return false };
+        if drag.pointer_live {
+            let target = js.pointer_capture_target().or(hit).unwrap_or(drag.touch_target);
+            let _ = js.dispatch_pointer_event(target, "pointermove", client, page);
+        }
+        if let Ok(false) = js.dispatch_pointer_event(drag.touch_target, "touchmove", client, page)
+            && !drag.moved
+        {
+            drag.page_owns = true;
+        }
+        drag.moved = true;
+        if !drag.page_owns && drag.pointer_live {
+            // The browser scrolls: the page's pointer stream ends (Pointer Events §11).
+            let target = js.pointer_capture_target().or(hit).unwrap_or(drag.touch_target);
+            let _ = js.dispatch_pointer_event(target, "pointercancel", client, page);
+            js.end_pointer();
+            drag.pointer_live = false;
+        }
+        let mutated = js.has_mutated();
+        self.drag = Some(drag);
+        if mutated {
+            self.render_guarded();
+        }
+        drag.page_owns
+    }
+
+    /// The dragging finger lifted at `(x, y)` (or the gesture was cancelled): `pointerup`
+    /// and `touchend` (`pointercancel` and `touchcancel` when cancelled). A drag ends
+    /// without a click.
+    pub fn drag_end(&mut self, x: f32, y: f32, cancelled: bool) {
+        let Some(drag) = self.drag.take() else { return };
+        let (client, page) = self.client_and_page(x, y);
+        let hit = self.hit_node(x, y);
+        let Some(js) = self.js_runtime.as_mut() else { return };
+        if drag.pointer_live {
+            let target = js.pointer_capture_target().or(hit).unwrap_or(drag.touch_target);
+            let ev = if cancelled { "pointercancel" } else { "pointerup" };
+            let _ = js.dispatch_pointer_event(target, ev, client, page);
+            js.end_pointer();
+        }
+        let ev = if cancelled { "touchcancel" } else { "touchend" };
+        let _ = js.dispatch_pointer_event(drag.touch_target, ev, client, page);
+        // A navigation the page starts here is picked up like any script navigation
+        // outside a tap.
+        if js.has_mutated() {
+            self.render_guarded();
+        }
     }
 
     /// The picker for a `<select>` the user just tapped, as JSON (see

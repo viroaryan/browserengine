@@ -9,6 +9,11 @@ use nirvana_font::ResolvedFont;
 /// `medium`, the initial `border-*-width`.
 pub const BORDER_MEDIUM_PX: f32 = 3.0;
 
+/// `touch-action` allows horizontal panning.
+pub const TOUCH_PAN_X: u8 = 1;
+/// `touch-action` allows vertical panning.
+pub const TOUCH_PAN_Y: u8 = 2;
+
 /// `border-*-style`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BorderStyle {
@@ -1031,6 +1036,9 @@ pub struct ComputedValues {
     pub accent_color: Option<Rgba>,
     /// `caret-color` (inherited); `None` is `auto` (the text colour).
     pub caret_color: Option<Rgba>,
+    /// `touch-action` (not inherited) as the pans it allows: [`TOUCH_PAN_X`] |
+    /// [`TOUCH_PAN_Y`]. `auto` and `manipulation` allow both, `none` neither.
+    pub touch_action: u8,
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
@@ -1511,6 +1519,7 @@ impl Default for ComputedValues {
             outline_offset_inset: false,
             accent_color: None,
             caret_color: None,
+            touch_action: TOUCH_PAN_X | TOUCH_PAN_Y,
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,

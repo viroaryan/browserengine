@@ -945,6 +945,54 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// A finger that went down at (down_x, down_y) started dragging; now at (x, y). Returns
+/// 0 (the page ignores drags), 1 (it follows, the app scrolls) or 2 (it takes the gesture).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDragStart(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    down_x: jfloat,
+    down_y: jfloat,
+    x: jfloat,
+    y: jfloat,
+) -> jint {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.drag_start(down_x, down_y, x, y)).unwrap_or(0)
+    }));
+    result.unwrap_or(0)
+}
+
+/// The dragging finger moved to (x, y). Returns true when the page owns the gesture.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDragMove(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.drag_move(x, y)).unwrap_or(false) as jboolean
+    }));
+    result.unwrap_or(0)
+}
+
+/// The dragging finger lifted at (x, y), or the gesture was cancelled.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDragEnd(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+    cancelled: jboolean,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.drag_end(x, y, cancelled != 0));
+    }));
+}
+
 /// The picker for a `<select>` the user just tapped, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeSelectPicker(
