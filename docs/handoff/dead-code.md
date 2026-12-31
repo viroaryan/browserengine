@@ -509,6 +509,17 @@ Tests: nirvana_android/tests/clipboard_share_codec_test.rs (4).
   `afterprint` and opens the app's save-as-PDF sheet (`take_print_request`).
 Tests: nirvana_android/tests/fullscreen_test.rs (2).
 
+## Round 30 (Dec 31)
+- `navigator.wakeLock` was missing (video and recipe pages let the screen sleep). Now
+  `request('screen')` gives a WakeLockSentinel (`release()`, `released`, `type`,
+  `release` event); `NirvanaEngine::take_wake_lock_change` tells the app, which sets
+  `keepScreenOn`; a page's locks end with the page. Other lock types throw TypeError, a
+  hidden page gets NotAllowedError.
+- `window.close()` did nothing. It now asks the app (`take_close_request`), which closes
+  the tab when a page opened it with `window.open` (`BrowserTab.openedByScript`) and
+  ignores it otherwise, as browsers do.
+Tests: fullscreen_test.rs (+2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

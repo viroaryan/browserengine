@@ -271,6 +271,8 @@ pub struct NirvanaEngine {
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
+    /// Whether the app was last told to keep the screen on for a wake lock.
+    wake_lock_on: bool,
     open_file_chooser: Option<(NodeId, Vec<std::sync::Arc<nirvana_dom::FileData>>)>,
     open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
@@ -606,6 +608,7 @@ impl NirvanaEngine {
             pending_value_picker: None,
             open_value_picker: None,
             slider_drag: None,
+            wake_lock_on: false,
             open_file_chooser: None,
             open_select_picker: None,
             display_list: None,
@@ -5986,6 +5989,24 @@ impl NirvanaEngine {
     /// URLs the page opened with `window.open` during a tap, for the app to open in new tabs.
     pub fn take_new_tab_requests(&self) -> Vec<String> {
         self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
+    }
+
+    /// Whether the screen should stay on (the page holds a screen wake lock), when that
+    /// changed since the last call. A new page starts with no lock.
+    pub fn take_wake_lock_change(&mut self) -> Option<bool> {
+        // A navigation's new page holds no locks, so the screen may sleep again.
+        let on = self.js_runtime.as_ref().is_some_and(|js| js.holds_wake_lock());
+        if on == self.wake_lock_on {
+            return None;
+        }
+        self.wake_lock_on = on;
+        Some(on)
+    }
+
+    /// Whether the page called `window.close()` since the last call; the app closes the
+    /// tab when a script opened it.
+    pub fn take_close_request(&self) -> bool {
+        self.js_runtime.as_ref().is_some_and(|js| js.take_close_request())
     }
 
     /// Whether the page called `window.print()` (after a tap) since the last call, so the

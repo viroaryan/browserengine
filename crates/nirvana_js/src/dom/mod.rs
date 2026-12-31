@@ -165,6 +165,10 @@ pub struct DomHandle {
     pub pending_new_tabs: Rc<RefCell<Vec<String>>>,
     /// Text the page put on the clipboard (`navigator.clipboard.writeText`, copy/cut).
     pub clipboard_write: Rc<RefCell<Option<String>>>,
+    /// Screen wake locks the page holds (`navigator.wakeLock.request('screen')`).
+    pub wake_locks: Rc<Cell<u32>>,
+    /// `window.close()` was called since the app last asked.
+    pub close_request: Rc<Cell<bool>>,
     /// `window.print()` was called since the app last asked.
     pub print_request: Rc<Cell<bool>>,
     /// The page entered (true) or left (false) fullscreen since the app last asked.
@@ -265,6 +269,8 @@ impl DomHandle {
             share_requests: Rc::new(RefCell::new(Vec::new())),
             fullscreen_change: Rc::new(Cell::new(None)),
             print_request: Rc::new(Cell::new(false)),
+            wake_locks: Rc::new(Cell::new(0)),
+            close_request: Rc::new(Cell::new(false)),
             orientation_request: Rc::new(RefCell::new(None)),
             pointer_down: Rc::new(Cell::new(false)),
             select_picker_request: Rc::new(Cell::new(None)),

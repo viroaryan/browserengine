@@ -456,6 +456,20 @@ class NirvanaEngine internal constructor(
         nativeFinishFileChoice(nativePtr, cancelled)
     }
 
+    /** Wake lock change: 1 keep the screen on, 0 let it sleep, -1 no change. */
+    @Synchronized
+    fun takeWakeLockChange(): Int {
+        if (nativePtr == 0L) return -1
+        return nativeTakeWakeLockChange(nativePtr)
+    }
+
+    /** Whether the page called `window.close()` since the last call. */
+    @Synchronized
+    fun takeCloseRequest(): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeTakeCloseRequest(nativePtr)
+    }
+
     /** Whether the page called `window.print()` since the last call. */
     @Synchronized
     fun takePrintRequest(): Boolean {
@@ -805,6 +819,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeClipboardWrite(enginePtr: Long): String?
     private external fun nativeTakeFullscreenChange(enginePtr: Long): Int
     private external fun nativeTakePrintRequest(enginePtr: Long): Boolean
+    private external fun nativeTakeWakeLockChange(enginePtr: Long): Int
+    private external fun nativeTakeCloseRequest(enginePtr: Long): Boolean
     private external fun nativeTakeOrientationRequest(enginePtr: Long): String?
     private external fun nativeExitFullscreen(enginePtr: Long): Boolean
     private external fun nativeTakeShareRequest(enginePtr: Long): String?

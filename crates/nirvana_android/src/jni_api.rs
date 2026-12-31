@@ -945,6 +945,36 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// Wake lock change since the last call: 1 keep the screen on, 0 let it sleep, -1 none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeWakeLockChange(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jint {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match with_engine_mut(engine_ptr, |engine| engine.take_wake_lock_change()).flatten() {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    }));
+    result.unwrap_or(-1)
+}
+
+/// Whether the page called `window.close()` since the last call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeCloseRequest(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.take_close_request()).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
 /// Whether the page called `window.print()` since the last call.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakePrintRequest(

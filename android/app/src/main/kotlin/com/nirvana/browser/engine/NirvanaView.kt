@@ -206,6 +206,9 @@ class NirvanaView @JvmOverloads constructor(
      */
     var onFullscreenListener: ((Boolean) -> Unit)? = null
 
+    /** Called when the page calls `window.close()`. */
+    var onWindowCloseListener: (() -> Unit)? = null
+
     /** Called when the page asks to print (`window.print()` after a tap). */
     var onPrintListener: (() -> Unit)? = null
 
@@ -238,6 +241,12 @@ class NirvanaView @JvmOverloads constructor(
         }
         eng.takeOrientationRequest()?.let { o -> post { onOrientationLockListener?.invoke(o) } }
         if (eng.takePrintRequest()) post { onPrintListener?.invoke() }
+        // A screen wake lock keeps the display on while the page holds it.
+        when (eng.takeWakeLockChange()) {
+            1 -> post { keepScreenOn = true }
+            0 -> post { keepScreenOn = false }
+        }
+        if (eng.takeCloseRequest()) post { onWindowCloseListener?.invoke() }
         eng.takeClipboardWrite()?.let { text ->
             post {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager

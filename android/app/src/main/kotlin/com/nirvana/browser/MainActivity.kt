@@ -821,11 +821,16 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.onFullscreenListener = { on -> runOnUiThread { setPageFullscreen(on) } }
         // window.print() opens the same save-as-PDF sheet as the menu.
         nirvanaView.onPrintListener = { runOnUiThread { saveCurrentPageAsPdf() } }
+        // window.close() closes a tab that a page opened; other tabs stay, as in browsers.
+        nirvanaView.onWindowCloseListener = {
+            runOnUiThread { if (currentTab().openedByScript) closeTabAt(activeTabIndex) }
+        }
         nirvanaView.onOrientationLockListener = { o -> runOnUiThread { lockPageOrientation(o) } }
         nirvanaView.onNewTabListener = { url ->
             runOnUiThread {
                 if (pageMayOpen(url)) {
                     createNewTab(currentTab().isIncognito)
+                    currentTab().openedByScript = true
                     navigateTo(url)
                 }
             }

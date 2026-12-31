@@ -152,7 +152,9 @@ data class BrowserTab(
     val backStack: MutableList<HistoryStep> = mutableListOf(),
     val forwardStack: MutableList<HistoryStep> = mutableListOf(),
     var readerModeActive: Boolean = false,
-    var desktopMode: Boolean = false
+    var desktopMode: Boolean = false,
+    /** Opened by a page's window.open, so the page may close it (window.close()). */
+    var openedByScript: Boolean = false
 )
 
 data class BookmarkItem(val title: String, val url: String, val createdAt: Long = System.currentTimeMillis())

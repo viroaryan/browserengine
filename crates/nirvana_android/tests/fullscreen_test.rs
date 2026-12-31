@@ -78,3 +78,39 @@ fn print_opens_the_app_sheet_once_per_tap() {
     assert!(e.take_print_request());
     assert!(!e.take_print_request());
 }
+
+#[test]
+fn wake_lock_keeps_the_screen_on_until_released() {
+    let mut e = NirvanaEngine::new(400, 300);
+    e.load_html(PAGE, None);
+    e.render();
+    assert_eq!(e.take_wake_lock_change(), None);
+    js(&mut e, "var s; navigator.wakeLock.request('screen').then(function (x) { s = x; log.push('got:' + x.type + ':' + x.released); }); 1");
+    e.step_timers(16);
+    assert_eq!(js(&mut e, "log.join()"), "got:screen:false");
+    assert_eq!(e.take_wake_lock_change(), Some(true), "the app keeps the screen on");
+    assert_eq!(e.take_wake_lock_change(), None);
+    js(&mut e, "s.onrelease = function () { log.push('released'); }; s.release(); 1");
+    e.step_timers(16);
+    assert_eq!(js(&mut e, "log.join() + ',' + s.released"), "got:screen:false,released,true");
+    assert_eq!(e.take_wake_lock_change(), Some(false));
+    // A lock dies with its page.
+    js(&mut e, "navigator.wakeLock.request('screen'); 1");
+    e.step_timers(16);
+    assert_eq!(e.take_wake_lock_change(), Some(true));
+    e.load_html("<p>next page</p>", None);
+    assert_eq!(e.take_wake_lock_change(), Some(false));
+    assert_eq!(js(&mut e, "navigator.wakeLock.request('cpu').catch(function (e) { window.err = e.name; }); 1"), "1");
+    e.step_timers(16);
+    assert_eq!(js(&mut e, "window.err"), "TypeError");
+}
+
+#[test]
+fn window_close_asks_the_app() {
+    let mut e = NirvanaEngine::new(400, 300);
+    e.load_html(PAGE, None);
+    assert!(!e.take_close_request());
+    js(&mut e, "window.close(); 1");
+    assert!(e.take_close_request(), "the app decides: it closes tabs a page opened");
+    assert!(!e.take_close_request());
+}
