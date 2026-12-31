@@ -877,9 +877,16 @@ class NirvanaView @JvmOverloads constructor(
                 post {
                     // Only blit when the loaded tab is still the visible one.
                     synchronized(engineLock) {
-                        val currentEng = _engine ?: return@post
-                        if (currentEng.tabId != tabEngine.tabId) return@post
-                        drawFrameLocked(currentEng)
+                        val currentEng = _engine
+                        if (currentEng != null && currentEng.tabId == tabEngine.tabId) {
+                            drawFrameLocked(currentEng)
+                        }
+                    }
+                    // The frame is on screen: the page's script realm is built now, on the
+                    // network thread, whose script environment was compiled at start-up.
+                    try {
+                        networkExecutor.execute { tabEngine.prepareDeferredRealm() }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
                     }
                 }
             }

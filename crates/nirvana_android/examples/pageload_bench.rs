@@ -6,7 +6,11 @@
 //!
 //! - `html`: main document download; `parse`: HTML parse; `subres`: stylesheet, script
 //!   and image downloads plus CSS parse and image decode; `fonts`: web fonts.
-//! - `commit`: first-paint commit minus its frame (state reset, JS runtime set-up).
+//! - `commit`: first-paint commit minus its frame (state reset, style sheets; plus the JS
+//!   realm when a document-start script needs it before the frame).
+//! - `realm`: building the page's JS realm after the first frame. The app does it in the
+//!   first easy timer tick, inside the wait before the scripts run, so it is not added to
+//!   any stage the user sees; `total` includes it all the same.
 //! - `style`, `layout`, `dlist` (display-list build), `raster`, `other` (frame time not in
 //!   those, e.g. canvas set-up) for the first paint and for the frame after scripts.
 //! - `script`: running the page scripts (`run_pending_page_scripts` minus its frame).
@@ -34,7 +38,7 @@ const SCALE: f32 = 2.75;
 const PAGES: &[&str] = &["news", "wiki", "shop", "docs", "feed", "spa"];
 const FIELDS: &[&str] = &[
     "html", "parse", "subres", "fonts", "commit", "fp_style", "fp_layout", "fp_dlist", "fp_raster",
-    "fp_other", "first_paint", "script", "style", "layout", "dlist", "raster", "other", "total",
+    "fp_other", "first_paint", "realm", "script", "style", "layout", "dlist", "raster", "other", "total",
     "nodes", "peak",
 ];
 
@@ -102,6 +106,12 @@ fn run_one(url: &str, warm: bool, warm_up: bool) -> Result<Vec<(&'static str, f6
     let fp = engine.frame_metrics();
     let first_paint = ms(started);
 
+    // The app builds the page's script realm in the first easy tick after the first frame,
+    // inside the wait before the scripts run; timed here on its own.
+    let t = Instant::now();
+    engine.prepare_pending_realm();
+    let realm = ms(t);
+
     let t = Instant::now();
     engine.run_pending_page_scripts();
     let scripts_total = ms(t);
@@ -147,6 +157,7 @@ fn run_one(url: &str, warm: bool, warm_up: bool) -> Result<Vec<(&'static str, f6
         ("fp_raster", f(fp.raster_time_ms - fp.display_list_time_ms)),
         ("fp_other", other(&fp)),
         ("first_paint", first_paint),
+        ("realm", realm),
         ("script", (scripts_total - frame).max(0.0)),
         ("style", f(m.style_time_ms)),
         ("layout", f(m.layout_time_ms)),

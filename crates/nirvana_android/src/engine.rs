@@ -1881,6 +1881,55 @@ impl NirvanaEngine {
     /// Keeps the script realm of a page that was replaced, to be torn down later on an
     /// idle tick (see [`Self::retired_js_runtimes`]). Its workers stop now, so the old
     /// page runs nothing in the background meanwhile.
+    /// Builds a committed page's script realm over its DOM and connects it to the engine.
+    fn create_page_realm(
+        &self,
+        shared_dom: &std::rc::Rc<std::cell::RefCell<DomTree>>,
+        realm: &PendingRealm,
+        final_url_str: &str,
+    ) -> nirvana_js::JsRuntime {
+        let mut js = nirvana_js::JsRuntime::with_full_context_and_hub(
+            shared_dom.clone(),
+            self.storage_backend.clone(),
+            &realm.origin,
+            self.cookie_jar.clone(),
+            final_url_str,
+            self.storage_hub.clone(),
+        );
+        js.set_counters(self.counters.clone());
+        js.set_cross_origin_isolated(realm.cross_origin_isolated);
+        let (vw, vh) = self.css_viewport();
+        js.set_viewport(vw, vh);
+        self.install_js_request_filter(&mut js);
+        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
+        self.connect_animation_host(&js, shared_dom);
+        self.connect_canvas_backend(&js);
+        self.run_document_start_scripts(&mut js);
+        js
+    }
+
+    /// Builds the script realm of the page committed last, when its commit left that for
+    /// after the first frame. The app calls it on the thread that committed the page (whose
+    /// preludes the start-up warm-up compiled) once that frame is on screen, inside the
+    /// wait before the scripts run; [`Self::run_pending_page_scripts`] builds it itself if
+    /// that has not happened. Returns whether it built one.
+    pub fn prepare_pending_realm(&mut self) -> bool {
+        let Some(pending) = self.pending_page_scripts.as_ref() else { return false };
+        if pending.js.is_some() {
+            return false;
+        }
+        let js = self.create_page_realm(&pending.shared_dom, &pending.realm, &pending.final_url_str);
+        if let Some(pending) = self.pending_page_scripts.as_mut() {
+            pending.js = Some(js);
+        }
+        true
+    }
+
+    /// Whether the page committed last still waits for its script realm to be built.
+    pub fn pending_realm_deferred(&self) -> bool {
+        self.pending_page_scripts.as_ref().is_some_and(|p| p.js.is_none())
+    }
+
     fn retire_js_runtime(&mut self, mut js: nirvana_js::JsRuntime) {
         js.shut_down_background_work();
         self.retired_js_runtimes.push(js);
@@ -2037,8 +2086,8 @@ impl NirvanaEngine {
         let ms = self.now_sched_ms();
         self.health_hub.notify_navigation(1, nav_url_str, ms);
         // A page that was still waiting for its scripts is replaced before they ran.
-        if let Some(pending) = self.pending_page_scripts.take() {
-            self.retire_js_runtime(pending.js);
+        if let Some(js) = self.pending_page_scripts.take().and_then(|p| p.js) {
+            self.retire_js_runtime(js);
         }
         // The old page is gone for good: its MediaSource stores (up to
         // `MAX_TRACK_BYTES` per track in the process-wide registry) must not outlive it.
@@ -2162,29 +2211,25 @@ impl NirvanaEngine {
         self.record_budget_exhaustion();
 
         let shared_dom = std::rc::Rc::new(std::cell::RefCell::new(nav_dom));
-        let mut js = nirvana_js::JsRuntime::with_full_context_and_hub(
-            shared_dom.clone(),
-            self.storage_backend.clone(),
-            &origin_str,
-            self.cookie_jar.clone(),
-            &final_url_str,
-            self.storage_hub.clone(),
-        );
-        if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
-        let setup_ms = apply_started.elapsed().as_millis();
-        js.set_counters(self.counters.clone());
-        js.set_cross_origin_isolated(nav.cross_origin_isolated);
-        let (vw, vh) = self.css_viewport();
-        js.set_viewport(vw, vh);
-        self.install_js_request_filter(&mut js);
         self.page_requests.borrow_mut().new_page();
-        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
-        self.connect_animation_host(&js, &shared_dom);
-        self.connect_canvas_backend(&js);
-        self.run_document_start_scripts(&mut js);
+        let realm = PendingRealm { origin: origin_str, cross_origin_isolated: nav.cross_origin_isolated };
+        // A progressive commit paints before the page's script realm exists: building it
+        // (about 30 ms) waits until that frame is on screen (`prepare_pending_realm`).
+        // Document-start scripts are the exception, since they shape the first frame.
+        let defer_realm = paint_first && self.document_start_scripts.is_empty();
+        let js = if defer_realm {
+            None
+        } else {
+            Some(self.create_page_realm(&shared_dom, &realm, &final_url_str))
+        };
+        let setup_ms = apply_started.elapsed().as_millis();
+        if std::env::var_os("NIRVANA_PROFILE").is_some() {
+            eprintln!("PROFILE js setup at {setup_ms} ms (deferred: {defer_realm})");
+        }
 
         let pending = PendingPageScripts {
             js,
+            realm,
             script_downloads: nav.script_downloads,
             shared_dom,
             prefetched_modules: nav.prefetched_modules,
@@ -2223,9 +2268,11 @@ impl NirvanaEngine {
     /// Runs the scripts of the page committed last, if they have not run yet (see
     /// [`Self::apply_prepared_navigation_progressive`]), then lays the page out again.
     pub fn run_pending_page_scripts(&mut self) -> bool {
+        self.prepare_pending_realm();
         let Some(pending) = self.pending_page_scripts.take() else { return false };
         let PendingPageScripts {
-            mut js,
+            js,
+            realm: _,
             script_downloads,
             shared_dom,
             mut prefetched_modules,
@@ -2234,6 +2281,7 @@ impl NirvanaEngine {
             final_url_str,
             started: apply_started,
         } = *pending;
+        let Some(mut js) = js else { return false };
         let scripts_from = self.first_paint_at.map_or(0, |t| t.elapsed().as_millis());
         if let Some(Ok((codes, modules))) = script_downloads.map(std::thread::JoinHandle::join) {
             for (idx, code) in codes {
@@ -6010,7 +6058,10 @@ fn strip_viewport_clips(list: &mut DisplayList, viewport_h: f32, document_h: f32
 /// What [`NirvanaEngine::run_pending_page_scripts`] needs from a committed navigation.
 #[derive(Debug)]
 struct PendingPageScripts {
-    js: nirvana_js::JsRuntime,
+    /// The page's script realm; `None` until it is built after the first frame (see
+    /// [`NirvanaEngine::prepare_pending_realm`]).
+    js: Option<nirvana_js::JsRuntime>,
+    realm: PendingRealm,
     script_downloads: Option<ScriptDownloads>,
     shared_dom: std::rc::Rc<std::cell::RefCell<DomTree>>,
     prefetched_modules: Vec<(String, String)>,
@@ -6018,6 +6069,13 @@ struct PendingPageScripts {
     final_url: Url,
     final_url_str: String,
     started: std::time::Instant,
+}
+
+/// What a committed page's script realm is built from.
+#[derive(Debug)]
+struct PendingRealm {
+    origin: String,
+    cross_origin_isolated: bool,
 }
 
 /// One finished background image job: the source as written in the page, and the

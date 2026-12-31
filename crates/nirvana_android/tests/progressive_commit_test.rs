@@ -82,6 +82,74 @@ fn page_paints_before_its_scripts_and_they_run_on_the_next_tick() {
 }
 
 #[test]
+fn the_script_realm_is_built_after_the_first_frame() {
+    let origin = serve(vec![("/", "text/html", PAGE.as_bytes().to_vec())]);
+    let mut engine = NirvanaEngine::new(400, 400);
+    let nav = prepared(&engine, &format!("{origin}/"));
+    engine.apply_prepared_navigation_progressive(nav);
+    // The frame is painted without a realm; the app builds it once the frame is shown.
+    assert!(engine.pending_realm_deferred());
+    assert_eq!(pixel(&engine, 50, 50), [0, 0, 255]);
+    assert!(engine.prepare_pending_realm());
+    assert!(!engine.pending_realm_deferred());
+    assert!(!engine.prepare_pending_realm(), "a second call builds nothing");
+    assert!(engine.has_pending_page_scripts());
+
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(engine.step_timers(16) > 0);
+    assert_eq!(
+        engine.evaluate_js("document.getElementById('status').textContent").as_deref(),
+        Ok("scripted")
+    );
+    assert_eq!(pixel(&engine, 50, 50), [255, 0, 0]);
+}
+
+#[test]
+fn scripts_build_the_realm_themselves_when_nobody_did() {
+    let origin = serve(vec![("/", "text/html", PAGE.as_bytes().to_vec())]);
+    let mut engine = NirvanaEngine::new(400, 400);
+    let nav = prepared(&engine, &format!("{origin}/"));
+    engine.apply_prepared_navigation_progressive(nav);
+    assert!(engine.pending_realm_deferred());
+    assert!(engine.run_pending_page_scripts());
+    assert_eq!(
+        engine.evaluate_js("document.getElementById('status').textContent").as_deref(),
+        Ok("scripted")
+    );
+    assert_eq!(engine.evaluate_js("location.origin").as_deref(), Ok(origin.as_str()));
+}
+
+#[test]
+fn document_start_scripts_get_their_realm_before_the_first_frame() {
+    let origin = serve(vec![("/", "text/html", PAGE.as_bytes().to_vec())]);
+    let mut engine = NirvanaEngine::new(400, 400);
+    engine.add_document_start_script("window.__startedEarly = true;");
+    let nav = prepared(&engine, &format!("{origin}/"));
+    engine.apply_prepared_navigation_progressive(nav);
+    assert!(!engine.pending_realm_deferred());
+    assert!(engine.run_pending_page_scripts());
+    assert_eq!(engine.evaluate_js("String(window.__startedEarly)").as_deref(), Ok("true"));
+}
+
+#[test]
+fn a_page_replaced_before_its_realm_was_built_leaves_nothing_behind() {
+    let origin = serve(vec![
+        ("/a", "text/html", PAGE.as_bytes().to_vec()),
+        ("/b", "text/html", b"<!doctype html><title>B</title><p id=s>b</p>".to_vec()),
+    ]);
+    let mut engine = NirvanaEngine::new(400, 400);
+    let a = prepared(&engine, &format!("{origin}/a"));
+    let b = prepared(&engine, &format!("{origin}/b"));
+    engine.apply_prepared_navigation_progressive(a);
+    engine.apply_prepared_navigation_progressive(b);
+    // Page A never got a realm, so there is none to retire.
+    assert_eq!(engine.retired_js_runtime_count(), 0);
+    assert!(engine.prepare_pending_realm());
+    assert!(engine.run_pending_page_scripts());
+    assert_eq!(engine.evaluate_js("document.getElementById('s').textContent").as_deref(), Ok("b"));
+}
+
+#[test]
 fn a_new_commit_drops_the_previous_pages_waiting_scripts() {
     let origin = serve(vec![
         ("/a", "text/html", PAGE.as_bytes().to_vec()),

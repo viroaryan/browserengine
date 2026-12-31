@@ -129,14 +129,37 @@ load of the encyclopedia page, two loads per run).
 Results: `layout_document_with_context` 310M -> 241M instructions (-22%),
 `build_display_list_full_with_viewport` 68M -> 51M (-25%), whole run -3%.
 
+## Round 5 (Dec 31): the script realm waits until the first frame is on screen
+
+A paint-first commit (`apply_prepared_navigation_progressive`) built the page's script
+realm before it painted: about 29 ms of a 32 to 38 ms commit on every page, however small.
+The scripts do not run until `FIRST_PAINT_SHOW_TIME` (60 ms) after that frame anyway.
+
+- The commit now paints without a realm (`PendingPageScripts.js` is an `Option`) and keeps
+  what the realm needs (`PendingRealm`). `prepare_pending_realm` builds it; the app calls
+  it on the network thread (the one the start-up warm-up compiled the preludes on) from
+  the UI thread's blit callback, so the frame is on screen first
+  (`NirvanaEngine.prepareDeferredRealm`, `nativePrepareDeferredRealm`).
+  `run_pending_page_scripts` builds it itself if that never happened.
+- Not built on the loop thread on purpose: the prelude cache is per thread, and warming a
+  second thread costs about 36 MB of RSS (measured).
+- Pages with document-start scripts still get the realm before the frame, since those
+  scripts shape it. The blocking commit (`apply_prepared_navigation`) is unchanged.
+- The benchmark has a new `realm` column (timed on its own between the two stages, as the
+  app does it in the wait); `total` still includes it.
+
+Results: first paint (sum of the six pages) warm 588 -> 412 ms, cold after the start-up
+warm-up 704 -> 491 ms (both -30%); commit 32 to 38 -> 3 to 10 ms. Time until the
+scripts finish is unchanged in the app (the realm fits in the 60 ms wait).
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
   spa). Mostly the JS engine running the bundle (for the JS engine thread), plus a DOM
   clone and a stylesheet rebuild after scripts on the browser side.
 - Script realm set-up, warm: about 29 ms per page after round 3, nearly all of it the
-  preludes running (VM speed). A spare realm built on an idle tick would take it off the
-  commit, but preludes read the URL and clock while they run (`isSecureContext`,
+  preludes running (VM speed). Off the first paint since round 5, but still engine time
+  before the scripts. A spare realm built ahead would hide it entirely, but preludes read the URL and clock while they run (`isSecureContext`,
   `window.origin`, `performance.timeOrigin` in webapi/mod.rs and dom_prelude.js) and
   would need a reset hook, and the empty-tree DOM swap needs checking. Lazy install of
   rarely used APIs (Typed OM, canvas, geometry) is the smaller option.

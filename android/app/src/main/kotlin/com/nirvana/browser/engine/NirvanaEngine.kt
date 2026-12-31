@@ -412,6 +412,16 @@ class NirvanaEngine internal constructor(
         return nativeStepTimers(nativePtr, deltaMs)
     }
 
+    /**
+     * Builds the script realm of the page [commitNavResult] just painted, which the commit
+     * leaves for after its first frame. Call it on the thread that commits pages, once that
+     * frame is on screen; the page's scripts build it themselves if this never runs.
+     */
+    fun prepareDeferredRealm(): Boolean {
+        if (closed.get() || nativePtr == 0L) return false
+        return nativePrepareDeferredRealm(nativePtr)
+    }
+
     /** True while the page holds an image animation (GIF/APNG/animated WebP) still playing. */
     @Synchronized
     fun hasActiveAnimations(): Boolean {
@@ -672,6 +682,7 @@ class NirvanaEngine internal constructor(
     }
 
     private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean
+    private external fun nativePrepareDeferredRealm(enginePtr: Long): Boolean
     private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
     private external fun nativeGetRecommendedLoopDelayMs(enginePtr: Long): Long
     private external fun nativeGetSmoothScrollTelemetryJson(enginePtr: Long): String?

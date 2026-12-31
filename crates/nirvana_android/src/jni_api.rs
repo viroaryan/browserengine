@@ -892,6 +892,20 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeStepT
     result.unwrap_or(0)
 }
 
+/// Builds the script realm a paint-first commit left for after its first frame (see
+/// `NirvanaEngine::prepare_pending_realm`). Returns whether one was built.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativePrepareDeferredRealm(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    catch_unwind(|| {
+        with_engine_mut(engine_ptr, |engine| jboolean::from(engine.prepare_pending_realm())).unwrap_or(0)
+    })
+    .unwrap_or(0)
+}
+
 /// A navigation the page's scripts asked for (`location.href = ...`) since the last
 /// call, as an absolute URL, or null.
 #[unsafe(no_mangle)]
