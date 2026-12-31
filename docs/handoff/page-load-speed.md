@@ -261,6 +261,20 @@ Findings for other areas (not changed here):
 Results (warm, median of 9): first-paint layout wiki 23.5 -> 19.5 ms, docs 12.9 -> 11.0
 ms, feed 9.7 -> 7.8 ms; feed layout after scripts 11.5 -> 9.5 ms.
 
+## Round 11 (Dec 31): JPEG chroma upsampling
+
+- In the in-house JPEG decoder, `convert_rows` (chroma upsampling and YCbCr to RGB) was
+  63% of decoding the corpus JPEGs, more than entropy decoding and the IDCT together. The
+  exact-2x horizontal upsampling tested both edges for every sample; it is now
+  `upsample_2x_row`, which handles the two edge samples apart and runs the middle over
+  `windows(3)` without checks. Pinned by `upsample_tests` (every width 1 to 69, even and
+  odd outputs, against the old loop); all 118 corpus JPEGs decode to the same bytes.
+- Tried and dropped: YCbCr to RGB as three per-channel passes plus an interleave (same
+  bytes, no gain on x86-64's baseline SSE2, which has no 32-bit vector multiply).
+
+Result: decoding the 118 corpus JPEGs (best of 15) about 102 -> 90 ms (-12%). The images
+decode on the subresource workers, so a page's first paint gains about a millisecond.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

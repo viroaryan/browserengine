@@ -773,10 +773,11 @@ fn convert_rows(f: &Frame, adobe: Option<u8>, ups: &[Option<Upsampler>], y0: usi
                 }
             }
             3 => {
-                let px = dst.as_chunks_mut::<4>().0;
-                for (d, ((&a, &b), &c)) in px.iter_mut().zip(rows[0].iter().zip(&rows[1]).zip(&rows[2])) {
-                    let [r, g, bl] = ycc_to_rgb(a, b, c);
-                    *d = [r, g, bl, 255];
+                let px = &mut dst.as_chunks_mut::<4>().0[..w];
+                let (ys, cbs, crs) = (&rows[0][..w], &rows[1][..w], &rows[2][..w]);
+                for i in 0..w {
+                    let [r, g, bl] = ycc_to_rgb(ys[i], cbs[i], crs[i]);
+                    px[i] = [r, g, bl, 255];
                 }
             }
             _ => {
@@ -846,21 +847,7 @@ impl Upsampler {
                     *d = px(col[x0] * (256 - tx) + col[x1] * tx);
                 }
             }
-            None => {
-                // Exact 2x: even outputs sit 1/4 left of a source sample, odd ones 1/4 right.
-                let w = dst.len();
-                for i in 0..cw {
-                    let here = col[i] * 192;
-                    let left = if i == 0 { col[0] * 256 } else { here + col[i - 1] * 64 };
-                    let right = if i + 1 < cw { here + col[i + 1] * 64 } else { col[i] * 256 };
-                    if 2 * i < w {
-                        dst[2 * i] = px(left);
-                    }
-                    if 2 * i + 1 < w {
-                        dst[2 * i + 1] = px(right);
-                    }
-                }
-            }
+            None => upsample_2x_row(&col[..cw], dst),
         }
     }
 }
@@ -876,4 +863,88 @@ fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
     let cr = i32::from(cr) - 128;
     let cl = |v: i32| (v >> 16).clamp(0, 255) as u8;
     [cl(y + fix(1.402) * cr), cl(y - fix(0.344_136) * cb - fix(0.714_136) * cr), cl(y + fix(1.772) * cb)]
+}
+
+/// Exact 2x horizontal upsampling of one vertically blended chroma row (`col`, values
+/// scaled by 256): even outputs sit 1/4 left of a source sample, odd ones 1/4 right. The
+/// first and last samples clamp; the middle runs without edge checks.
+fn upsample_2x_row(col: &[u32], dst: &mut [u8]) {
+    let px = |v: u32| ((v + 32_768) >> 16) as u8;
+    let cw = col.len();
+    let w = dst.len();
+    let edge = |i: usize| {
+        let here = col[i] * 192;
+        let left = if i == 0 { col[0] * 256 } else { here + col[i - 1] * 64 };
+        let right = if i + 1 < cw { here + col[i + 1] * 64 } else { col[i] * 256 };
+        (px(left), px(right))
+    };
+    let put = |dst: &mut [u8], i: usize, (l, r): (u8, u8)| {
+        if 2 * i < w {
+            dst[2 * i] = l;
+        }
+        if 2 * i + 1 < w {
+            dst[2 * i + 1] = r;
+        }
+    };
+    if cw == 0 {
+        return;
+    }
+    put(dst, 0, edge(0));
+    if cw > 2 {
+        let middle = (cw - 2).min(w.saturating_sub(2) / 2);
+        for (pair, win) in dst[2..2 + 2 * middle].as_chunks_mut::<2>().0.iter_mut().zip(col.windows(3)) {
+            let here = win[1] * 192;
+            pair[0] = px(here + win[0] * 64);
+            pair[1] = px(here + win[2] * 64);
+        }
+        for i in 1 + middle..cw - 1 {
+            put(dst, i, edge(i));
+        }
+    }
+    if cw > 1 {
+        put(dst, cw - 1, edge(cw - 1));
+    }
+}
+
+#[cfg(test)]
+mod upsample_tests {
+    use super::upsample_2x_row;
+
+    /// The loop `upsample_2x_row` replaced (every sample with its edge checks).
+    fn reference(col: &[u32], dst: &mut [u8]) {
+        let px = |v: u32| ((v + 32_768) >> 16) as u8;
+        let (cw, w) = (col.len(), dst.len());
+        for i in 0..cw {
+            let here = col[i] * 192;
+            let left = if i == 0 { col[0] * 256 } else { here + col[i - 1] * 64 };
+            let right = if i + 1 < cw { here + col[i + 1] * 64 } else { col[i] * 256 };
+            if 2 * i < w {
+                dst[2 * i] = px(left);
+            }
+            if 2 * i + 1 < w {
+                dst[2 * i + 1] = px(right);
+            }
+        }
+    }
+
+    #[test]
+    fn matches_the_per_sample_loop_for_every_width() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for cw in 1..70usize {
+            for w in [2 * cw, 2 * cw - 1, (2 * cw).saturating_sub(3).max(1)] {
+                let col: Vec<u32> = (0..cw)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % (255 * 256 + 1)) as u32
+                    })
+                    .collect();
+                let (mut a, mut b) = (vec![0u8; w], vec![0u8; w]);
+                upsample_2x_row(&col, &mut a);
+                reference(&col, &mut b);
+                assert_eq!(a, b, "cw {cw}, w {w}");
+            }
+        }
+    }
 }
