@@ -60,6 +60,24 @@ impl ResourceLoader {
         self.fetch_internal(url, headers, false)
     }
 
+    /// Sends a navigation with a request body (a POSTed form). Never answered from or stored
+    /// in the cache, and it drops any cached copy of `url`.
+    pub fn post_with_headers(
+        &self,
+        url: &Url,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<Response, NetError> {
+        let handler = self
+            .handlers
+            .iter()
+            .find(|h| h.can_handle(url.scheme()))
+            .ok_or_else(|| NetError::UnsupportedScheme(url.scheme().to_string()))?;
+        self.cache.remove(&url.as_str());
+        handler.send_navigation_with_body(url, headers, content_type, body)
+    }
+
     /// Fetches a subresource with tighter deadline budgets so slow trackers/CDNs cannot stall page load.
     pub fn fetch_fast_with_headers(&self, url: &Url, headers: &[(&str, &str)]) -> Result<Response, NetError> {
         self.fetch_internal(url, headers, true)

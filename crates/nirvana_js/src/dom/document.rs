@@ -274,6 +274,31 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     });
     global_set(vm, "__nirvanaSetFocused", Value::Object(set_focused));
     crate::dom::editing::install(vm, &handle);
+    // `form.submit()` / `requestSubmit()` with `method=post`: the engine navigates to the
+    // URL and sends the entries as the request body.
+    let h = handle.clone();
+    let submit_post = host_fn(vm, "__nirvanaSubmitPost", 3, move |vm, _this, args, _| {
+        let url = arg_str(vm, args, 0)?;
+        let enctype = arg_str(vm, args, 1)?;
+        let list = arg(args, 2);
+        let mut entries = Vec::new();
+        if let Value::Object(_) = list {
+            let len = get(vm, &list, "length");
+            let n = if let Value::Number(x) = len { x.max(0.0) as usize } else { 0 };
+            for i in 0..n.min(100_000) {
+                let pair = get(vm, &list, &i.to_string());
+                let kv = get(vm, &pair, "0");
+                let k = to_str(vm, &kv)?;
+                let vv = get(vm, &pair, "1");
+                let v = to_str(vm, &vv)?;
+                entries.push((k, v));
+            }
+        }
+        *h.pending_form_post.borrow_mut() = Some(crate::dom::FormPost { url: url.clone(), enctype, entries });
+        *h.pending_navigation.borrow_mut() = Some(url);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSubmitPost", Value::Object(submit_post));
     let h = handle.clone();
     let viewport = host_fn(vm, "__nirvanaViewport", 0, move |vm, _this, _args, _| {
         let (w, hgt) = h.viewport.get();

@@ -132,6 +132,92 @@ pub fn find_submit_form(dom: &DomTree, clicked_id: NodeId) -> Option<(NodeId, No
 }
 
 /// Serializes all named form controls inside `form_id` into a GET submission URL.
+/// A form submission the engine has to send (HTML §4.10.21.3 "form submission algorithm").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormSubmission {
+    /// `method=get`: navigate to this URL (the entries are its query).
+    Get(String),
+    /// `method=post`: send `body` as `content_type` to `url`.
+    Post { url: String, content_type: String, body: Vec<u8> },
+}
+
+/// The submitter's `form*` override of a form attribute, else the form's own.
+fn form_attr<'a>(dom: &'a DomTree, form_id: NodeId, submitter: Option<NodeId>, name: &str) -> Option<&'a str> {
+    submitter
+        .and_then(|s| dom.get_attribute(s, &format!("form{name}")))
+        .or_else(|| dom.get_attribute(form_id, name))
+}
+
+/// Encodes form entries for `enctype` (HTML "multipart/form-data encoding algorithm",
+/// "text/plain encoding algorithm", or urlencoded). Returns (content type, body).
+pub fn encode_form_body(enctype: &str, pairs: &[(String, String)], boundary_seed: u64) -> (String, Vec<u8>) {
+    match enctype.trim().to_ascii_lowercase().as_str() {
+        "multipart/form-data" => {
+            let boundary = format!("----NirvanaFormBoundary{boundary_seed:016x}");
+            let mut body = Vec::new();
+            for (k, v) in pairs {
+                let esc = |s: &str| s.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A");
+                body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n", esc(k)).as_bytes());
+                body.extend_from_slice(v.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            (format!("multipart/form-data; boundary={boundary}"), body)
+        }
+        "text/plain" => {
+            let mut body = String::new();
+            for (k, v) in pairs {
+                body.push_str(k);
+                body.push('=');
+                body.push_str(v);
+                body.push_str("\r\n");
+            }
+            ("text/plain".to_string(), body.into_bytes())
+        }
+        _ => {
+            let body = pairs
+                .iter()
+                .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
+                .collect::<Vec<_>>()
+                .join("&");
+            ("application/x-www-form-urlencoded".to_string(), body.into_bytes())
+        }
+    }
+}
+
+/// What submitting `form_id` (by `submitter_id`) sends: a GET navigation, or a POST with
+/// its encoded body. `None` for `method=dialog` or an action that cannot be resolved.
+pub fn build_form_submission(
+    dom: &DomTree,
+    form_id: NodeId,
+    submitter_id: Option<NodeId>,
+    input_buffers: &HashMap<NodeId, InputBufferEntry>,
+    current_url: Option<&str>,
+) -> Option<FormSubmission> {
+    let method = form_attr(dom, form_id, submitter_id, "method").unwrap_or("get").trim().to_ascii_lowercase();
+    match method.as_str() {
+        "dialog" => None,
+        "post" => {
+            let action = form_attr(dom, form_id, submitter_id, "action").unwrap_or("").trim();
+            let url = if action.is_empty() {
+                current_url?.split('#').next()?.to_string()
+            } else {
+                Url::parse(current_url?).ok()?.join(action).ok()?.as_str().to_string()
+            };
+            let mut pairs = Vec::new();
+            collect_form_controls(dom, form_id, submitter_id, input_buffers, &mut pairs);
+            let enctype = form_attr(dom, form_id, submitter_id, "enctype").unwrap_or("");
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64)
+                ^ 0x9e37_79b9_7f4a_7c15;
+            let (content_type, body) = encode_form_body(enctype, &pairs, seed);
+            Some(FormSubmission::Post { url, content_type, body })
+        }
+        _ => build_form_submit_url(dom, form_id, submitter_id, input_buffers, current_url).map(FormSubmission::Get),
+    }
+}
+
 pub fn build_form_submit_url(
     dom: &DomTree,
     form_id: NodeId,
@@ -139,7 +225,7 @@ pub fn build_form_submit_url(
     input_buffers: &HashMap<NodeId, InputBufferEntry>,
     current_url: Option<&str>,
 ) -> Option<String> {
-    let action_attr = dom.get_attribute(form_id, "action").unwrap_or("").trim();
+    let action_attr = form_attr(dom, form_id, submitter_id, "action").unwrap_or("").trim();
     let base_url = current_url.and_then(|u| Url::parse(u).ok());
     let resolved_action = if action_attr.is_empty() {
         current_url.map(|s| s.split('#').next().unwrap_or(s).to_string())?

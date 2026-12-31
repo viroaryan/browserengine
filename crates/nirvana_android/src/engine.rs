@@ -319,6 +319,9 @@ pub struct NirvanaEngine {
     /// The focus the script DOM held when the engine last synced with it: a different
     /// value there later means script called `focus()` / `blur()`.
     script_focus_seen: Option<NodeId>,
+    /// A submitted `method=post` form waiting for the app to open its URL: (url, body,
+    /// when). The next navigation to that URL sends the body; it is used once.
+    pending_form_post: std::cell::RefCell<Option<(String, NavPost, std::time::Instant)>>,
     input_buffers: HashMap<NodeId, InputBuffer>,
     shared_dom: Option<std::rc::Rc<std::cell::RefCell<DomTree>>>,
     js_runtime: Option<nirvana_js::JsRuntime>,
@@ -442,6 +445,15 @@ pub struct NavSnapshot {
     pub defer_images: bool,
     /// Shared per-tab image memory governor for OOM-safe wave prefetch decoding.
     pub image_governor: Arc<std::sync::Mutex<nirvana_gfx::safe_image_decode::TabImageMemoryGovernor>>,
+    /// The request body when this navigation submits a `method=post` form.
+    pub post: Option<NavPost>,
+}
+
+/// The body of a navigation that submits a `method=post` form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavPost {
+    pub content_type: String,
+    pub body: Vec<u8>,
 }
 
 /// Kind of `<script>` element discovered in the DOM.
@@ -614,6 +626,7 @@ impl NirvanaEngine {
             executed_scripts: HashSet::new(),
             focused_element: None,
             script_focus_seen: None,
+            pending_form_post: std::cell::RefCell::new(None),
             input_buffers: HashMap::new(),
             shared_dom: None,
             js_runtime: None,
@@ -1400,7 +1413,39 @@ impl NirvanaEngine {
             viewport_h: (self.height as f32 / self.scale_factor).max(10.0),
             defer_images: self.background_images,
             image_governor: self.image_governor.clone(),
+            post: self.take_form_post_for(url_str),
         }
+    }
+
+    /// The POST body for a navigation to `url_str`, when a form submitted just now (by a
+    /// tap or by script) asked for one. Taken once; stale ones (older than a minute) are
+    /// dropped so a later visit to the same URL is a plain GET.
+    fn take_form_post_for(&self, url_str: &str) -> Option<NavPost> {
+        let same = |a: &str| a.trim() == url_str.trim();
+        if let Some(js) = self.js_runtime.as_ref()
+            && let Some(fp) = js.take_pending_form_post()
+        {
+            let (content_type, body) = crate::interaction::encode_form_body(
+                &fp.enctype,
+                &fp.entries,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64),
+            );
+            let resolved = Url::parse(&fp.url).map(|u| u.as_str().to_string()).unwrap_or(fp.url);
+            *self.pending_form_post.borrow_mut() =
+                Some((resolved, NavPost { content_type, body }, std::time::Instant::now()));
+        }
+        let mut slot = self.pending_form_post.borrow_mut();
+        let fresh = slot.as_ref().is_some_and(|(_, _, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        if !fresh {
+            *slot = None;
+            return None;
+        }
+        if slot.as_ref().is_some_and(|(u, _, _)| same(u) || Url::parse(url_str.trim()).is_ok_and(|p| p.as_str() == *u)) {
+            return slot.take().map(|(_, p, _)| p);
+        }
+        None
     }
 
     /// Resets the count of blocked requests.
@@ -4211,13 +4256,22 @@ impl NirvanaEngine {
                             }
                         }
                         if submit_allowed && let Some(ref dom) = self.dom {
-                            form_submit_url = crate::interaction::build_form_submit_url(
+                            match crate::interaction::build_form_submission(
                                 dom,
                                 form_id,
                                 Some(submitter_id),
                                 &self.input_buffers,
                                 self.current_url.as_deref(),
-                            );
+                            ) {
+                                Some(crate::interaction::FormSubmission::Get(u)) => form_submit_url = Some(u),
+                                Some(crate::interaction::FormSubmission::Post { url, content_type, body }) => {
+                                    // The fields go in the request body, not the URL.
+                                    *self.pending_form_post.borrow_mut() =
+                                        Some((url.clone(), NavPost { content_type, body }, std::time::Instant::now()));
+                                    form_submit_url = Some(url);
+                                }
+                                None => {}
+                            }
                         }
                     }
                 }
@@ -6771,10 +6825,22 @@ pub fn fetch_navigation_offline_safe(
     }
 
     let mut hop_url = url.clone();
-    let mut resp = snap
-        .loader
-        .fetch_with_headers(&hop_url, &req_headers)
-        .map_err(|e| format!("Network error: {e}"))?;
+    // A POST navigation names the page's origin, which here is the target's own (the
+    // engine does not track the submitting page's origin across this call).
+    let origin_header = (url.scheme() == "http" || url.scheme() == "https").then(|| {
+        let default_port = if url.scheme() == "https" { 443 } else { 80 };
+        let port = if url.port() == default_port || url.port() == 0 { String::new() } else { format!(":{}", url.port()) };
+        format!("{}://{}{}", url.scheme(), url.host().unwrap_or(""), port)
+    });
+    let mut resp = match (&snap.post, &origin_header) {
+        (Some(post), Some(origin)) => {
+            let mut h = req_headers.clone();
+            h.push(("Origin", origin.as_str()));
+            snap.loader.post_with_headers(&hop_url, &h, &post.content_type, &post.body)
+        }
+        _ => snap.loader.fetch_with_headers(&hop_url, &req_headers),
+    }
+    .map_err(|e| format!("Network error: {e}"))?;
 
     let mut raw_set_cookies: Vec<(Url, String)> = Vec::new();
     for (name, val) in &resp.raw_headers {
@@ -6807,10 +6873,12 @@ pub fn fetch_navigation_offline_safe(
             if snap.do_not_track {
                 next_h.push(("DNT", "1"));
             }
-            resp = snap
-                .loader
-                .fetch_with_headers(&hop_url, &next_h)
-                .map_err(|e| format!("Redirect failed to {hop_url}: {e}"))?;
+            // 307 and 308 keep the method and body; the other redirects turn a POST into a GET.
+            resp = match (&snap.post, resp.status) {
+                (Some(post), 307 | 308) => snap.loader.post_with_headers(&hop_url, &next_h, &post.content_type, &post.body),
+                _ => snap.loader.fetch_with_headers(&hop_url, &next_h),
+            }
+            .map_err(|e| format!("Redirect failed to {hop_url}: {e}"))?;
             for (name, val) in &resp.raw_headers {
                 if name.eq_ignore_ascii_case("set-cookie") {
                     raw_set_cookies.push((hop_url.clone(), val.clone()));

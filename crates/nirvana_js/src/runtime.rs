@@ -518,6 +518,12 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
+    /// Consumes the body of a form that script submitted with `method=post`; its URL is
+    /// the pending navigation.
+    pub fn take_pending_form_post(&self) -> Option<crate::dom::FormPost> {
+        self.dom_handle.as_ref().and_then(|h| h.pending_form_post.borrow_mut().take())
+    }
+
     /// Consumes a pending JS-initiated scroll (`window.scrollTo` / `el.scrollIntoView`), if any.
     pub fn take_pending_scroll(&self) -> Option<ScrollIntent> {
         self.dom_handle.as_ref().and_then(|h| h.pending_scroll.borrow_mut().take())

@@ -96,6 +96,14 @@ pub type HitTester = Rc<dyn Fn(f32, f32, f32, f32) -> Vec<NodeId>>;
 /// in a loop runs out of its per-frame allowance and reads the last geometry).
 pub type LayoutFlush = Rc<dyn Fn(FlushKind) -> Option<LayoutSnapshot>>;
 
+/// A script-submitted POST form: absolute action URL, `enctype`, and the entry list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormPost {
+    pub url: String,
+    pub enctype: String,
+    pub entries: Vec<(String, String)>,
+}
+
 #[derive(Clone)]
 pub struct DomHandle {
     pub dom: SharedDom,
@@ -114,6 +122,9 @@ pub struct DomHandle {
     pub(crate) natives: Rc<RefCell<Option<Rc<element::NodeNatives>>>>,
     /// Pending navigation URL triggered by `window.location.href = ...` / `location.assign(...)`.
     pub pending_navigation: Rc<RefCell<Option<String>>>,
+    /// A form that script submitted with `method=post`: (absolute URL, enctype, entries).
+    /// `pending_navigation` holds the same URL; the engine sends these as the body.
+    pub pending_form_post: Rc<RefCell<Option<FormPost>>>,
     /// Pending scroll action triggered by `window.scrollTo(...)` or `el.scrollIntoView()`.
     pub pending_scroll: Rc<RefCell<Option<ScrollIntent>>>,
     /// Document lifecycle readiness (`"loading"`, `"interactive"`, `"complete"`).
@@ -179,6 +190,7 @@ impl DomHandle {
             node_wrappers: Rc::new(RefCell::new(HashMap::new())),
             natives: Rc::new(RefCell::new(None)),
             pending_navigation: Rc::new(RefCell::new(None)),
+            pending_form_post: Rc::new(RefCell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),

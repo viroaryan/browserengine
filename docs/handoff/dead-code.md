@@ -86,7 +86,20 @@ Tests: nirvana_js focus_test (3), exec_command_test (4), element_internals_test 
 nirvana_android script_focus_test (1).
 Found: a tapped `method=post` form is submitted as a GET with the fields in the URL
 (interaction.rs build_form_submit_url ignores method) and script POST submit is dropped.
-Next round.
+
+## Round 4 (Dec 31)
+- POST forms send a real request body. Tap path: `interaction::build_form_submission`
+  returns `Get(url)` or `Post { url, content_type, body }` (method/action/enctype with the
+  submitter's `form*` overrides; urlencoded, multipart/form-data, text/plain encoders in
+  `encode_form_body`). Script path: `form.submit()`/`requestSubmit()` call
+  `__nirvanaSubmitPost(url, enctype, entries)` (DomHandle.pending_form_post). The engine
+  keeps the body (`pending_form_post`, one use, 60 s) and `create_nav_snapshot(url)` puts it
+  in `NavSnapshot.post`; `fetch_navigation_offline_safe` sends it with
+  `ResourceLoader::post_with_headers` -> `ProtocolHandler::send_navigation_with_body`
+  (HttpHandler: navigation headers + Content-Type + Origin, never cached). 307/308 keep
+  POST, other redirects become GET.
+- GET submissions now honour the submitter's `formaction` (was ignored).
+Tests: nirvana_android/tests/form_post_test.rs (4, one with a local HTTP server).
 
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):

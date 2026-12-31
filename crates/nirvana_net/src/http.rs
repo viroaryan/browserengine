@@ -91,37 +91,46 @@ impl HttpHandler {
     }
 
     fn fetch_internal(&self, url: &Url, req_headers: &[(&str, &str)], fast: bool) -> Result<Response, NetError> {
-        let mut headers: Vec<(String, String)> = Vec::with_capacity(req_headers.len() + 12);
-        if !req_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
-            headers.push(("User-Agent".into(), DEFAULT_MOBILE_UA.into()));
-        }
-        // Only advertise image formats the engine decodes (AVIF, WebP, PNG, JPEG, GIF, SVG,
-        // BMP, ICO; JPEG XL and TIFF decode too but, like Chrome, are not asked for). Image
-        // CDNs negotiate on this header, so it must never claim a format we can't draw.
-        headers.push((
-            "Accept".into(),
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,image/png,image/svg+xml,*/*;q=0.8".into(),
-        ));
-        headers.push(("Accept-Language".into(), "en-US,en;q=0.9".into()));
-        headers.push(("Upgrade-Insecure-Requests".into(), "1".into()));
-        if !fast {
-            headers.push(("Sec-CH-UA".into(), "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"".into()));
-            headers.push(("Sec-CH-UA-Mobile".into(), "?1".into()));
-            headers.push(("Sec-CH-UA-Platform".into(), "\"Android\"".into()));
-            headers.push(("Sec-Fetch-Dest".into(), "document".into()));
-            headers.push(("Sec-Fetch-Mode".into(), "navigate".into()));
-            headers.push(("Sec-Fetch-Site".into(), "none".into()));
-            headers.push(("Sec-Fetch-User".into(), "?1".into()));
-        }
-        for (k, v) in req_headers {
-            // A caller's header replaces our default of the same name.
-            headers.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
-            headers.push(((*k).to_string(), (*v).to_string()));
-        }
+        let headers = navigation_headers(req_headers, fast);
         let limit = if fast { 8 * 1024 * 1024 } else { 25 * 1024 * 1024 };
         self.run("GET", url, &headers, None, fast, limit)
     }
+}
 
+/// The request headers a navigation (or a subresource fetch when `fast`) sends: browser
+/// defaults, then the caller's, which replace defaults of the same name.
+fn navigation_headers(req_headers: &[(&str, &str)], fast: bool) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = Vec::with_capacity(req_headers.len() + 12);
+    if !req_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
+        headers.push(("User-Agent".into(), DEFAULT_MOBILE_UA.into()));
+    }
+    // Only advertise image formats the engine decodes (AVIF, WebP, PNG, JPEG, GIF, SVG,
+    // BMP, ICO; JPEG XL and TIFF decode too but, like Chrome, are not asked for). Image
+    // CDNs negotiate on this header, so it must never claim a format we can't draw.
+    headers.push((
+        "Accept".into(),
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,image/png,image/svg+xml,*/*;q=0.8".into(),
+    ));
+    headers.push(("Accept-Language".into(), "en-US,en;q=0.9".into()));
+    headers.push(("Upgrade-Insecure-Requests".into(), "1".into()));
+    if !fast {
+        headers.push(("Sec-CH-UA".into(), "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"".into()));
+        headers.push(("Sec-CH-UA-Mobile".into(), "?1".into()));
+        headers.push(("Sec-CH-UA-Platform".into(), "\"Android\"".into()));
+        headers.push(("Sec-Fetch-Dest".into(), "document".into()));
+        headers.push(("Sec-Fetch-Mode".into(), "navigate".into()));
+        headers.push(("Sec-Fetch-Site".into(), "none".into()));
+        headers.push(("Sec-Fetch-User".into(), "?1".into()));
+    }
+    for (k, v) in req_headers {
+        // A caller's header replaces our default of the same name.
+        headers.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+        headers.push(((*k).to_string(), (*v).to_string()));
+    }
+    headers
+}
+
+impl HttpHandler {
     /// Performs a script-initiated request (`fetch` / `XMLHttpRequest`) with any method and body.
     ///
     /// Unlike navigation fetches this sends `Accept: */*` by default and never adds
@@ -158,5 +167,23 @@ impl ProtocolHandler for HttpHandler {
 
     fn fetch_fast_with_headers(&self, url: &Url, req_headers: &[(&str, &str)]) -> Result<Response, NetError> {
         self.fetch_internal(url, req_headers, true)
+    }
+
+    fn send_navigation_with_body(
+        &self,
+        url: &Url,
+        req_headers: &[(&str, &str)],
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<Response, NetError> {
+        let mut headers = navigation_headers(req_headers, false);
+        headers.retain(|(n, _)| !n.eq_ignore_ascii_case("content-type"));
+        headers.push(("Content-Type".into(), content_type.to_string()));
+        if let Some((_, v)) = headers.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("cache-control")) {
+            *v = "max-age=0".into();
+        } else {
+            headers.push(("Cache-Control".into(), "max-age=0".into()));
+        }
+        self.run("POST", url, &headers, Some(body.to_vec()), false, 25 * 1024 * 1024)
     }
 }

@@ -22,6 +22,18 @@ pub trait ProtocolHandler: Send + Sync + std::fmt::Debug {
     fn fetch_fast_with_headers(&self, url: &Url, headers: &[(&str, &str)]) -> Result<Response, NetError> {
         self.fetch_with_headers(url, headers)
     }
+
+    /// Sends a navigation request with a body: a form submitted with `method=post`
+    /// (HTML §4.10.21.3 "submit as entity body"). Only network schemes take a body.
+    fn send_navigation_with_body(
+        &self,
+        url: &Url,
+        _headers: &[(&str, &str)],
+        _content_type: &str,
+        _body: &[u8],
+    ) -> Result<Response, NetError> {
+        Err(NetError::UnsupportedScheme(url.scheme().to_string()))
+    }
 }
 
 /// Protocol handler for local `file://` URLs.

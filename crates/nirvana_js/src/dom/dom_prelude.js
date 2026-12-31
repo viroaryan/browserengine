@@ -1769,7 +1769,8 @@
     try { url = new g.URL(action ? action : g.location.href, g.location.href); } catch (e) { return; }
     if (url.protocol === 'javascript:') return;
     if (method === 'post') {
-      if (g.console) console.warn('Nirvana: POST form submission by script is not supported yet: ' + url.href);
+      var enctype = String(attr('enctype') || 'application/x-www-form-urlencoded').toLowerCase();
+      if (typeof g.__nirvanaSubmitPost === 'function') g.__nirvanaSubmitPost(url.href, enctype, formEntries(form, submitter));
       return;
     }
     url.search = new g.URLSearchParams(formEntries(form, submitter)).toString();
