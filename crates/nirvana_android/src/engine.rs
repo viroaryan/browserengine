@@ -4344,6 +4344,7 @@ impl NirvanaEngine {
                         .dom
                         .as_ref()
                         .and_then(|dom| crate::interaction::find_submit_form(dom, result.node_id));
+                    let mut dialog_form = None;
                     if let Some((form_id, submitter_id)) = form_info {
                         let mut submit_allowed = true;
                         if let Some(ref mut js) = self.js_runtime {
@@ -4372,8 +4373,19 @@ impl NirvanaEngine {
                                         Some((url.clone(), NavPost { content_type, body }, std::time::Instant::now()));
                                     form_submit_url = Some(url);
                                 }
+                                None if crate::interaction::form_method_is_dialog(dom, form_id, Some(submitter_id)) => {
+                                    // `method=dialog` closes the dialog around the form with
+                                    // the submitter's value (HTML §4.10.21.3).
+                                    dialog_form = Some((form_id, submitter_id));
+                                }
                                 None => {}
                             }
+                        }
+                    }
+                    if let (Some((form_id, submitter_id)), Some(js)) = (dialog_form, self.js_runtime.as_mut()) {
+                        let _ = js.call_global_with_nodes("__nirvanaDialogSubmit", &[form_id, submitter_id]);
+                        if js.has_mutated() {
+                            self.render_guarded();
                         }
                     }
                 }

@@ -1386,6 +1386,23 @@ impl JsRuntime {
         None
     }
 
+    /// Calls the page's global function `name` with these nodes as arguments, then runs
+    /// the microtasks it queued. `Ok(false)` when there is no such function.
+    pub fn call_global_with_nodes(&mut self, name: &str, nodes: &[NodeId]) -> Result<bool, String> {
+        let Some(handle) = self.dom_handle.clone() else { return Ok(false) };
+        let f = global_get(&mut self.vm, name);
+        if !self.vm.is_callable(&f) {
+            return Ok(false);
+        }
+        let mut args = Vec::with_capacity(nodes.len());
+        for &n in nodes {
+            args.push(self.target_value(&handle, EventTargetId::Node(n))?);
+        }
+        let result = self.vm.call(&f, Value::Undefined, &args);
+        let _ = self.vm.run_jobs_toplevel();
+        result.map(|_| true).map_err(|_| format!("{name} threw"))
+    }
+
     /// Reads a global as a string (`None` if it is `undefined`); handy for host probes.
     pub fn global_string(&mut self, name: &str) -> Option<String> {
         let v = global_get(&mut self.vm, name);

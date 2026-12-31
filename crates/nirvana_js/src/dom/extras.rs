@@ -226,6 +226,48 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaSetOptionSelected", Value::Object(opt_set));
 
+    // The top layer (CSS Positioned Layout 4 §3), kept in the DOM tree so style matches
+    // `:modal` / `:popover-open` and paint puts these boxes above everything.
+    // __nirvanaTopLayerAdd(el, modal), __nirvanaTopLayerRemove(el) -> bool,
+    // __nirvanaTopLayerState(el) -> 0 none / 1 modal / 2 popover, __nirvanaTopLayerList() -> [[el, modal]...]
+    let h = handle.clone();
+    let tl_add = host_fn(vm, "__nirvanaTopLayerAdd", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let kind = if arg(args, 1).truthy() { nirvana_dom::TopLayerKind::Modal } else { nirvana_dom::TopLayerKind::Popover };
+        h.dom.borrow_mut().add_to_top_layer(id, kind);
+        crate::dom::element::mark(&h);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaTopLayerAdd", Value::Object(tl_add));
+    let h = handle.clone();
+    let tl_remove = host_fn(vm, "__nirvanaTopLayerRemove", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        let removed = h.dom.borrow_mut().remove_from_top_layer(id);
+        if removed {
+            crate::dom::element::mark(&h);
+        }
+        Ok(Value::Bool(removed))
+    });
+    global_set(vm, "__nirvanaTopLayerRemove", Value::Object(tl_remove));
+    let h = handle.clone();
+    let tl_state = host_fn(vm, "__nirvanaTopLayerState", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Number(0.0)) };
+        let dom = h.dom.borrow();
+        Ok(Value::Number(if dom.is_modal(id) { 1.0 } else if dom.is_popover_open(id) { 2.0 } else { 0.0 }))
+    });
+    global_set(vm, "__nirvanaTopLayerState", Value::Object(tl_state));
+    let h = handle.clone();
+    let tl_list = host_fn(vm, "__nirvanaTopLayerList", 0, move |vm, _this, _args, _| {
+        let entries = h.dom.borrow().top_layer().to_vec();
+        let mut out = Vec::with_capacity(entries.len());
+        for (id, kind) in entries {
+            let el = wrap(vm, &h, Some(id))?;
+            out.push(array(vm, vec![el, Value::Bool(kind == nirvana_dom::TopLayerKind::Modal)]));
+        }
+        Ok(array(vm, out))
+    });
+    global_set(vm, "__nirvanaTopLayerList", Value::Object(tl_list));
+
     // __nirvanaUserActivation() -> [isActive, hasBeenActive]
     let h = handle.clone();
     let activation = host_fn(vm, "__nirvanaUserActivation", 0, move |vm, _this, _args, _| {

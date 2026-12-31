@@ -1746,6 +1746,11 @@
     return out;
   }
   g.__nirvanaFormEntries = formEntries;
+  // The engine's tap path submits `method=dialog` forms here.
+  g.__nirvanaDialogSubmit = function (form, submitter) {
+    var dlg = form.closest && form.closest('dialog');
+    if (dlg && typeof dlg.close === 'function') dlg.close(submitter && submitter.value !== undefined ? submitter.value : undefined);
+  };
   // Submits `form` (HTML "form submission algorithm"): GET forms navigate to the action
   // URL with the entries as its query; `method=dialog` closes the dialog.
   function submitForm(form, submitter) {
@@ -1843,22 +1848,162 @@
       function (v) { this.setAttribute('label', v); });
   }
   def(SelP, 'add', function (opt, before) { if (before && before.parentNode === this) this.insertBefore(opt, before); else this.appendChild(opt); });
-  def(SelP, 'item', function (i) { return this.querySelectorAll('option')[i] || null; });
-  ['a', 'option', 'title'].forEach(function (t) {
+  def(SelP, 'item', function (i) { return this.options[i] || null; });
+  ['a', 'title'].forEach(function (t) {
     getter(tagProtos[t], 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
   });
-  getter(tagProtos.option, 'index', function () {
-    var sel = this.closest && this.closest('select');
-    if (!sel) return 0;
-    return Array.prototype.indexOf.call(sel.querySelectorAll('option'), this);
+  // Dialogs and popovers (HTML §4.11.4, §6.12). The top layer lives in the engine, so
+  // `:modal` and `:popover-open` match and the boxes paint above the whole page.
+  var tlAdd = g.__nirvanaTopLayerAdd, tlRemove = g.__nirvanaTopLayerRemove;
+  var tlState = g.__nirvanaTopLayerState, tlList = g.__nirvanaTopLayerList;
+  function stateOf(el) { return typeof tlState === 'function' ? tlState(el) : 0; }
+  function invalidState(msg) { return new g.DOMException(msg, 'InvalidStateError'); }
+  function later(fn) { if (typeof g.setTimeout === 'function') g.setTimeout(fn, 0); else fn(); }
+  function ToggleEvent(type, init) {
+    var e = new g.Event(type, init);
+    e.oldState = init && init.oldState !== undefined ? String(init.oldState) : '';
+    e.newState = init && init.newState !== undefined ? String(init.newState) : '';
+    return e;
+  }
+  if (!g.ToggleEvent) g.ToggleEvent = ToggleEvent;
+  var dialogFocusBack = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function dialogFocus(dlg) {
+    var target = dlg.querySelector('[autofocus]');
+    if (!target) {
+      var all = dlg.querySelectorAll('button, input, select, textarea, a[href], [tabindex]');
+      for (var i = 0; i < all.length; i++) if (!all[i].disabled) { target = all[i]; break; }
+    }
+    if (target && typeof target.focus === 'function') target.focus();
+    else if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+  def(DlgP, 'show', function () {
+    if (this.hasAttribute('open')) {
+      if (stateOf(this) === 1) throw invalidState('The dialog is already open as a modal dialog.');
+      return;
+    }
+    this.setAttribute('open', '');
+    dialogFocus(this);
   });
-  // Dialog.
-  def(DlgP, 'show', function () { this.setAttribute('open', ''); });
-  def(DlgP, 'showModal', function () { this.setAttribute('open', ''); });
-  def(DlgP, 'close', function (v) { if (v !== undefined) this.returnValue = v; this.removeAttribute('open'); this.dispatchEvent(new g.Event('close')); });
-  def(HP, 'showPopover', function () {});
-  def(HP, 'hidePopover', function () {});
-  def(HP, 'togglePopover', function () { return false; });
+  def(DlgP, 'showModal', function () {
+    if (this.hasAttribute('open')) {
+      if (stateOf(this) === 1) return;
+      throw invalidState('The dialog is already open as a non-modal dialog.');
+    }
+    if (!this.isConnected) throw invalidState('The dialog is not in a document.');
+    if (stateOf(this) === 2) throw invalidState('The dialog is already open as a popover.');
+    if (dialogFocusBack) dialogFocusBack.set(this, document.activeElement);
+    this.setAttribute('open', '');
+    if (typeof tlAdd === 'function') tlAdd(this, true);
+    dialogFocus(this);
+  });
+  def(DlgP, 'close', function (v) {
+    if (!this.hasAttribute('open')) return;
+    this.removeAttribute('open');
+    var wasModal = typeof tlRemove === 'function' && tlRemove(this);
+    if (v !== undefined) this.returnValue = v;
+    if (wasModal && dialogFocusBack) {
+      var back = dialogFocusBack.get(this);
+      dialogFocusBack.delete(this);
+      if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+    }
+    var self = this;
+    later(function () { self.dispatchEvent(new g.Event('close')); });
+  });
+  def(DlgP, 'requestClose', function (v) {
+    if (!this.hasAttribute('open')) return;
+    if (this.dispatchEvent(new g.Event('cancel', { cancelable: true }))) this.close(v);
+  });
+  getter(DlgP, 'returnValue', function () { return this.__nirvanaReturnValue === undefined ? '' : this.__nirvanaReturnValue; },
+    function (v) { this.__nirvanaReturnValue = String(v); });
+  getter(DlgP, 'open', function () { return this.hasAttribute('open'); },
+    function (v) { if (v) this.setAttribute('open', ''); else this.close(); });
+
+  function popoverKind(el) {
+    var v = el.getAttribute('popover');
+    if (v === null) return null;
+    v = v.toLowerCase();
+    return v === '' || v === 'auto' ? 'auto' : v === 'hint' ? 'hint' : 'manual';
+  }
+  function openPopovers(kind) {
+    var list = typeof tlList === 'function' ? tlList() : [], out = [];
+    for (var i = 0; i < list.length; i++) if (!list[i][1] && (!kind || popoverKind(list[i][0]) === kind)) out.push(list[i][0]);
+    return out;
+  }
+  function firePopoverToggle(el, oldState, newState) {
+    later(function () { el.dispatchEvent(new g.ToggleEvent('toggle', { oldState: oldState, newState: newState })); });
+  }
+  function hidePopover(el, fireEvents) {
+    if (stateOf(el) !== 2) return;
+    if (fireEvents) el.dispatchEvent(new g.ToggleEvent('beforetoggle', { oldState: 'open', newState: 'closed' }));
+    if (stateOf(el) !== 2) return;
+    tlRemove(el);
+    if (fireEvents) firePopoverToggle(el, 'open', 'closed');
+  }
+  // Hides the open auto popovers that are not `keep` or one of its DOM ancestors.
+  function hideAutoPopoversExcept(keep) {
+    var open = openPopovers('auto');
+    for (var i = open.length - 1; i >= 0; i--) {
+      if (keep && open[i].contains(keep)) continue;
+      hidePopover(open[i], true);
+    }
+  }
+  def(HP, 'showPopover', function () {
+    var kind = popoverKind(this);
+    if (!kind) throw new g.DOMException('Not supported on elements without a popover attribute.', 'NotSupportedError');
+    if (stateOf(this) === 2) return;
+    if (!this.isConnected) throw invalidState('The popover is not in a document.');
+    if (this.localName === 'dialog' && this.hasAttribute('open')) throw invalidState('The dialog is already open.');
+    var ok = this.dispatchEvent(new g.ToggleEvent('beforetoggle', { cancelable: true, oldState: 'closed', newState: 'open' }));
+    if (!ok || stateOf(this) === 2 || !this.isConnected) return;
+    if (kind === 'auto') hideAutoPopoversExcept(this);
+    tlAdd(this, false);
+    firePopoverToggle(this, 'closed', 'open');
+  });
+  def(HP, 'hidePopover', function () {
+    if (!popoverKind(this)) throw new g.DOMException('Not supported on elements without a popover attribute.', 'NotSupportedError');
+    hidePopover(this, true);
+  });
+  def(HP, 'togglePopover', function (force) {
+    if (typeof force === 'object' && force !== null) force = force.force;
+    var open = stateOf(this) === 2;
+    if (force === undefined ? open : !force) { if (open) this.hidePopover(); }
+    else if (!open) this.showPopover();
+    return stateOf(this) === 2;
+  });
+  getter(HP, 'popover', function () { return popoverKind(this); },
+    function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', v); });
+  getter(HP, 'popoverTargetElement', function () {
+    var id = this.getAttribute('popovertarget');
+    return id ? document.getElementById(id) : null;
+  }, function (el) { if (el && el.id) this.setAttribute('popovertarget', el.id); else this.removeAttribute('popovertarget'); });
+  getter(HP, 'popoverTargetAction', function () {
+    var a = (this.getAttribute('popovertargetaction') || '').toLowerCase();
+    return a === 'show' || a === 'hide' ? a : 'toggle';
+  }, function (v) { this.setAttribute('popovertargetaction', v); });
+  // `popovertarget` buttons (HTML §6.12.3) and light dismiss of auto popovers: a tap
+  // outside every open auto popover closes them.
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('click', function (e) {
+      if (e.defaultPrevented) return;
+      var t = e.target;
+      var btn = t && t.closest ? t.closest('button[popovertarget], input[popovertarget]') : null;
+      if (!btn || btn.disabled) return;
+      if (btn.localName === 'input' && !/^(button|submit|reset|image)$/i.test(btn.type)) return;
+      var target = btn.popoverTargetElement;
+      if (!target || !popoverKind(target)) return;
+      var action = btn.popoverTargetAction, open = stateOf(target) === 2;
+      if (action === 'toggle' ? open : action === 'hide') { if (open) target.hidePopover(); }
+      else if (!open) target.showPopover();
+    });
+    document.addEventListener('pointerdown', function (e) {
+      var t = e.target, open = openPopovers('auto');
+      if (!open.length) return;
+      for (var i = 0; i < open.length; i++) if (open[i].contains(t)) { hideAutoPopoversExcept(open[i]); return; }
+      var inv = t && t.closest ? t.closest('[popovertarget]') : null;
+      if (inv) return;
+      hideAutoPopoversExcept(null);
+    }, true);
+  }
   // Media (the engine shows posters; playback happens in the native player).
   var MP = HTMLMediaElement.prototype;
   def(MP, 'play', function () { return Promise.resolve(); });

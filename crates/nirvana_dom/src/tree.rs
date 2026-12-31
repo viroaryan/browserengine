@@ -40,6 +40,15 @@ pub enum QuirksMode {
     Quirks,
 }
 
+/// Why an element is in the top layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopLayerKind {
+    /// A dialog opened with `showModal()`.
+    Modal,
+    /// A popover in its showing state.
+    Popover,
+}
+
 #[derive(Debug, Clone)]
 pub struct DomTree {
     arena: Arena<Node>,
@@ -84,6 +93,9 @@ pub struct DomTree {
     /// radio button once it changed. The `value` / `checked` attributes stay the defaults.
     control_values: HashMap<NodeId, String>,
     control_checked: HashMap<NodeId, bool>,
+    /// The document's top layer (CSS Positioned Layout 4 §3): modal dialogs and showing
+    /// popovers, painted above everything else in this order, the last on top.
+    top_layer: Vec<(NodeId, TopLayerKind)>,
 }
 
 /// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
@@ -143,6 +155,7 @@ impl DomTree {
             sheet_overrides: HashMap::new(),
             control_values: HashMap::new(),
             control_checked: HashMap::new(),
+            top_layer: Vec::new(),
         }
     }
 
@@ -717,6 +730,44 @@ impl DomTree {
             }
         }
         self.set_checkedness(option, on);
+    }
+
+    /// The top layer, bottom first.
+    pub fn top_layer(&self) -> &[(NodeId, TopLayerKind)] {
+        &self.top_layer
+    }
+
+    /// Whether `id` is in the top layer.
+    pub fn in_top_layer(&self, id: NodeId) -> bool {
+        self.top_layer.iter().any(|&(n, _)| n == id)
+    }
+
+    /// `:modal`: a dialog opened with `showModal()`.
+    pub fn is_modal(&self, id: NodeId) -> bool {
+        self.top_layer.iter().any(|&(n, k)| n == id && k == TopLayerKind::Modal)
+    }
+
+    /// `:popover-open`: a popover in its showing state.
+    pub fn is_popover_open(&self, id: NodeId) -> bool {
+        self.top_layer.iter().any(|&(n, k)| n == id && k == TopLayerKind::Popover)
+    }
+
+    /// Adds `id` to the top of the top layer (moving it there when it is already in).
+    pub fn add_to_top_layer(&mut self, id: NodeId, kind: TopLayerKind) {
+        self.top_layer.retain(|&(n, _)| n != id);
+        self.top_layer.push((id, kind));
+        self.touch();
+    }
+
+    /// Removes `id` from the top layer. Returns whether it was there.
+    pub fn remove_from_top_layer(&mut self, id: NodeId) -> bool {
+        let before = self.top_layer.len();
+        self.top_layer.retain(|&(n, _)| n != id);
+        let removed = self.top_layer.len() != before;
+        if removed {
+            self.touch();
+        }
+        removed
     }
 
     /// Sets a checkbox's or radio button's checkedness (sets its dirty checkedness flag).

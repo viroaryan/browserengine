@@ -185,6 +185,12 @@ pub fn encode_form_body(enctype: &str, pairs: &[(String, String)], boundary_seed
     }
 }
 
+/// Whether submitting `form_id` by `submitter_id` uses `method=dialog` (the submitter's
+/// `formmethod` wins over the form's `method`).
+pub fn form_method_is_dialog(dom: &DomTree, form_id: NodeId, submitter_id: Option<NodeId>) -> bool {
+    form_attr(dom, form_id, submitter_id, "method").is_some_and(|m| m.trim().eq_ignore_ascii_case("dialog"))
+}
+
 /// What submitting `form_id` (by `submitter_id`) sends: a GET navigation, or a POST with
 /// its encoded body. `None` for `method=dialog` or an action that cannot be resolved.
 pub fn build_form_submission(
