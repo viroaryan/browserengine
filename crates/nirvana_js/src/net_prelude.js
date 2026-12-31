@@ -435,7 +435,21 @@
     this._fire('readystatechange');
   };
   XP.setRequestHeader = function (k, v) { this._headers.push([String(k), String(v)]); };
-  XP.overrideMimeType = function () {};
+  // overrideMimeType(mime) (XHR §4.6.4): the response is treated as that type (for
+  // responseXML and blobs), and a charset in it decodes responseText, as in the
+  // classic binary trick 'text/plain; charset=x-user-defined'.
+  XP.overrideMimeType = function (mime) {
+    if (this.readyState === 3 || this.readyState === 4) throw new g.DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.", 'InvalidStateError');
+    var m = String(mime).trim();
+    this._override = /^[^\s\/;]+\/[^\s\/;]+/.test(m) ? m : 'application/octet-stream';
+  };
+  function overriddenType(xhr) { return xhr._override || (xhr.getResponseHeader('content-type') || ''); }
+  function overriddenText(xhr, resp) {
+    var cs = xhr._override && /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(xhr._override);
+    if (!cs || typeof TextDecoder === 'undefined') return resp.text !== undefined ? resp.text : (resp.body || '');
+    var bytes = resp.bin ? new Uint8Array(resp.bin) : new TextEncoder().encode(resp.body || '');
+    try { return new TextDecoder(cs[1]).decode(bytes); } catch (e) { return resp.body || ''; }
+  }
   XP.getResponseHeader = function (k) {
     k = String(k).toLowerCase();
     var vals = this._respHeaders.filter(function (p) { return p[0] === k; }).map(function (p) { return p[1]; });
@@ -491,20 +505,20 @@
         self._respHeaders = resp.headers || [];
         self.readyState = 2; self._fire('readystatechange');
         self.readyState = 3; self._fire('readystatechange');
-        self.responseText = resp.body || '';
+        self.responseText = overriddenText(self, resp);
         if (self.responseType === 'json') {
           try { self.response = JSON.parse(self.responseText); } catch (e) { self.response = null; }
         } else if (self.responseType === 'document') {
-          self.response = parseDocument(self.responseText, self.getResponseHeader('content-type'), true);
+          self.response = parseDocument(self.responseText, overriddenType(self), true);
         } else if (self.responseType === 'arraybuffer') {
           self.response = resp.bin ? resp.bin : new TextEncoder().encode(self.responseText).buffer;
         } else if (self.responseType === 'blob') {
-          self.response = new Blob([resp.bin ? resp.bin : self.responseText], { type: self.getResponseHeader ? (self.getResponseHeader('content-type') || '') : '' });
+          self.response = new Blob([resp.bin ? resp.bin : self.responseText], { type: overriddenType(self) });
         } else {
           self.response = self.responseText;
         }
         self.responseXML = self.responseType === 'document' ? self.response
-          : self.responseType === '' ? parseDocument(self.responseText, self.getResponseHeader('content-type'), false) : null;
+          : self.responseType === '' ? parseDocument(self.responseText, overriddenType(self), false) : null;
         self.readyState = 4;
         var size = resp.bin ? resp.bin.byteLength : self.responseText.length;
         self._fire('readystatechange');

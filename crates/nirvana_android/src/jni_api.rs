@@ -945,6 +945,44 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// Text the page copied (clipboard API, copy/cut command) since the last call, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeClipboardWrite(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.take_clipboard_write()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(text) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The page's `navigator.share()` request since the last call, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeShareRequest(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, |engine| engine.take_share_request()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// The picker a date, time or colour input asks for after a tap, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeValuePicker(

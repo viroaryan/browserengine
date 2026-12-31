@@ -461,6 +461,35 @@ Tests: nirvana_android/tests/canvas_shadow_test.rs (4).
 Tests: canvas_shadow_test.rs (+3).
 Still open on canvas: `wordSpacing`, `fontKerning` and `fontStretch` are stored only.
 
+## Round 28 (Dec 31)
+- `navigator.clipboard.writeText()` resolved without copying anything (pages showed
+  "Copied!" falsely) and `readText()` returned "". Writes now reach the device clipboard
+  after a tap (`__nirvanaClipboardWrite`, DomHandle `clipboard_write`,
+  `NirvanaEngine::take_clipboard_write`, JNI `nativeTakeClipboardWrite`, Kotlin
+  `NirvanaView.deliverPageHandoffs` -> ClipboardManager); without one they reject with
+  NotAllowedError. `clipboard.write()` takes a text/plain ClipboardItem; reading is
+  refused. `execCommand('copy'|'cut')` fires a `copy`/`cut` event the page can fill
+  (`clipboardData.setData`) or cancel, then copies; `paste` stays refused;
+  `queryCommandSupported/Enabled` answer for them.
+- `navigator.share()` always rejected and `canShare()` was false. A share after a tap
+  (it uses the tap up) now opens Android's share sheet (`take_share_request`, JNI
+  `nativeTakeShareRequest`, ACTION_SEND chooser); data is checked (http(s) url resolved
+  against the page; files refused).
+- `TextDecoder` decoded every encoding as UTF-8 and echoed the label back. It now uses
+  `webapi::text_codec` (UTF-8, UTF-16LE/BE, windows-1252 and its Latin-1/ASCII labels,
+  x-user-defined) with `fatal`, `ignoreBOM` and `{stream: true}`, and throws RangeError for
+  an encoding it doesn't support instead of decoding it wrongly.
+- XHR `responseText` ignored the response charset (always UTF-8); it now decodes the
+  declared charset (fetch's `text()` stays UTF-8, as specified). `overrideMimeType()` was
+  empty: it now sets the type for `responseXML`/blobs and its charset for `responseText`
+  (the x-user-defined binary trick works), and throws InvalidStateError once loading.
+- Removed dead fallbacks from dom_prelude: MessageChannel, BroadcastChannel, Worker and
+  WebSocket (workers.rs and ws_prelude.js install the real ones first).
+- Found, not fixed: in tests, after `NirvanaEngine::navigate()` to a local server a
+  `handle_click` hit the body instead of a button at the same place that `load_html`
+  hits; worth checking whether hit boxes are stale after navigation.
+Tests: nirvana_android/tests/clipboard_share_codec_test.rs (4).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

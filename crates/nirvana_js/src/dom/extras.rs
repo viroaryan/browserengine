@@ -436,6 +436,46 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaUserActivation", Value::Object(activation));
 
+    // __nirvanaClipboardWrite(text) -> whether the app will copy it. Pages may write the
+    // clipboard only shortly after a tap, as for popups (the text is capped at 1 MiB).
+    let h = handle.clone();
+    let clip = host_fn(vm, "__nirvanaClipboardWrite", 1, move |vm, _this, args, _| {
+        let text = arg_str(vm, args, 0)?;
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        if !active {
+            return Ok(Value::Bool(false));
+        }
+        let mut t = text;
+        if t.len() > 1 << 20 {
+            let mut cut = 1 << 20;
+            while !t.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            t.truncate(cut);
+        }
+        *h.clipboard_write.borrow_mut() = Some(t);
+        Ok(Value::Bool(true))
+    });
+    global_set(vm, "__nirvanaClipboardWrite", Value::Object(clip));
+
+    // __nirvanaShare(title, text, url) -> whether the app's share sheet will open. Needs a
+    // recent tap and uses it up.
+    let h = handle.clone();
+    let share = host_fn(vm, "__nirvanaShare", 3, move |vm, _this, args, _| {
+        let title = arg_str(vm, args, 0)?;
+        let text = arg_str(vm, args, 1)?;
+        let url = arg_str(vm, args, 2)?;
+        let active = h.user_activation.get().is_some_and(|t| t.elapsed() < USER_ACTIVATION_WINDOW);
+        let mut q = h.share_requests.borrow_mut();
+        if !active || !q.is_empty() {
+            return Ok(Value::Bool(false));
+        }
+        h.user_activation.set(None);
+        q.push((title, text, url));
+        Ok(Value::Bool(true))
+    });
+    global_set(vm, "__nirvanaShare", Value::Object(share));
+
     // __nirvanaOpenWindow(url, target, features) -> 0 blocked, 1 new tab, 2 this page.
     let h = handle.clone();
     let open = host_fn(vm, "__nirvanaOpenWindow", 3, move |vm, _this, args, _| {

@@ -456,6 +456,20 @@ class NirvanaEngine internal constructor(
         nativeFinishFileChoice(nativePtr, cancelled)
     }
 
+    /** Text the page copied since the last call (clipboard API, copy/cut), or null. */
+    @Synchronized
+    fun takeClipboardWrite(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeClipboardWrite(nativePtr)
+    }
+
+    /** The page's `navigator.share()` request (`{"title","text","url"}`), or null. */
+    @Synchronized
+    fun takeShareRequest(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeShareRequest(nativePtr)
+    }
+
     /** The picker a tapped date, time or colour field asks for, as JSON, or null (see [ValuePicker]). */
     @Synchronized
     fun takeValuePicker(): String? {
@@ -760,6 +774,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeSelectPicker(enginePtr: Long): String?
     private external fun nativeTakeFileChooser(enginePtr: Long): String?
     private external fun nativeTakeValuePicker(enginePtr: Long): String?
+    private external fun nativeTakeClipboardWrite(enginePtr: Long): String?
+    private external fun nativeTakeShareRequest(enginePtr: Long): String?
     private external fun nativeChoosePickerValue(enginePtr: Long, value: String): Boolean
     private external fun nativeCancelValuePicker(enginePtr: Long)
     private external fun nativeAddChosenFile(enginePtr: Long, name: String, mime: String, lastModifiedMs: Double, bytes: ByteArray)

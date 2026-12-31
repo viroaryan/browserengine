@@ -163,6 +163,10 @@ pub struct DomHandle {
     pub has_been_active: Rc<Cell<bool>>,
     /// URLs `window.open` asked to open in a new tab, for the embedder.
     pub pending_new_tabs: Rc<RefCell<Vec<String>>>,
+    /// Text the page put on the clipboard (`navigator.clipboard.writeText`, copy/cut).
+    pub clipboard_write: Rc<RefCell<Option<String>>>,
+    /// `navigator.share()` requests as (title, text, url).
+    pub share_requests: Rc<RefCell<Vec<(String, String, String)>>>,
     /// Pointer Events §10: whether the (one, touch) pointer is down, the element that
     /// has captured it, and the one `setPointerCapture` / `releasePointerCapture` asked
     /// for, which takes over at the next pointer event.
@@ -251,6 +255,8 @@ impl DomHandle {
             user_activation: Rc::new(Cell::new(None)),
             has_been_active: Rc::new(Cell::new(false)),
             pending_new_tabs: Rc::new(RefCell::new(Vec::new())),
+            clipboard_write: Rc::new(RefCell::new(None)),
+            share_requests: Rc::new(RefCell::new(Vec::new())),
             pointer_down: Rc::new(Cell::new(false)),
             select_picker_request: Rc::new(Cell::new(None)),
             file_chooser_request: Rc::new(Cell::new(None)),

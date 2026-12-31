@@ -2542,7 +2542,35 @@
       undo: 'historyUndo', redo: 'historyRedo'
     };
     function inputTypeFor(name) { return INPUT_TYPES[name.toLowerCase()] || 'insertText'; }
+    // copy/cut: a `copy`/`cut` event the page can fill (clipboardData.setData) or cancel,
+    // then the selected text (or what the page set) goes to the device clipboard. Needs a
+    // recent tap, as in browsers; paste is never allowed from script.
+    function clipboardCommand(kind) {
+      var sel = g.getSelection ? g.getSelection() : null, ae = D.activeElement, text = '';
+      if (ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && typeof ae.selectionStart === 'number') {
+        text = String(ae.value).slice(ae.selectionStart, ae.selectionEnd);
+      } else if (sel) text = String(sel);
+      var data = {}, types = [];
+      var dt = {
+        setData: function (t, v) { t = String(t).toLowerCase(); if (t === 'text') t = 'text/plain'; if (!(t in data)) types.push(t); data[t] = String(v); },
+        getData: function (t) { t = String(t).toLowerCase(); if (t === 'text') t = 'text/plain'; return data[t] || ''; },
+        clearData: function () { data = {}; types.length = 0; },
+        get types() { return types.slice(); }, items: [], files: []
+      };
+      var target = ae && ae !== D.body ? ae : (sel && sel.anchorNode ? (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentNode) : D.body);
+      var ev = new (g.ClipboardEvent || g.Event)(kind, { bubbles: true, cancelable: true, composed: true });
+      try { Object.defineProperty(ev, 'clipboardData', { value: dt }); } catch (e) {}
+      var proceed = target ? target.dispatchEvent(ev) : true;
+      var out = proceed ? text : (data['text/plain'] !== undefined ? data['text/plain'] : null);
+      if (out === null || !clipWriteCmd(out)) return false;
+      if (kind === 'cut' && proceed && text && typeof g.__nirvanaExecCommand === 'function') g.__nirvanaExecCommand('delete', false, null);
+      return true;
+    }
+    function clipWriteCmd(t) { return typeof g.__nirvanaClipboardWrite === 'function' && g.__nirvanaClipboardWrite(String(t)); }
     dval('execCommand', function (name, showUI, value) {
+      var lname = String(name).toLowerCase();
+      if (lname === 'copy' || lname === 'cut') return clipboardCommand(lname);
+      if (lname === 'paste') return false;
       if (typeof g.__nirvanaExecCommand !== 'function') return false;
       var host = editHost();
       var ok = g.__nirvanaExecCommand(String(name), !!showUI, value === undefined ? null : String(value));
@@ -2552,8 +2580,16 @@
       }
       return ok;
     });
-    dval('queryCommandSupported', function (n) { return typeof g.__nirvanaCommandSupported === 'function' && g.__nirvanaCommandSupported(String(n)); });
-    dval('queryCommandEnabled', function (n) { return typeof g.__nirvanaCommandEnabled === 'function' && g.__nirvanaCommandEnabled(String(n)); });
+    dval('queryCommandSupported', function (n) {
+      if (/^(copy|cut|paste)$/i.test(String(n))) return true;
+      return typeof g.__nirvanaCommandSupported === 'function' && g.__nirvanaCommandSupported(String(n));
+    });
+    dval('queryCommandEnabled', function (n) {
+      // copy and cut work during a tap; paste never from script.
+      if (/^(copy|cut)$/i.test(String(n))) return !!(g.navigator && g.navigator.userActivation && g.navigator.userActivation.isActive);
+      if (/^paste$/i.test(String(n))) return false;
+      return typeof g.__nirvanaCommandEnabled === 'function' && g.__nirvanaCommandEnabled(String(n));
+    });
     dval('queryCommandState', function (n) { return typeof g.__nirvanaCommandState === 'function' && g.__nirvanaCommandState(String(n)); });
     dval('queryCommandValue', function (n) { return typeof g.__nirvanaCommandValue === 'function' ? g.__nirvanaCommandValue(String(n)) : ''; });
     dval('queryCommandIndeterm', function () { return false; });
@@ -2957,28 +2993,8 @@
       return String(v).replace(/^-?\d/, function (m) { return '\\3' + m.slice(-1) + ' '; }).replace(/[^a-zA-Z0-9_\- -￿]/g, function (c) { return '\\' + c; });
     };
   }
-  if (typeof g.MessageChannel === 'undefined') {
-    g.MessageChannel = function MessageChannel() {
-      function port() { return { onmessage: null, _peer: null, postMessage: function (d) { var p = this._peer; setTimeout(function () { if (p && typeof p.onmessage === 'function') p.onmessage({ data: d, target: p }); }, 0); }, start: function () {}, close: function () {}, addEventListener: function (t, fn) { if (t === 'message') this.onmessage = fn; }, removeEventListener: function () {} }; }
-      this.port1 = port(); this.port2 = port();
-      this.port1._peer = this.port2; this.port2._peer = this.port1;
-    };
-  }
-  if (typeof g.BroadcastChannel === 'undefined') {
-    g.BroadcastChannel = function BroadcastChannel(name) { this.name = name; this.onmessage = null; this.postMessage = function () {}; this.close = function () {}; this.addEventListener = function () {}; this.removeEventListener = function () {}; };
-  }
-  if (typeof g.Worker === 'undefined') {
-    g.Worker = function Worker() { throw new g.DOMException('Workers are not supported', 'NotSupportedError'); };
-  }
-  if (typeof g.WebSocket === 'undefined') {
-    g.WebSocket = function WebSocket(url) {
-      var ws = this; this.url = String(url); this.readyState = 3; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'blob';
-      this.send = function () {}; this.close = function () {};
-      this.addEventListener = function (t, fn) { ws['on' + t] = fn; }; this.removeEventListener = function () {};
-      setTimeout(function () { if (typeof ws.onerror === 'function') ws.onerror({ type: 'error', target: ws }); if (typeof ws.onclose === 'function') ws.onclose({ type: 'close', code: 1006, target: ws }); }, 0);
-    };
-    g.WebSocket.CONNECTING = 0; g.WebSocket.OPEN = 1; g.WebSocket.CLOSING = 2; g.WebSocket.CLOSED = 3;
-  }
+  // MessageChannel, BroadcastChannel, Worker and WebSocket come from workers.rs and
+  // ws_prelude.js, installed before this prelude.
   // Interface objects that feature-detection code looks up by name.
   ['DOMTokenList', 'NamedNodeMap', 'Attr', 'CSSStyleDeclaration', 'CSSRule', 'CSSStyleRule',
    'CSSMediaRule', 'CSSConditionRule', 'CSSGroupingRule', 'CSSImportRule', 'CSSFontFaceRule',
@@ -3511,9 +3527,59 @@
     nval('mimeTypes', []);
     nval('javaEnabled', function () { return false; });
     nval('vibrate', function () { return false; });
-    nval('share', function () { return Promise.reject(new g.DOMException('Share is not available', 'NotAllowedError')); });
-    nval('canShare', function () { return false; });
-    nval('clipboard', { writeText: function () { return Promise.resolve(); }, readText: function () { return Promise.resolve(''); } });
+    // Web Share: title, text and an http(s) url go to the app's share sheet after a tap.
+    function shareData(data) {
+      if (!data || typeof data !== 'object') throw new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied.");
+      var out = { title: data.title === undefined ? '' : String(data.title), text: data.text === undefined ? '' : String(data.text), url: '' };
+      if (data.files !== undefined && data.files.length) throw new TypeError('Sharing files is not supported.');
+      if (data.url !== undefined) {
+        var u;
+        try { u = new g.URL(String(data.url), g.document && g.document.baseURI || undefined); } catch (e) { throw new TypeError("Failed to execute 'share' on 'Navigator': Invalid URL"); }
+        if (!/^https?:$/.test(u.protocol)) throw new TypeError("Failed to execute 'share' on 'Navigator': Invalid URL");
+        out.url = u.href;
+      }
+      if (data.title === undefined && data.text === undefined && data.url === undefined) throw new TypeError("Failed to execute 'share' on 'Navigator': No known share data fields supplied.");
+      return out;
+    }
+    nval('share', function (data) {
+      var d;
+      try { d = shareData(data); } catch (e) { return Promise.reject(e); }
+      if (typeof g.__nirvanaShare !== 'function' || !g.__nirvanaShare(d.title, d.text, d.url)) {
+        return Promise.reject(new g.DOMException("Failed to execute 'share' on 'Navigator': Must be handling a user gesture to perform a share request.", 'NotAllowedError'));
+      }
+      return Promise.resolve();
+    });
+    nval('canShare', function (data) { try { shareData(data); return typeof g.__nirvanaShare === 'function'; } catch (e) { return false; } });
+    // Async Clipboard: writing goes to the device clipboard after a tap; the page may not
+    // read the clipboard.
+    function clipWrite(text) {
+      return typeof g.__nirvanaClipboardWrite === 'function' && g.__nirvanaClipboardWrite(String(text));
+    }
+    var notAllowed = function (what) { return Promise.reject(new g.DOMException('Clipboard ' + what + ' is not allowed: the page needs a recent tap (write) and cannot read the clipboard.', 'NotAllowedError')); };
+    nval('clipboard', {
+      writeText: function (text) { return clipWrite(text) ? Promise.resolve() : notAllowed('write'); },
+      write: function (items) {
+        var item = items && items[0];
+        if (!item || typeof item.getType !== 'function' || !item.types || item.types.indexOf('text/plain') < 0) return notAllowed('write');
+        // Text is taken while the tap still counts, then copied.
+        return Promise.resolve(item.getType('text/plain')).then(function (b) { return typeof b === 'string' ? b : b.text(); })
+          .then(function (t) { if (!clipWrite(t)) throw new g.DOMException('Clipboard write is not allowed.', 'NotAllowedError'); });
+      },
+      readText: function () { return notAllowed('read'); },
+      read: function () { return notAllowed('read'); },
+      addEventListener: function () {}, removeEventListener: function () {}
+    });
+    if (typeof g.ClipboardItem === 'undefined') {
+      g.ClipboardItem = function ClipboardItem(items) {
+        this._items = items || {}; this.types = Object.keys(this._items); this.presentationStyle = 'unspecified';
+      };
+      g.ClipboardItem.prototype.getType = function (t) {
+        if (!(t in this._items)) return Promise.reject(new g.DOMException('The type was not found', 'NotFoundError'));
+        var v = this._items[t];
+        return Promise.resolve(v).then(function (x) { return typeof x === 'string' ? new g.Blob([x], { type: t }) : x; });
+      };
+      g.ClipboardItem.supports = function (t) { return t === 'text/plain'; };
+    }
     nval('permissions', g.__nirvanaPermissionsApi || { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
     nval('serviceWorker', { register: function () { return Promise.reject(new Error('Service workers are not supported')); }, getRegistrations: function () { return Promise.resolve([]); }, getRegistration: function () { return Promise.resolve(undefined); }, ready: new Promise(function () {}), controller: null, addEventListener: function () {} });
     nval('storage', { estimate: function () { return Promise.resolve({ quota: 0, usage: 0 }); }, persist: function () { return Promise.resolve(false); }, persisted: function () { return Promise.resolve(false); } });

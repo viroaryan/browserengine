@@ -5988,8 +5988,26 @@ impl NirvanaEngine {
         self.js_runtime.as_ref().map(|js| js.take_new_tab_requests()).unwrap_or_default()
     }
 
-    /// The pans `touch-action` allows over `node`: what every element from it up to the
-    /// root allows (CSS Pointer Events / touch-action §3).
+    /// Text the page put on the clipboard (`navigator.clipboard.writeText`, a `copy` or
+    /// `cut` command) since the last call, for the app to copy to the device clipboard.
+    pub fn take_clipboard_write(&self) -> Option<String> {
+        self.js_runtime.as_ref().and_then(|js| js.take_clipboard_write())
+    }
+
+    /// The page's `navigator.share()` request since the last call, as JSON
+    /// (`{"title","text","url"}`), for the app's share sheet.
+    pub fn take_share_request(&self) -> Option<String> {
+        let (title, text, url) = self.js_runtime.as_ref()?.take_share_requests().into_iter().next()?;
+        let mut out = String::from("{\"title\":");
+        crate::interaction::push_json_str(&mut out, &title);
+        out.push_str(",\"text\":");
+        crate::interaction::push_json_str(&mut out, &text);
+        out.push_str(",\"url\":");
+        crate::interaction::push_json_str(&mut out, &url);
+        out.push('}');
+        Some(out)
+    }
+
     /// Sets a slider's value from a finger at screen x `screen_x` over its track.
     /// Returns whether the value changed.
     fn set_slider_at(&mut self, slider: NodeId, screen_x: f32) -> bool {
@@ -6038,6 +6056,8 @@ impl NirvanaEngine {
         }
     }
 
+    /// The pans `touch-action` allows over `node`: what every element from it up to the
+    /// root allows (CSS Pointer Events / touch-action §3).
     fn allowed_pans(&self, node: NodeId) -> u8 {
         let (Some(dom), Some(styles)) = (self.dom.as_ref(), self.style_tree.as_ref()) else {
             return nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;

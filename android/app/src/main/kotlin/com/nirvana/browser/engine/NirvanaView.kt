@@ -196,6 +196,36 @@ class NirvanaView @JvmOverloads constructor(
      */
     var onFileChooserListener: ((String) -> Unit)? = null
 
+    /**
+     * Copies what the page put on the clipboard to the device clipboard, and opens the
+     * share sheet for a `navigator.share()` request. Call with [engineLock] held.
+     */
+    private fun deliverPageHandoffs(eng: NirvanaEngine) {
+        eng.takeClipboardWrite()?.let { text ->
+            post {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Copied text", text))
+            }
+        }
+        eng.takeShareRequest()?.let { json ->
+            post { openShareSheet(json) }
+        }
+    }
+
+    private fun openShareSheet(json: String) {
+        val req = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return
+        val title = req.optString("title")
+        val body = listOf(req.optString("text"), req.optString("url")).filter { it.isNotEmpty() }.joinToString("\n")
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, body)
+            if (title.isNotEmpty()) putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+        }
+        val chooser = android.content.Intent.createChooser(send, title.ifEmpty { null })
+        if (context !is android.app.Activity) chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(chooser) }
+    }
+
     /** A file the user picked for the page: display name, MIME type, last-modified ms, bytes. */
     class ChosenFile(val name: String, val mime: String, val lastModifiedMs: Double, val bytes: ByteArray)
 
@@ -304,6 +334,7 @@ class NirvanaView @JvmOverloads constructor(
                         for (url in eng.takeNewTabRequests()) {
                             post { onNewTabListener?.invoke(url) }
                         }
+                        deliverPageHandoffs(eng)
                         // GIFs / APNGs / animated WebPs on the page advance on their own clock;
                         // CSS spinners are coalesced inside nativeAdvanceAnimations to avoid
                         // redundant full-frame redraws on every tick.
@@ -711,6 +742,7 @@ class NirvanaView @JvmOverloads constructor(
                 }
 
                 nudgeLoop()
+                synchronized(engineLock) { _engine?.let { deliverPageHandoffs(it) } }
                 val fileRequest = synchronized(engineLock) { _engine?.takeFileChooser() }
                 if (fileRequest != null) {
                     imm?.hideSoftInputFromWindow(windowToken, 0)
