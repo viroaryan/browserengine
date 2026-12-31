@@ -1436,8 +1436,8 @@ dependencies = [
 name = "nirvana_font"
 version = "0.1.0"
 dependencies = [
- "fontdue",
  "nirvana_core",
+ "nirvana_glyph",
  "rustybuzz",
  "tiny-skia",
  "ttf-parser",
@@ -1463,6 +1463,14 @@ dependencies = [
  "sqzer-rav1d",
  "tiff",
  "tiny-skia",
+]
+
+[[package]]
+name = "nirvana_glyph"
+version = "0.1.0"
+dependencies = [
+ "fontdue",
+ "ttf-parser",
 ]
 
 [[package]]

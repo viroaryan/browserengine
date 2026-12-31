@@ -130,7 +130,7 @@ impl ttf_parser::OutlineBuilder for PathSink {
 
 impl Font {
     /// Outlines `glyph_id` at this instance's variation coordinates and fills it with
-    /// anti-aliasing. Placement follows fontdue's convention (`ymin` = bitmap bottom,
+    /// anti-aliasing. Placement follows the glyph rasterizer's convention (`ymin` = bitmap bottom,
     /// positive up from the baseline).
     fn rasterize_varied(&self, glyph_id: u16, px: f32) -> GlyphBitmap {
         let empty = |adv: f32| GlyphBitmap { width: 0, height: 0, xmin: 0, ymin: 0, advance_width: adv, alpha_mask: Vec::new(), color: None };

@@ -1,0 +1,17 @@
+[package]
+name = "nirvana_glyph"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Glyph outlines built on demand and rasterized by signed-area accumulation (a fork of fontdue 0.9.5's font and raster code, MIT)"
+
+[lints]
+workspace = true
+
+[dependencies]
+ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
+
+[dev-dependencies]
+# Reference rasterizer for the comparison test only.
+fontdue = "0.9.5"

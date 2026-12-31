@@ -10,7 +10,7 @@ use std::sync::Arc;
 const MAX_DECOMPRESSED_FONT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Decodes raw TTF/OTF, WOFF 1.0 (`wOFF`), or WOFF 2.0 (`wOF2`) web font bytes into
-/// raw OpenType/TrueType bytes suitable for `fontdue`.
+/// raw OpenType/TrueType bytes for the font parser.
 pub fn decode_web_font_bytes(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
     if bytes.len() < 16 {
         return None;

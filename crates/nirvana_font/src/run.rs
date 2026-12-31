@@ -204,7 +204,7 @@ fn is_plain_ascii(text: &str) -> bool {
     text.bytes().all(|b| (0x20..0x7F).contains(&b))
 }
 
-/// Measures the shaped advance width of a run in CSS pixels using `fontdue` + kerning for
+/// Measures the shaped advance width of a run in CSS pixels using table advances + kerning for
 /// plain ASCII LTR and full `rustybuzz` OpenType GSUB/GPOS + UAX #9 BiDi for complex scripts.
 pub fn measure_run_directed(
     resolved: &ResolvedFont,
@@ -217,7 +217,7 @@ pub fn measure_run_directed(
         return 0.0;
     }
 
-    // Fast path for plain ASCII LTR: exact fontdue advance + TrueType kerning in nanoseconds
+    // Fast path for plain ASCII LTR: exact table advance + TrueType kerning in nanoseconds
     // (skipped when a subset/icon webfont lacks glyphs so per-character fallback rescues ASCII).
     if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
         let mut width = resolved.face.font.ascii_run_width(text, font_size);
@@ -252,7 +252,7 @@ pub fn measure_run_directed(
                 }
             } else {
                 for ch in seg.chars() {
-                    total_width += face.font.inner().metrics(ch, font_size).advance_width;
+                    total_width += face.font.inner().advance_width(ch, font_size);
                     glyph_count += 1;
                 }
             }
@@ -271,14 +271,12 @@ pub fn space_width(resolved: &ResolvedFont, font_size: f32) -> f32 {
             .face
             .font
             .inner()
-            .metrics(' ', font_size)
-            .advance_width
+            .advance_width(' ', font_size)
     } else {
         font_for_char(resolved, ' ')
             .font
             .inner()
-            .metrics(' ', font_size)
-            .advance_width
+            .advance_width(' ', font_size)
     }
 }
 
@@ -292,7 +290,7 @@ pub fn rasterize_run(
     rasterize_run_directed(resolved, text, font_size, letter_spacing, false)
 }
 
-/// Shapes (via `rustybuzz` GSUB/GPOS for complex scripts, kerning-aware `fontdue` fast-path for
+/// Shapes (via `rustybuzz` GSUB/GPOS for complex scripts, kerning-aware table-advance fast path for
 /// plain ASCII LTR), reorders (via UAX #9 BiDi), and rasterizes every glyph in visual order.
 pub fn rasterize_run_directed(
     resolved: &ResolvedFont,

@@ -56,8 +56,7 @@ impl Font {
                 total_width += f.glyph_index(c).and_then(|g| f.glyph_hor_advance(g)).unwrap_or(0) as f32 * vscale;
                 continue;
             }
-            let metrics = self.inner().metrics(c, font_size_px);
-            total_width += metrics.advance_width;
+            total_width += self.inner().advance_width(c, font_size_px);
         }
 
         let height = (ascent - descent).max(font_size_px);

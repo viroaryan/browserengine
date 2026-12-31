@@ -1,4 +1,4 @@
-//! The per-face ASCII tables and the shaping cache must give exactly what fontdue and
+//! The per-face ASCII tables and the shaping cache must give exactly what the glyph metrics and
 //! rustybuzz give when asked directly.
 
 use nirvana_font::Font;
@@ -20,7 +20,7 @@ fn direct_ascii_width(font: &Font, text: &str, px: f32) -> f32 {
 }
 
 #[test]
-fn ascii_table_width_equals_fontdue_bit_for_bit() {
+fn ascii_table_width_equals_glyph_metrics_bit_for_bit() {
     let font = Font::default_font();
     for text in ["Hello, World!", "AVATAR Yo To Wa", "The quick brown fox jumps over the lazy dog 0123456789", "~!@#$%^&*()_+{}|:\"<>?", " ", "LT AV WA Ty"] {
         for px in [9.0, 13.333, 16.0, 21.5, 48.0, 200.0] {

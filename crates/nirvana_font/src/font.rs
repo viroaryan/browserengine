@@ -1,7 +1,7 @@
 //! Font loading, embedded default face, and TrueType metadata inspection.
 
 use crate::rasterizer::GlyphBitmap;
-use fontdue::{Font as InnerFont, FontSettings};
+use nirvana_glyph::{Font as InnerFont, FontSettings};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -16,18 +16,20 @@ const PRINTABLE_ASCII_MASK: u128 = (1u128 << (0x7F - 0x20)) - 1;
 /// A shaped run's cache key: the text and whether it was shaped right-to-left.
 type ShapeKey = (Box<str>, bool);
 
-/// Parsed fontdue faces by (hash, length, collection index) of their sfnt bytes, most
-/// recently used last. fontdue builds every glyph outline when it parses a face, which
-/// is most of a face's load time, so a face loaded again (the same web font on the next
-/// page of a site, the same file under two family names) reuses the parse.
+/// Parsed faces by (hash, length, collection index) of their sfnt bytes, most recently
+/// used last. A face loaded again (the same web font on the next page of a site, the
+/// same file under two family names) shares the bytes and every glyph outline built so far.
 struct InnerCache {
-    entries: Vec<(InnerKey, Arc<InnerFont>)>,
+    entries: Vec<(InnerKey, Shared)>,
     budget_bytes: usize,
 }
 
 type InnerKey = (u64, usize, u32);
 
-/// The parsed outlines take several times the file's size.
+/// One copy of a face's bytes and its parsed glyph data.
+type Shared = (Arc<Vec<u8>>, Arc<InnerFont>);
+
+/// Built outlines can take several times the file's size.
 const INNER_CACHE_COST_PER_BYTE: usize = 6;
 
 impl InnerCache {
@@ -35,7 +37,7 @@ impl InnerCache {
         Self { entries: Vec::new(), budget_bytes }
     }
 
-    fn get(&mut self, key: InnerKey) -> Option<Arc<InnerFont>> {
+    fn get(&mut self, key: InnerKey) -> Option<Shared> {
         let pos = self.entries.iter().position(|(k, _)| *k == key)?;
         let entry = self.entries.remove(pos);
         let inner = entry.1.clone();
@@ -45,12 +47,12 @@ impl InnerCache {
 
     /// Adds a parse (unless another thread added the same one meanwhile) and drops the
     /// least recently used parses past the budget; the newest always stays.
-    fn insert(&mut self, key: InnerKey, inner: Arc<InnerFont>) -> Arc<InnerFont> {
+    fn insert(&mut self, key: InnerKey, inner: Shared) -> Shared {
         if let Some(existing) = self.get(key) {
             return existing;
         }
         self.entries.push((key, inner.clone()));
-        let cost = |e: &[(InnerKey, Arc<InnerFont>)]| e.iter().map(|((_, len, _), _)| len * INNER_CACHE_COST_PER_BYTE).sum::<usize>();
+        let cost = |e: &[(InnerKey, Shared)]| e.iter().map(|((_, len, _), _)| len * INNER_CACHE_COST_PER_BYTE).sum::<usize>();
         while self.entries.len() > 1 && cost(&self.entries) > self.budget_bytes {
             self.entries.remove(0);
         }
@@ -69,14 +71,16 @@ fn inner_key(data: &[u8], collection_index: u32) -> InnerKey {
     (h.finish(), data.len(), collection_index)
 }
 
-fn shared_inner(data: &[u8], settings: FontSettings) -> Result<Arc<InnerFont>, &'static str> {
+fn shared_inner(data: &[u8], settings: FontSettings) -> Result<Shared, &'static str> {
     let key = inner_key(data, settings.collection_index);
-    if let Some(inner) = INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
-        return Ok(inner);
+    if let Some(shared) = INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+        return Ok(shared);
     }
-    // Parsed outside the lock: faces from different threads parse in parallel.
-    let inner = Arc::new(InnerFont::from_bytes(data, settings)?);
-    Ok(INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, inner))
+    // Parsed outside the lock: faces from different threads parse in parallel. One copy
+    // of the bytes serves the outlines, the shaper and the tables.
+    let bytes = Arc::new(data.to_vec());
+    let inner = Arc::new(InnerFont::from_bytes(bytes.clone(), settings)?);
+    Ok(INNER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (bytes, inner)))
 }
 
 /// A parsed TrueType/OpenType vector font with raw sfnt bytes for OpenType shaping
@@ -146,10 +150,10 @@ impl Font {
             collection_index,
             ..FontSettings::default()
         };
-        if !fontdue_name_is_safe(data, collection_index) {
+        if !name_table_is_sound(data, collection_index) {
             return Err("malformed font name table");
         }
-        let inner = shared_inner(data, settings)?;
+        let (raw_bytes, inner) = shared_inner(data, settings)?;
         let axes: Vec<Axis> = ttf_parser::Face::parse(data, collection_index)
             .map(|f| {
                 f.variation_axes()
@@ -176,7 +180,7 @@ impl Font {
         let vmetrics = platform_vertical_metrics(data);
         Ok(Self {
             inner,
-            raw_bytes: Arc::new(data.to_vec()),
+            raw_bytes,
             units_per_em,
             ascii_mask,
             vmetrics,
@@ -264,7 +268,7 @@ impl Font {
             })
             .filter(|(tag, v)| self.axes.iter().any(|a| &a.tag == tag && (a.default - v).abs() > 0.01))
             .collect();
-        // Only the ASCII fast path's fontdue metrics would ignore the coordinates.
+        // Only the ASCII fast path's table metrics would ignore the coordinates.
         f.ascii_mask = 0;
         Some(f)
     }
@@ -283,7 +287,7 @@ impl Font {
         self.variable_default_weight
     }
 
-    /// Returns a reference to the underlying `fontdue::Font`.
+    /// The face's glyph outlines and metrics (outlines are built on first use).
     pub fn inner(&self) -> &InnerFont {
         &self.inner
     }
@@ -298,7 +302,7 @@ impl Font {
             let upem = self.inner.units_per_em();
             let mut advance = [0f32; 95];
             for (i, a) in advance.iter_mut().enumerate() {
-                *a = self.inner.metrics((0x20 + i as u8) as char, upem).advance_width;
+                *a = self.inner.advance_width((0x20 + i as u8) as char, upem);
             }
             let mut kern = vec![0f32; 95 * 95];
             let mut any = false;
@@ -314,9 +318,9 @@ impl Font {
         })
     }
 
-    /// Width in px of printable-ASCII `text` as fontdue measures it (advance plus pair
+    /// Width in px of printable-ASCII `text` as the glyph metrics give it (advance plus pair
     /// kerning), from tables built once per face instead of per character. Bytes outside
-    /// printable ASCII fall back to fontdue. Same arithmetic as fontdue: `units * (px / upem)`.
+    /// printable ASCII fall back to the glyph metrics. Same arithmetic: `units * (px / upem)`.
     pub fn ascii_run_width(&self, text: &str, px: f32) -> f32 {
         let scale = self.inner.scale_factor(px);
         let m = self.ascii_metrics();
@@ -333,7 +337,7 @@ impl Font {
                 }
             match b {
                 Some(c) => width += m.advance[c as usize] * scale,
-                None => width += self.inner.metrics(ch, px).advance_width,
+                None => width += self.inner.advance_width(ch, px),
             }
             prev = b;
         }
@@ -551,14 +555,13 @@ pub struct Axis {
     pub max: f32,
 }
 
-/// `fontdue` decodes the face's first Unicode full-name record (name id 4) as UTF-16 with
-/// no checks: an odd-length record indexes past the end (a panic), and an unpaired
-/// surrogate builds an invalid `char` (undefined behaviour). A web font controls those
-/// bytes, so such a font is refused before it reaches `fontdue`. Found by `cargo fuzz`
-/// (`fuzz/fuzz_targets/font_parse.rs`).
-fn fontdue_name_is_safe(data: &[u8], collection_index: u32) -> bool {
+/// Whether the face's first Unicode full-name record (name id 4) is valid UTF-16: an
+/// odd-length record or an unpaired surrogate marks a broken or hostile file (fontdue,
+/// which parsed faces before `nirvana_glyph`, crashed on both), so such a font is refused.
+/// Found by `cargo fuzz` (`fuzz/fuzz_targets/font_parse.rs`).
+fn name_table_is_sound(data: &[u8], collection_index: u32) -> bool {
     let Ok(face) = ttf_parser::Face::parse(data, collection_index) else {
-        return true; // fontdue fails to parse it too, before reading names
+        return true; // the face parser refuses it anyway, before names matter
     };
     let Some(name) = face.names().into_iter().find(|n| n.name_id == 4 && n.is_unicode()) else {
         return true;
@@ -577,8 +580,10 @@ mod shared_parse_tests {
 
     const FACE: &[u8] = include_bytes!("../assets/default_font.ttf");
 
-    fn parse() -> Arc<InnerFont> {
-        Arc::new(InnerFont::from_bytes(FACE, FontSettings::default()).expect("face"))
+    fn parse() -> Shared {
+        let bytes = Arc::new(FACE.to_vec());
+        let inner = Arc::new(InnerFont::from_bytes(bytes.clone(), FontSettings::default()).expect("face"));
+        (bytes, inner)
     }
 
     #[test]
@@ -587,10 +592,10 @@ mod shared_parse_tests {
         let key = inner_key(FACE, 0);
         let first = cache.insert(key, parse());
         let again = cache.get(key).expect("cached");
-        assert!(Arc::ptr_eq(&first, &again));
+        assert!(Arc::ptr_eq(&first.1, &again.1) && Arc::ptr_eq(&first.0, &again.0));
         // A second parse of the same bytes added later keeps the first.
         let kept = cache.insert(key, parse());
-        assert!(Arc::ptr_eq(&first, &kept));
+        assert!(Arc::ptr_eq(&first.1, &kept.1));
     }
 
     #[test]

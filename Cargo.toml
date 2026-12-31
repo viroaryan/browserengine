@@ -13,6 +13,7 @@ members = [
     "crates/nirvana_shader",
     "crates/nirvana_gpu",
     "crates/nirvana_android",
+    "crates/nirvana_glyph",
     "crates/nirvana_font",
     "crates/nirvana_net",
     "crates/nirvana_js",
