@@ -265,6 +265,10 @@ pub struct NirvanaEngine {
     /// An `<input type=file>` the user tapped (or a tap's script clicked), waiting for the
     /// app's file chooser; then the one whose chooser is open, with the files received.
     pending_file_chooser: Option<NodeId>,
+    /// A date, time or colour input the user tapped (or a tap's `showPicker()`), waiting
+    /// for the app's picker; then the one whose picker is open, with its kind.
+    pending_value_picker: Option<NodeId>,
+    open_value_picker: Option<(NodeId, &'static str)>,
     open_file_chooser: Option<(NodeId, Vec<std::sync::Arc<nirvana_dom::FileData>>)>,
     open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
@@ -597,6 +601,8 @@ impl NirvanaEngine {
             pending_select_picker: None,
             drag: None,
             pending_file_chooser: None,
+            pending_value_picker: None,
+            open_value_picker: None,
             open_file_chooser: None,
             open_select_picker: None,
             display_list: None,
@@ -1860,6 +1866,8 @@ impl NirvanaEngine {
         self.drag = None;
         self.pending_file_chooser = None;
         self.open_file_chooser = None;
+        self.pending_value_picker = None;
+        self.open_value_picker = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -2258,6 +2266,8 @@ impl NirvanaEngine {
         self.drag = None;
         self.pending_file_chooser = None;
         self.open_file_chooser = None;
+        self.pending_value_picker = None;
+        self.open_value_picker = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -4279,6 +4289,9 @@ impl NirvanaEngine {
                 if let Some(input) = js.take_file_chooser_request() {
                     self.pending_file_chooser = Some(input);
                 }
+                if let Some(input) = js.take_value_picker_request() {
+                    self.pending_value_picker = Some(input);
+                }
                 if js.has_mutated() {
                     dom_mutated = true;
                 }
@@ -4363,6 +4376,8 @@ impl NirvanaEngine {
                         self.pending_select_picker = Some(sel);
                     } else if crate::interaction::is_enabled_file_input(&dom, target_id) {
                         self.pending_file_chooser = Some(target_id);
+                    } else if crate::interaction::value_picker_kind(&dom, target_id).is_some() {
+                        self.pending_value_picker = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -4378,6 +4393,8 @@ impl NirvanaEngine {
                         self.pending_select_picker = Some(sel);
                     } else if crate::interaction::is_enabled_file_input(dom, target_id) {
                         self.pending_file_chooser = Some(target_id);
+                    } else if crate::interaction::value_picker_kind(dom, target_id).is_some() {
+                        self.pending_value_picker = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -4453,9 +4470,12 @@ impl NirvanaEngine {
                     }
                     if t.eq_ignore_ascii_case("input") {
                         let itype = d.get_attribute(focus_node, "type").unwrap_or("text");
+                        // Controls with a picker or none (files, colours, dates, ranges,
+                        // image buttons) take no keyboard.
                         return !matches!(
                             itype.to_ascii_lowercase().as_str(),
-                            "checkbox" | "radio" | "submit" | "button" | "reset" | "hidden"
+                            "checkbox" | "radio" | "submit" | "button" | "reset" | "hidden" | "file" | "color" | "range"
+                                | "image" | "date" | "time" | "datetime-local" | "month" | "week"
                         );
                     }
                     false
@@ -6091,6 +6111,58 @@ impl NirvanaEngine {
         };
         self.open_file_chooser = Some((input, Vec::new()));
         Some(json)
+    }
+
+    /// The picker a date, time or colour input asks for after a tap, as JSON (see
+    /// [`crate::interaction::value_picker_json`]), or None.
+    pub fn take_value_picker(&mut self) -> Option<String> {
+        let input = self.pending_value_picker.take()?;
+        let describe = |dom: &DomTree| {
+            crate::interaction::value_picker_kind(dom, input)
+                .map(|kind| (kind, crate::interaction::value_picker_json(dom, input, kind)))
+        };
+        let (kind, json) = match self.shared_dom {
+            Some(ref shared) => describe(&shared.borrow())?,
+            None => describe(self.dom.as_ref()?)?,
+        };
+        self.open_value_picker = Some((input, kind));
+        Some(json)
+    }
+
+    /// The user's pick in the date, time or colour picker: set as the input's value
+    /// (when it fits the type) with `input` and `change`. An empty string clears it.
+    /// Returns whether the value changed.
+    pub fn choose_picker_value(&mut self, value: &str) -> bool {
+        let Some((input, kind)) = self.open_value_picker.take() else { return false };
+        let new = if value.is_empty() { Some(String::new()) } else { crate::interaction::sanitize_picked_value(kind, value) };
+        let Some(new) = new else { return false };
+        let changed = if let Some(ref shared) = self.shared_dom {
+            let mut d = shared.borrow_mut();
+            let changed = d.control_value(input).unwrap_or_default() != new;
+            d.set_control_value(input, &new);
+            drop(d);
+            self.dom = Some(shared.borrow().clone());
+            changed
+        } else if let Some(ref mut d) = self.dom {
+            let changed = d.control_value(input).unwrap_or_default() != new;
+            d.set_control_value(input, &new);
+            changed
+        } else {
+            false
+        };
+        if changed {
+            if let Some(js) = self.js_runtime.as_mut() {
+                let _ = js.dispatch_event(input, "input");
+                let _ = js.dispatch_event(input, "change");
+            }
+            self.render_guarded();
+        }
+        changed
+    }
+
+    /// Closes the date, time or colour picker without a pick.
+    pub fn cancel_value_picker(&mut self) {
+        self.open_value_picker = None;
     }
 
     /// One file the user chose in the open file chooser.

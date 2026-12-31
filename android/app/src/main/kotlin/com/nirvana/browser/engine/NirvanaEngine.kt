@@ -456,6 +456,26 @@ class NirvanaEngine internal constructor(
         nativeFinishFileChoice(nativePtr, cancelled)
     }
 
+    /** The picker a tapped date, time or colour field asks for, as JSON, or null (see [ValuePicker]). */
+    @Synchronized
+    fun takeValuePicker(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeValuePicker(nativePtr)
+    }
+
+    /** The pick for the open [ValuePicker] ("" clears the field); true when the value changed. */
+    @Synchronized
+    fun choosePickerValue(value: String): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeChoosePickerValue(nativePtr, value)
+    }
+
+    @Synchronized
+    fun cancelValuePicker() {
+        if (nativePtr == 0L) return
+        nativeCancelValuePicker(nativePtr)
+    }
+
     /** The picker for a `<select>` the user just tapped, as JSON, or null (see [SelectPicker]). */
     @Synchronized
     fun takeSelectPicker(): String? {
@@ -739,6 +759,9 @@ class NirvanaEngine internal constructor(
     private external fun nativeTakeNewTabRequests(enginePtr: Long): String?
     private external fun nativeTakeSelectPicker(enginePtr: Long): String?
     private external fun nativeTakeFileChooser(enginePtr: Long): String?
+    private external fun nativeTakeValuePicker(enginePtr: Long): String?
+    private external fun nativeChoosePickerValue(enginePtr: Long, value: String): Boolean
+    private external fun nativeCancelValuePicker(enginePtr: Long)
     private external fun nativeAddChosenFile(enginePtr: Long, name: String, mime: String, lastModifiedMs: Double, bytes: ByteArray)
     private external fun nativeFinishFileChoice(enginePtr: Long, cancelled: Boolean)
     private external fun nativeDragStart(enginePtr: Long, downX: Float, downY: Float, x: Float, y: Float): Int

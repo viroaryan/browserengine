@@ -945,6 +945,53 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeN
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// The picker a date, time or colour input asks for after a tap, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeValuePicker(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, |engine| engine.take_value_picker()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The user's pick in the date, time or colour picker ("" clears the field).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeChoosePickerValue(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    value: JString,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(v) = env.get_string(&value) else { return false };
+        let v: String = v.into();
+        with_engine_mut(engine_ptr, |engine| engine.choose_picker_value(&v)).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
+/// Closes the date, time or colour picker without a pick.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCancelValuePicker(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.cancel_value_picker());
+    }));
+}
+
 /// The file chooser an `<input type=file>` asks for after a tap, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeFileChooser(

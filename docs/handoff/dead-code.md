@@ -369,6 +369,35 @@ Tests: nirvana_js/tests/text_tracks_test.rs (2), select_picker_test.rs (+1).
   - Removed dead Blob/File fallbacks from dom_prelude (the web API prelude installs them first).
 Tests: nirvana_android/tests/file_upload_test.rs (2).
 
+## Round 23 (Dec 31)
+- Date, time and colour fields had no picker: a tap opened the text keyboard. Now a tap on
+  an enabled, editable `date`/`time`/`datetime-local`/`month`/`week`/`color` input (or a
+  tap's `showPicker()`) asks the app: `NirvanaEngine::take_value_picker` (JSON: type,
+  value, min, max, step), `choose_picker_value` (checked against the type, then `input` +
+  `change`), `cancel_value_picker`; JNI `nativeTakeValuePicker / nativeChoosePickerValue /
+  nativeCancelValuePicker`; Kotlin `engine/ValuePicker.kt` (DatePicker/TimePicker dialogs,
+  ISO weeks, a swatch + hex colour dialog, Clear). Pickers and file/range/image inputs no
+  longer open the keyboard.
+- nirvana_html's value sanitization and stepping (`sanitize_input_value`,
+  `sanitize_range_value`, `DateTimeColorParser`, `InputConstraintSpec::step_up`) was only
+  used by its own tests. Now wired in through `sanitized_input_value`,
+  `input_value_as_number`, `input_value_from_number` and `step_input_value`:
+  - `input.value` reads and writes are sanitized for the type (colour lower case or
+    #000000, invalid date/number as "", range clamped and stepped); form submission sends
+    the same value.
+  - `valueAsNumber`, `valueAsDate`, `stepUp()`, `stepDown()` exist (they were missing),
+    with InvalidStateError for types without them. Week numbers start at Monday 1969-12-29.
+  - A number field holding non-numeric text reports `validity.badInput`.
+- Forms had no named properties: `form.email` was undefined. `named.rs::collect_form_names`
+  passes each form's control ids/names after tree changes; the prelude defines live getters
+  (RadioNodeList with `value` for several radios; names hide prototype members as in
+  browsers). `form.elements` now includes controls outside the form that name it with
+  `form="id"` and drops ones inside that name another form.
+- `new URLSearchParams(formData / Map / any iterable)` read the object's own fields
+  instead of its entries; a pair without 2 items now throws TypeError; a stray `%` in a
+  query no longer throws URIError.
+Tests: nirvana_android/tests/value_picker_test.rs (4).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

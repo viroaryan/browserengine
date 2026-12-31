@@ -170,6 +170,8 @@ pub struct DomHandle {
     /// An `<input type=file>` whose `click()` / `showPicker()` the page called during a
     /// tap: the embedder opens its file chooser for it.
     pub file_chooser_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
+    /// A date, time or colour input whose `showPicker()` the page called during a tap.
+    pub value_picker_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     /// A `<select>` whose `showPicker()` the page called, for the embedder.
     pub select_picker_request: Rc<Cell<Option<nirvana_dom::NodeId>>>,
     pub pointer_capture: Rc<Cell<Option<nirvana_dom::NodeId>>>,
@@ -252,6 +254,7 @@ impl DomHandle {
             pointer_down: Rc::new(Cell::new(false)),
             select_picker_request: Rc::new(Cell::new(None)),
             file_chooser_request: Rc::new(Cell::new(None)),
+            value_picker_request: Rc::new(Cell::new(None)),
             pointer_capture: Rc::new(Cell::new(None)),
             pending_pointer_capture: Rc::new(Cell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),

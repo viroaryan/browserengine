@@ -31,6 +31,102 @@ pub struct NamedProps {
     exposed: RefCell<HashMap<String, NodeId>>,
     /// Set once the prelude reports that it could not install the object.
     disabled: Cell<bool>,
+    /// Form → the control names last exposed on it (`form.email`, HTML §4.10.3).
+    forms: RefCell<HashMap<NodeId, Vec<String>>>,
+}
+
+/// The listed controls (HTML §4.10.2) a form's named properties come from; image inputs
+/// are left out, as in the spec.
+fn is_listed_control(dom: &DomTree, id: NodeId, tag: &str) -> bool {
+    match tag {
+        "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,
+        "input" => !dom.get_attribute(id, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("image")),
+        _ => false,
+    }
+}
+
+/// Each form with the ids and names of its controls, in tree order without repeats.
+/// A control belongs to the form that holds it, or to the one its `form` attribute names.
+pub fn collect_form_names(dom: &DomTree) -> Vec<(NodeId, Vec<String>)> {
+    let mut forms: Vec<(NodeId, Vec<String>)> = Vec::new();
+    let mut index: HashMap<NodeId, usize> = HashMap::new();
+    let mut by_id: HashMap<String, NodeId> = HashMap::new();
+    let mut owned: Vec<(NodeId, Option<NodeId>, Option<String>)> = Vec::new();
+    let mut stack: Vec<(NodeId, Option<NodeId>)> = Vec::new();
+    if let Some(first) = dom.get_node(dom.root_id()).and_then(|n| n.first_child) {
+        stack.push((first, None));
+    }
+    while let Some((id, form)) = stack.pop() {
+        let Some(node) = dom.get_node(id) else { continue };
+        if let Some(next) = node.next_sibling {
+            stack.push((next, form));
+        }
+        if dom.is_shadow_node(id) {
+            continue;
+        }
+        let NodeData::Element(el) = &node.data else { continue };
+        let mut inner = form;
+        if el.namespace == Namespace::Html {
+            let tag = el.tag_name.to_ascii_lowercase();
+            if tag == "form" {
+                index.insert(id, forms.len());
+                forms.push((id, Vec::new()));
+                if let Some(v) = el.get_attribute("id").filter(|v| !v.is_empty()) {
+                    by_id.entry(v.to_string()).or_insert(id);
+                }
+                inner = Some(id);
+            } else if is_listed_control(dom, id, &tag) {
+                owned.push((id, form, el.get_attribute("form").map(str::to_string)));
+            }
+        }
+        if let Some(child) = node.first_child {
+            stack.push((child, inner));
+        }
+    }
+    for (id, ancestor, form_attr) in owned {
+        let owner = match form_attr {
+            Some(f) => by_id.get(&f).copied(),
+            None => ancestor,
+        };
+        let Some(&slot) = owner.and_then(|f| index.get(&f)) else { continue };
+        let names = &mut forms[slot].1;
+        for attr in ["id", "name"] {
+            if let Some(v) = dom.get_attribute(id, attr).filter(|v| !v.is_empty())
+                && !names.iter().any(|n| n == v)
+            {
+                names.push(v.to_string());
+            }
+        }
+    }
+    forms
+}
+
+/// Brings each form's named properties (`form.email`) up to date.
+fn sync_forms(vm: &mut Vm, handle: &DomHandle, forms: Vec<(NodeId, Vec<String>)>) {
+    let state = &handle.named;
+    let apply = global_get(vm, "__nirvanaFormNamesApply");
+    if !vm.is_callable(&apply) {
+        return;
+    }
+    let mut changed: Vec<(NodeId, Vec<String>)> = Vec::new();
+    {
+        let mut seen = state.forms.borrow_mut();
+        seen.retain(|f, _| forms.iter().any(|(id, _)| id == f));
+        for (id, names) in forms {
+            if seen.get(&id) != Some(&names) {
+                seen.insert(id, names.clone());
+                changed.push((id, names));
+            }
+        }
+    }
+    for (id, names) in changed {
+        let Ok(form) = super::element::wrap(vm, handle, Some(id)) else { continue };
+        let list: Vec<Value> = names.iter().map(|n| js_str(n)).collect();
+        let list = array(vm, list);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            vm.call_toplevel(&apply, Value::Undefined, &[form, list]).is_ok()
+        }));
+    }
 }
 
 /// Elements whose `name` attribute also creates a named property (HTML §7.2.2.3).
@@ -89,15 +185,18 @@ pub fn sync(vm: &mut Vm, handle: &DomHandle) {
     if state.disabled.get() {
         return;
     }
-    let (version, names) = {
+    let (version, names, forms) = {
         let Ok(dom) = handle.dom.try_borrow() else { return };
         let version = dom.version();
         if version == state.synced_version.get() {
             return;
         }
-        (version, collect_names(&dom))
+        (version, collect_names(&dom), collect_form_names(&dom))
     };
     state.synced_version.set(version);
+    if !forms.is_empty() || !state.forms.borrow().is_empty() {
+        sync_forms(vm, handle, forms);
+    }
 
     let apply = global_get(vm, "__nirvanaNamedApply");
     if !vm.is_callable(&apply) {

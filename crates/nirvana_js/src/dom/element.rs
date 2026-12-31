@@ -1044,7 +1044,13 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
         let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
         let dom = h.dom.borrow();
         if has_value_mode(&dom, id) {
-            return Ok(js_str(&dom.control_value(id).unwrap_or_default()));
+            let raw = dom.control_value(id).unwrap_or_default();
+            // An input's value goes through its type's sanitization (a colour in lower case,
+            // an invalid date or number as "", a range clamped to min/max/step).
+            if is_tag(&dom, id, "input") {
+                return Ok(js_str(&nirvana_html::sanitized_input_value(&dom, id, &raw)));
+            }
+            return Ok(js_str(&raw));
         }
         // A select's value is its first selected option's; an option's is its text when
         // it has no value attribute.
@@ -1078,7 +1084,11 @@ fn make_value_accessor(vm: &mut Vm, handle: DomHandle) -> (ObjRef, ObjRef) {
             } else if has_value_mode(&dom, id) {
                 // Line breaks in a single-line input are stripped (value sanitization).
                 let is_textarea = dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
-                let v = if is_textarea { val.replace("\r\n", "\n").replace('\r', "\n") } else { val.replace(['\r', '\n'], "") };
+                let v = if is_textarea {
+                    val.replace("\r\n", "\n").replace('\r', "\n")
+                } else {
+                    nirvana_html::sanitized_input_value(&dom, id, &val)
+                };
                 dom.set_control_value(id, &v);
             } else if is_tag(&dom, id, "select") {
                 // The first option with that value is selected, every other one is not.

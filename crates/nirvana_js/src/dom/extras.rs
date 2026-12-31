@@ -309,6 +309,72 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaPointerCapture", Value::Object(cap));
 
+    // Numbers and steps of date, time, number and range inputs (HTML §4.10.5.4), from
+    // nirvana_html's parsers: __nirvanaValueAsNumber(el) -> number (NaN when unset),
+    // __nirvanaSetValueAsNumber(el, n), __nirvanaStepInput(el, n) (stepUp(n); negative n
+    // steps down), __nirvanaRawValue(el) (the stored value before sanitization).
+    let h = handle.clone();
+    let as_number = host_fn(vm, "__nirvanaValueAsNumber", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Number(f64::NAN)) };
+        let dom = h.dom.borrow();
+        let ty = nirvana_html::InputType::from_attr(dom.get_attribute(id, "type"));
+        let v = nirvana_html::sanitized_input_value(&dom, id, &dom.control_value(id).unwrap_or_default());
+        Ok(Value::Number(nirvana_html::input_value_as_number(ty, &v).unwrap_or(f64::NAN)))
+    });
+    global_set(vm, "__nirvanaValueAsNumber", Value::Object(as_number));
+    let h = handle.clone();
+    let set_number = host_fn(vm, "__nirvanaSetValueAsNumber", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let n = arg_num(vm, args, 1, f64::NAN);
+        let ty = nirvana_html::InputType::from_attr(h.dom.borrow().get_attribute(id, "type"));
+        if !nirvana_html::input_type_has_value_as_number(ty) {
+            return Err(crate::host::dom_exception(vm, "InvalidStateError", "This input element does not support Number values."));
+        }
+        if n.is_infinite() {
+            return Err(vm.type_error("The value provided is infinite."));
+        }
+        let v = nirvana_html::input_value_from_number(ty, n).unwrap_or_default();
+        {
+            let mut dom = h.dom.borrow_mut();
+            let v = nirvana_html::sanitized_input_value(&dom, id, &v);
+            dom.set_control_value(id, &v);
+        }
+        crate::dom::element::mark(&h);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetValueAsNumber", Value::Object(set_number));
+    let h = handle.clone();
+    let step = host_fn(vm, "__nirvanaStepInput", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let n = arg_num(vm, args, 1, 1.0);
+        let n = if n.is_finite() { n.trunc() as i64 } else { 0 };
+        let result = {
+            let dom = h.dom.borrow();
+            let cur = nirvana_html::sanitized_input_value(&dom, id, &dom.control_value(id).unwrap_or_default());
+            nirvana_html::step_input_value(&dom, id, &cur, n)
+        };
+        match result {
+            Ok(v) => {
+                {
+                    let mut dom = h.dom.borrow_mut();
+                    let v = nirvana_html::sanitized_input_value(&dom, id, &v);
+                    dom.set_control_value(id, &v);
+                }
+                crate::dom::element::mark(&h);
+                Ok(Value::Undefined)
+            }
+            Err(nirvana_html::StepError::InvalidStateError(m)) => Err(crate::host::dom_exception(vm, "InvalidStateError", &m)),
+            Err(nirvana_html::StepError::Overflow) => Err(crate::host::dom_exception(vm, "InvalidStateError", "The stepped value is out of range.")),
+        }
+    });
+    global_set(vm, "__nirvanaStepInput", Value::Object(step));
+    let h = handle.clone();
+    let raw = host_fn(vm, "__nirvanaRawValue", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(js_str("")) };
+        Ok(js_str(&h.dom.borrow().control_value(id).unwrap_or_default()))
+    });
+    global_set(vm, "__nirvanaRawValue", Value::Object(raw));
+
     // Chosen files of `<input type=file>` (HTML §4.10.5.1.18):
     // __nirvanaInputFiles(el) -> [[name, type, lastModified, ArrayBuffer]...],
     // __nirvanaClearInputFiles(el), __nirvanaRequestFileChooser(el).
@@ -342,6 +408,14 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaRequestFileChooser", Value::Object(req_chooser));
+    let h = handle.clone();
+    let req_value = host_fn(vm, "__nirvanaRequestValuePicker", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            h.value_picker_request.set(Some(id));
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaRequestValuePicker", Value::Object(req_value));
 
     // __nirvanaRequestSelectPicker(select): `select.showPicker()` asks the app to open
     // the select's picker (the engine takes it with the tap that allowed it).
