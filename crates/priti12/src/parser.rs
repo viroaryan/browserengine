@@ -281,7 +281,7 @@ impl<'a> Parser<'a> {
         let found = match &self.tok.kind {
             TokenKind::Eof => "end of input".to_string(),
             TokenKind::Punct(p) => format!("'{}'", p.as_str()),
-            TokenKind::Ident { name, .. } => format!("'{name}'"),
+            TokenKind::Ident { name, .. } => format!("'{}'", name.as_str()),
             TokenKind::Str { .. } => "string".into(),
             TokenKind::Number(_) | TokenKind::BigInt(_) => "number".into(),
             TokenKind::Template { .. } => "template".into(),
@@ -337,7 +337,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn binding_identifier(&mut self) -> PResult<(String, Span)> {
+    fn binding_identifier(&mut self) -> PResult<(Name, Span)> {
         let span = self.tok.span;
         let TokenKind::Ident { name, .. } = &self.tok.kind else {
             return Err(self.unexpected("expected identifier"));
@@ -360,7 +360,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Any identifier name, including reserved words (property names, labels after `.`).
-    fn identifier_name(&mut self) -> PResult<String> {
+    fn identifier_name(&mut self) -> PResult<Name> {
         match &self.tok.kind {
             TokenKind::Ident { .. } => match self.advance()?.kind {
                 TokenKind::Ident { name, .. } => Ok(name),
@@ -776,9 +776,9 @@ impl<'a> Parser<'a> {
             let name = name.clone();
             self.advance()?;
             match self.labels.names.iter().rev().find(|(l, _, _)| *l == name) {
-                None => return Err(self.err(start, format!("undefined label '{name}'"))),
+                None => return Err(self.err(start, format!("undefined label '{}'", name.as_str()))),
                 Some((_, is_loop, _)) if !is_break && !*is_loop => {
-                    return Err(self.err(start, format!("'{name}' does not label a loop")));
+                    return Err(self.err(start, format!("'{}' does not label a loop", name.as_str())));
                 }
                 _ => {}
             }
@@ -797,9 +797,9 @@ impl<'a> Parser<'a> {
         self.semicolon()?;
         let span = self.span_from(start);
         Ok(if is_break {
-            Stmt::Break(label, span)
+            Stmt::Break(label.map(String::from), span)
         } else {
-            Stmt::Continue(label, span)
+            Stmt::Continue(label.map(String::from), span)
         })
     }
 
@@ -872,7 +872,7 @@ impl<'a> Parser<'a> {
                 collect_pattern_names(p, &mut names);
                 for (i, (n, sp)) in names.iter().enumerate() {
                     if names[..i].iter().any(|(m, _)| m == n) {
-                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                        return Err(self.err(*sp, format!("Identifier '{}' has already been declared", n.as_str())));
                     }
                 }
                 for st in &body {
@@ -888,7 +888,7 @@ impl<'a> Parser<'a> {
                         _ => {}
                     }
                     if let Some((n, sp)) = lex.iter().find(|(n, _)| names.iter().any(|(m, _)| m == n)) {
-                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                        return Err(self.err(*sp, format!("Identifier '{}' has already been declared", n.as_str())));
                     }
                 }
             }
@@ -1059,14 +1059,14 @@ impl<'a> Parser<'a> {
         }
         for (i, (n, sp)) in names.iter().enumerate() {
             if names[..i].iter().any(|(m, _)| m == n) {
-                return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                return Err(self.err(*sp, format!("Identifier '{}' has already been declared", n.as_str())));
             }
         }
         let mut vars = Vec::new();
         collect_stmt_var_names(body, &mut vars);
         for (v, sp) in vars {
             if names.iter().any(|(n, _)| *n == v) {
-                return Err(self.err(sp, format!("Identifier '{v}' has already been declared")));
+                return Err(self.err(sp, format!("Identifier '{}' has already been declared", v.as_str())));
             }
         }
         Ok(())
@@ -1473,7 +1473,7 @@ impl<'a> Parser<'a> {
         }
         for (n, s) in names {
             if n == "eval" || n == "arguments" || STRICT_RESERVED.contains(&n.as_str()) {
-                return Err(self.err(s, format!("'{n}' is not a valid parameter name in strict mode")));
+                return Err(self.err(s, format!("'{}' is not a valid parameter name in strict mode", n.as_str())));
             }
         }
         Ok(())
@@ -1607,7 +1607,7 @@ impl<'a> Parser<'a> {
 
         let key_span = self.tok.span;
         let key = self.class_key()?;
-        let is_ctor_name = !is_static && matches!(&key, PropKey::Ident(n) | PropKey::Str(n) if n == "constructor");
+        let is_ctor_name = !is_static && (matches!(&key, PropKey::Ident(n) if n == "constructor") || matches!(&key, PropKey::Str(n) if n == "constructor"));
 
         if self.is(Punct::LParen) {
             if matches!(&key, PropKey::Private(n) if n == "constructor") {
@@ -1619,7 +1619,7 @@ impl<'a> Parser<'a> {
                 }
                 kind = MethodKind::Constructor;
             }
-            if is_static && matches!(&key, PropKey::Ident(n) | PropKey::Str(n) if n == "prototype") {
+            if is_static && (matches!(&key, PropKey::Ident(n) if n == "prototype") || matches!(&key, PropKey::Str(n) if n == "prototype")) {
                 return Err(self.err(key_span, "a static method cannot be named 'prototype'"));
             }
             let saved = self.ctx.allow_super_call;
@@ -1641,10 +1641,10 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected("expected '('"));
         }
         // A field.
-        if matches!(&key, PropKey::Ident(n) | PropKey::Str(n) | PropKey::Private(n) if n == "constructor") {
+        if (matches!(&key, PropKey::Ident(n) if n == "constructor") || matches!(&key, PropKey::Str(n) | PropKey::Private(n) if n == "constructor")) {
             return Err(self.err(key_span, "a class field cannot be named 'constructor'"));
         }
-        if is_static && matches!(&key, PropKey::Ident(n) | PropKey::Str(n) if n == "prototype") {
+        if is_static && (matches!(&key, PropKey::Ident(n) if n == "prototype") || matches!(&key, PropKey::Str(n) if n == "prototype")) {
             return Err(self.err(key_span, "a static field cannot be named 'prototype'"));
         }
         let value = if self.eat(Punct::Eq)? {
@@ -1755,7 +1755,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             return Ok(v);
         }
-        self.identifier_name()
+        self.identifier_name().map(String::from)
     }
 
     /// An import attribute key: an identifier name or any string.
@@ -1765,7 +1765,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             return Ok(v);
         }
-        self.identifier_name()
+        self.identifier_name().map(String::from)
     }
 
     fn import_attributes(&mut self) -> PResult<Vec<(String, String)>> {
@@ -1814,12 +1814,12 @@ impl<'a> Parser<'a> {
             self.advance()?;
             self.expect_word("as")?;
             let (n, _) = self.binding_identifier()?;
-            specifiers.push(ImportSpecifier::Namespace(n));
+            specifiers.push(ImportSpecifier::Namespace(n.to_string()));
             return self.import_from_phase(start, specifiers, true);
         }
         if self.at_identifier() {
             let (n, _) = self.binding_identifier()?;
-            specifiers.push(ImportSpecifier::Default(n));
+            specifiers.push(ImportSpecifier::Default(n.to_string()));
             if !self.eat(Punct::Comma)? {
                 return self.import_from(start, specifiers);
             }
@@ -1827,14 +1827,14 @@ impl<'a> Parser<'a> {
         if self.eat(Punct::Star)? {
             self.expect_word("as")?;
             let (n, _) = self.binding_identifier()?;
-            specifiers.push(ImportSpecifier::Namespace(n));
+            specifiers.push(ImportSpecifier::Namespace(n.to_string()));
         } else if self.eat(Punct::LBrace)? {
             while !self.eat(Punct::RBrace)? {
                 let is_str = matches!(self.tok.kind, TokenKind::Str { .. });
                 let span = self.tok.span;
                 let imported = self.module_export_name()?;
                 let local = if self.eat_word("as")? {
-                    self.binding_identifier()?.0
+                    self.binding_identifier()?.0.to_string()
                 } else {
                     if is_str {
                         return Err(self.err(span, "a string import name needs 'as'"));
@@ -2136,7 +2136,7 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             let span = self.tok.span;
-            let name = self.tok.ident_name().unwrap_or_default().to_string();
+            let name = Name::from(self.tok.ident_name().unwrap_or_default());
             let inner = Ctx { await_kw: is_async || self.ctx.await_kw, ..self.ctx };
             self.with_ctx(inner, |p| p.check_binding_name(&name, span))?;
             if is_async && name == "await" {
@@ -2811,7 +2811,7 @@ impl<'a> Parser<'a> {
                     return Err(self.err(start, "expected identifier"));
                 };
                 if self.is_reserved(name) {
-                    return Err(self.err(start, format!("unexpected reserved word '{name}'")));
+                    return Err(self.err(start, format!("unexpected reserved word '{}'", name.as_str())));
                 }
                 if self.ctx.in_class_field && name == "arguments" {
                     return Err(self.err(start, "'arguments' is not allowed in class field initializers"));
@@ -2893,8 +2893,9 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 let p = self.object_property()?;
-                if let ObjectProp::KeyValue(PropKey::Ident(k) | PropKey::Str(k), _) = &p
-                    && k == "__proto__"
+                if let ObjectProp::KeyValue(k, _) = &p
+                    && matches!(k, PropKey::Ident(n) if n == "__proto__")
+                        | matches!(k, PropKey::Str(n) if n == "__proto__")
                 {
                     if has_proto {
                         return Err(self.err(start, "duplicate __proto__ property"));
@@ -2948,7 +2949,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected("expected ':'"));
         };
         if matches!(key_tok.kind, TokenKind::Ident { .. }) && self.is_reserved(&name) {
-            return Err(self.err(key_tok.span, format!("unexpected reserved word '{name}'")));
+            return Err(self.err(key_tok.span, format!("unexpected reserved word '{}'", name.as_str())));
         }
         let init = if self.eat(Punct::Eq)? {
             Some(Box::new(self.assignment(false)?))
@@ -2977,7 +2978,7 @@ impl<'a> Parser<'a> {
             Expr::Ident(n, s) => {
                 let (n, s) = (std::mem::take(n), *s);
                 if self.ctx.strict && (n == "eval" || n == "arguments") {
-                    return Err(self.err(s, format!("cannot assign to '{n}' in strict mode")));
+                    return Err(self.err(s, format!("cannot assign to '{}' in strict mode", n.as_str())));
                 }
                 Ok(Pattern::Ident(n, s))
             }
@@ -3018,7 +3019,7 @@ impl<'a> Parser<'a> {
                     match p {
                         ObjectProp::Shorthand(name, init, s) => {
                             if self.ctx.strict && (name == "eval" || name == "arguments") {
-                                return Err(self.err(s, format!("cannot assign to '{name}' in strict mode")));
+                                return Err(self.err(s, format!("cannot assign to '{}' in strict mode", name.as_str())));
                             }
                             out.push(ObjectPatternProp {
                                 key: PropKey::Ident(name.clone()),
@@ -3053,7 +3054,7 @@ impl<'a> Parser<'a> {
 
     fn expr_to_elem(&self, mut e: Expr, binding: bool) -> PResult<PatternElem> {
         if let Expr::Assign { op: AssignOp::Assign, target, value, span } = &mut e {
-            let target = std::mem::replace(&mut **target, Pattern::Ident(String::new(), *span));
+            let target = std::mem::replace(&mut **target, Pattern::Ident(Name::default(), *span));
             let value = std::mem::replace(value, Box::new(Expr::Null(*span)));
             return Ok(PatternElem { target, default: Some(value) });
         }
@@ -3107,7 +3108,7 @@ impl<'a> Parser<'a> {
                     }
                     for (name, span) in &lex_tmp {
                         if !lex_all.insert(name.clone()) {
-                            return Err(self.err(*span, format!("Identifier '{name}' has already been declared")));
+                            return Err(self.err(*span, format!("Identifier '{}' has already been declared", name.as_str())));
                         }
                         lex_strict.insert(name.clone());
                     }
@@ -3115,7 +3116,7 @@ impl<'a> Parser<'a> {
                 Stmt::Class(cls) => {
                     if let Some(ref name) = cls.name {
                         if !lex_all.insert(name.clone()) {
-                            return Err(self.err(cls.span, format!("Identifier '{name}' has already been declared")));
+                            return Err(self.err(cls.span, format!("Identifier '{}' has already been declared", name.as_str())));
                         }
                         lex_strict.insert(name.clone());
                     }
@@ -3125,14 +3126,14 @@ impl<'a> Parser<'a> {
                         let plain = !f.is_async && !f.is_generator;
                         if !lex_all.insert(name.clone()) {
                             // B.3.2.4: sloppy blocks may repeat plain function declarations.
-                            if !(plain && !self.ctx.strict && plain_fns.contains(name)) {
-                                return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                            if !(plain && !self.ctx.strict && plain_fns.contains(name.as_str())) {
+                                return Err(self.err(f.span, format!("Identifier '{}' has already been declared", name.as_str())));
                             }
                         }
                         if plain {
-                            plain_fns.insert(name.clone());
+                            plain_fns.insert(name.to_string());
                         } else {
-                            plain_fns.remove(name);
+                            plain_fns.remove(name.as_str());
                         }
                         lex_strict.insert(name.clone());
                     }
@@ -3146,7 +3147,7 @@ impl<'a> Parser<'a> {
         }
         for (name, span) in vars {
             if lex_strict.contains(&name) {
-                return Err(self.err(span, format!("Identifier '{name}' has already been declared")));
+                return Err(self.err(span, format!("Identifier '{}' has already been declared", name.as_str())));
             }
         }
         Ok(())
@@ -3158,7 +3159,7 @@ impl<'a> Parser<'a> {
         use std::collections::HashSet;
         // Every top-level declared name: imports, lexical and var declarations (var names
         // nested in blocks included), functions and classes.
-        let mut declared: HashSet<String> = HashSet::new();
+        let mut declared: HashSet<Name> = HashSet::new();
         let mut names = Vec::new();
         for stmt in body {
             collect_stmt_var_names(stmt, &mut names);
@@ -3167,7 +3168,7 @@ impl<'a> Parser<'a> {
                     for spec in &imp.specifiers {
                         match spec {
                             ImportSpecifier::Default(n) | ImportSpecifier::Namespace(n) | ImportSpecifier::Named { local: n, .. } => {
-                                declared.insert(n.clone());
+                                declared.insert(n.clone().into());
                             }
                         }
                     }
@@ -3210,7 +3211,7 @@ impl<'a> Parser<'a> {
                 ExportDecl::Named { specifiers, source, span } => {
                     for (local, exported_name) in specifiers {
                         add(exported_name, *span)?;
-                        if source.is_none() && !declared.contains(local) {
+                        if source.is_none() && !declared.contains(local.as_str()) {
                             return Err(self.err(*span, format!("Export '{local}' is not defined in module")));
                         }
                     }
@@ -3225,7 +3226,7 @@ impl<'a> Parser<'a> {
     fn check_top_level_decls(
         &self,
         body: &[Stmt],
-        params: &[(String, Span)],
+        params: &[(Name, Span)],
         _fallback_span: Span,
     ) -> PResult<()> {
         use std::collections::HashSet;
@@ -3287,8 +3288,8 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         for (p, span) in params {
-            if top_lex.contains(p) {
-                return Err(self.err(*span, format!("Identifier '{p}' has already been declared")));
+            if top_lex.contains(p.as_str()) {
+                return Err(self.err(*span, format!("Identifier '{}' has already been declared", p.as_str())));
             }
         }
         let mut vars = Vec::new();
@@ -3302,15 +3303,15 @@ impl<'a> Parser<'a> {
             }
         }
         for (name, span) in vars {
-            if top_lex.contains(&name) {
-                return Err(self.err(span, format!("Identifier '{name}' has already been declared")));
+            if top_lex.contains(name.as_str()) {
+                return Err(self.err(span, format!("Identifier '{}' has already been declared", name.as_str())));
             }
         }
         Ok(())
     }
 }
 
-fn collect_stmt_var_names(stmt: &Stmt, out: &mut Vec<(String, Span)>) {
+fn collect_stmt_var_names(stmt: &Stmt, out: &mut Vec<(Name, Span)>) {
     match stmt {
         Stmt::Var(vd) if matches!(vd.kind, VarKind::Var) => {
             for d in &vd.decls {
@@ -3394,7 +3395,7 @@ fn check_accessor_params(kind: MethodKind, f: &Function) -> Result<(), &'static 
     }
 }
 
-fn collect_pattern_names(p: &Pattern, out: &mut Vec<(String, Span)>) {
+fn collect_pattern_names(p: &Pattern, out: &mut Vec<(Name, Span)>) {
     match p {
         Pattern::Ident(n, s) => out.push((n.clone(), *s)),
         Pattern::Object { props, rest, .. } => {
@@ -3421,6 +3422,9 @@ fn has_duplicate_params(params: &[Param]) -> bool {
     let mut names = Vec::new();
     for p in params {
         collect_pattern_names(&p.pattern, &mut names);
+    }
+    if names.len() <= 16 {
+        return names.iter().enumerate().any(|(i, (n, _))| names[..i].iter().any(|(m, _)| m == n));
     }
     let mut seen = std::collections::HashSet::new();
     names.into_iter().any(|(n, _)| !seen.insert(n))
@@ -3512,7 +3516,7 @@ fn is_using_decl(s: &Stmt) -> bool {
 
 fn hidden_call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
-        callee: Box::new(Expr::Ident(name.to_string(), span)),
+        callee: Box::new(Expr::Ident(Name::from(name), span)),
         args: args.into_iter().map(ArrayElem::Expr).collect(),
         optional: false,
         span,
@@ -3520,7 +3524,7 @@ fn hidden_call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
 }
 
 fn ident(name: &str, span: Span) -> Expr {
-    Expr::Ident(name.to_string(), span)
+    Expr::Ident(Name::from(name), span)
 }
 
 /// `if (e) {}`: evaluates `e` for its effects without touching the completion value.
@@ -3535,7 +3539,7 @@ fn add_resource_stmt(is_async: bool, name: &str, span: Span) -> Stmt {
 
 fn set_error_handler(span: Span) -> CatchClause {
     CatchClause {
-        param: Some(Pattern::Ident(DISPOSE_ERR.to_string(), span)),
+        param: Some(Pattern::Ident(Name::from(DISPOSE_ERR), span)),
         body: vec![effect_stmt(hidden_call("%DisposeSetError", vec![ident(DISPOSE_CAP, span), ident(DISPOSE_ERR, span)], span), span)],
         span,
     }
@@ -3565,7 +3569,7 @@ fn cap_decl(span: Span) -> Stmt {
     Stmt::Var(VarDecl {
         kind: VarKind::Const,
         decls: vec![VarDeclarator {
-            target: Pattern::Ident(DISPOSE_CAP.to_string(), span),
+            target: Pattern::Ident(Name::from(DISPOSE_CAP), span),
             init: Some(Box::new(hidden_call("%DisposeNew", Vec::new(), span))),
             span,
         }],
@@ -3672,7 +3676,7 @@ fn computed_member_prop(mut key: Expr) -> MemberProp {
     if let Expr::Str(name, _) = &mut key
         && !is_array_index_string(name)
     {
-        return MemberProp::Ident(std::mem::take(name));
+        return MemberProp::Ident(Name::from(std::mem::take(name)));
     }
     MemberProp::Computed(Box::new(key))
 }
@@ -3687,7 +3691,7 @@ fn is_array_index_string(s: &str) -> bool {
 }
 
 /// The names a top-level `let`/`const`/`using`, function or class declaration binds.
-fn stmt_declared_names(stmt: &Stmt, out: &mut Vec<(String, Span)>) {
+fn stmt_declared_names(stmt: &Stmt, out: &mut Vec<(Name, Span)>) {
     match stmt {
         Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
             for d in &vd.decls {

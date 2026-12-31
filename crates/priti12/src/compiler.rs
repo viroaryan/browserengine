@@ -106,7 +106,7 @@ use crate::heap::FxBuildHasher;
 
 /// A set of names hashed with the fast non-keyed hasher: compile-time name sets are
 /// looked up for nearly every identifier in a script.
-type FxSet = HashSet<String, FxBuildHasher>;
+type FxSet = HashSet<Name, FxBuildHasher>;
 
 #[derive(Clone, Debug, Default)]
 struct Scope {
@@ -811,7 +811,7 @@ impl Compiler {
             }
             let loc = if global {
                 Loc::Global
-            } else if capture_all || self.fr().captured.contains(name) {
+            } else if capture_all || self.fr().captured.contains(name.as_str()) {
                 ctx_slots += 1;
                 if capture_all {
                     ctx_meta_names.push((Rc::from(name.as_str()), kind.tag()));
@@ -1154,16 +1154,16 @@ impl Compiler {
         let funcs = function_decls(&p.body);
         let lex = lexical_decls(&p.body, false);
         let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
-        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+        decls.extend(funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).map(|n| (n, BindKind::Function)));
         decls.extend(lex.iter().cloned());
         // GlobalDeclarationInstantiation (§16.1.7): every check runs before any binding
         // is made, so a script that fails creates none.
         let mut fn_names: Vec<String> = Vec::new();
         for f in &funcs {
             if let Some(n) = &f.name
-                && !fn_names.contains(n)
+                && !fn_names.iter().any(|x| x == n)
             {
-                fn_names.push(n.clone());
+                fn_names.push(n.to_string());
             }
         }
         let plain: Vec<&String> = vars.iter().filter(|n| !fn_names.contains(n)).collect();
@@ -1276,9 +1276,9 @@ impl Compiler {
         let mut all_var_names = vars.clone();
         for f in &funcs {
             if let Some(n) = &f.name
-                && !all_var_names.contains(n)
+                && !all_var_names.iter().any(|x| x == n)
             {
-                all_var_names.push(n.clone());
+                all_var_names.push(n.to_string());
             }
         }
 
@@ -1315,7 +1315,7 @@ impl Compiler {
 
         if strict {
             let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
-            decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            decls.extend(funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).map(|n| (n, BindKind::Function)));
             decls.extend(lex.iter().cloned());
             self.enter_scope_meta(&decls, false, true, false, false);
         } else {
@@ -1339,7 +1339,7 @@ impl Compiler {
                     // The global object is the variable environment: EvalDeclarationInstantiation
                     // checks every name (steps 3.a, 8, 10) before it binds any.
                     let fn_names: Vec<String> =
-                        funcs.iter().filter_map(|f| f.name.clone()).collect();
+                        funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).collect();
                     for vname in &all_var_names {
                         let c = self.str_const(vname);
                         self.emit(Op::CheckGlobalVar(c, 0));
@@ -1457,18 +1457,18 @@ impl Compiler {
                                     collect_names(&decl.target, &mut names);
                                 }
                             }
-                            Stmt::Function(f) => names.extend(f.name.clone()),
-                            Stmt::Class(c) => names.extend(c.name.clone()),
+                            Stmt::Function(f) => names.extend(f.name.as_deref().map(str::to_string)),
+                            Stmt::Class(c) => names.extend(c.name.as_deref().map(str::to_string)),
                             _ => {}
                         }
                         local_exports.extend(names.into_iter().map(|n| (n.clone(), n)));
                     }
                     ExportDecl::Default(inner, _) => match inner {
                         Stmt::Function(f) if f.name.is_some() => {
-                            local_exports.push((f.name.clone().unwrap_or_default(), "default".to_string()));
+                            local_exports.push((f.name.as_deref().unwrap_or_default().to_string(), "default".to_string()));
                         }
                         Stmt::Class(c) if c.name.is_some() => {
-                            local_exports.push((c.name.clone().unwrap_or_default(), "default".to_string()));
+                            local_exports.push((c.name.as_deref().unwrap_or_default().to_string(), "default".to_string()));
                         }
                         other => {
                             // `export default function () {}` is a hoistable declaration
@@ -1543,10 +1543,10 @@ impl Compiler {
         // Bindings read by synthesized getters and hoisted closures live in the module
         // Context so they stay reachable after the module function suspends.
         for &r in &ns_requests {
-            refs.nested.insert(ns_var(r));
+            refs.nested.insert(ns_var(r).into());
         }
         for local in &env_locals {
-            refs.nested.insert(local.clone());
+            refs.nested.insert(local.clone().into());
         }
 
         self.new_fn(true, false, refs.nested);
@@ -1566,7 +1566,7 @@ impl Compiler {
             decls.push(("\0default".to_string(), BindKind::Let));
         }
         decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
-        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+        decls.extend(funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).map(|n| (n, BindKind::Function)));
         decls.extend(lex.iter().cloned());
 
         self.enter_scope(&decls, false);
@@ -1888,19 +1888,19 @@ impl Compiler {
             && !param_names.is_empty()
             && param_names.len() <= 1024
             // Without a write through either side the aliasing cannot be observed.
-            && (refs.arguments_escape || param_names.iter().any(|p| refs.assigned.contains(p)));
+            && (refs.arguments_escape || param_names.iter().any(|p| refs.assigned.contains(p.as_str())));
         let margs = mapped_args.then(|| self.fresh_synth("margs"));
         if let Some(m) = &margs {
             for n in &param_names {
-                self.f().captured.insert(n.clone());
+                self.f().captured.insert(n.clone().into());
             }
-            self.f().captured.insert(m.clone());
+            self.f().captured.insert(m.clone().into());
             decls.push((m.clone(), BindKind::Var));
         }
         decls.extend(param_names.iter().map(|n| (n.clone(), BindKind::Param)));
         if !split_param_scope {
             decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
-            decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            decls.extend(funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).map(|n| (n, BindKind::Function)));
             decls.extend(lex.iter().cloned());
         }
         self.enter_scope_meta(&decls, false, true, has_param_expr, !func.is_arrow);
@@ -2015,7 +2015,7 @@ impl Compiler {
                 self.emit(Op::LoadArg(i as u32));
                 let hint = match &p.pattern {
                     Pattern::Ident(n, _) => n.clone(),
-                    _ => String::new(),
+                    _ => Name::default(),
                 };
                 self.emit_default(&p.default, &hint)?;
             }
@@ -2036,7 +2036,7 @@ impl Compiler {
                 }
             }
             let mut body_decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
-            body_decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            body_decls.extend(funcs.iter().filter_map(|f| f.name.as_deref().map(str::to_string)).map(|n| (n, BindKind::Function)));
             body_decls.extend(lex.iter().cloned());
             self.enter_scope_meta(&body_decls, false, true, false, false);
             for (v, tmp) in copy_slots {
@@ -2212,19 +2212,19 @@ impl Compiler {
         // Build inner lexical scope for class name, private brand, and computed field keys.
         let mut scope_decls: Vec<(String, BindKind)> = Vec::new();
         if let Some(n) = &c.name {
-            self.f().captured.insert(n.clone());
-            scope_decls.push((n.clone(), BindKind::Const));
+            self.f().captured.insert(n.to_string().into());
+            scope_decls.push((n.to_string(), BindKind::Const));
         }
         if let Some(bv) = &brand_var {
-            self.f().captured.insert(bv.clone());
+            self.f().captured.insert(bv.clone().into());
             scope_decls.push((bv.clone(), BindKind::Const));
         }
         for kv in computed_key_vars.iter().flatten() {
-            self.f().captured.insert(kv.clone());
+            self.f().captured.insert(kv.clone().into());
             scope_decls.push((kv.clone(), BindKind::Const));
         }
         for pv in priv_method_vars.iter().flatten() {
-            self.f().captured.insert(pv.clone());
+            self.f().captured.insert(pv.clone().into());
             scope_decls.push((pv.clone(), BindKind::Const));
         }
         let has_scope = !scope_decls.is_empty();
@@ -2889,7 +2889,7 @@ impl Compiler {
                 Some(init) => {
                     let hint = match &decl.target {
                         Pattern::Ident(n, _) => n.clone(),
-                        _ => String::new(),
+                        _ => Name::default(),
                     };
                     self.expr_named(init, &hint)?;
                     self.destructure(&decl.target, init_kind)?;
@@ -3511,7 +3511,7 @@ impl Compiler {
                     }
                     let hint = match &p.value {
                         Pattern::Ident(n, _) => n.clone(),
-                        _ => String::new(),
+                        _ => Name::default(),
                     };
                     self.emit_default(&p.default, &hint)?;
                     self.store_target(&p.value, tref, init)?;
@@ -3568,7 +3568,7 @@ impl Compiler {
                             self.emit(Op::IterStepTracked(slot));
                             let hint = match &el.target {
                                 Pattern::Ident(n, _) => n.clone(),
-                                _ => String::new(),
+                                _ => Name::default(),
                             };
                             self.emit_default(&el.default, &hint)?;
                             self.store_target(&el.target, tref, init)?;
@@ -4621,7 +4621,7 @@ impl Compiler {
                         }
                     }
                     ObjectProp::Shorthand(name, None, _)
-                        if name != "__proto__" && seen.insert(name.clone()) => {
+                        if name != "__proto__" && seen.insert(name.to_string()) => {
                             template_keys.push(Rc::from(name.as_str()));
                         }
                     _ => {
@@ -5349,7 +5349,8 @@ fn strip_paren(e: &Expr) -> &Expr {
 
 fn static_key(k: &PropKey) -> Option<String> {
     match k {
-        PropKey::Ident(s) | PropKey::Str(s) => Some(s.clone()),
+        PropKey::Ident(s) => Some(s.to_string()),
+        PropKey::Str(s) => Some(s.clone()),
         PropKey::Number(n) => Some(number_to_string(*n)),
         PropKey::BigInt(b) => Some(b.clone()),
         PropKey::Computed(_) | PropKey::Private(_) => None,
@@ -5372,7 +5373,7 @@ fn stmt_line(s: &Stmt) -> Option<(u32, u32)> {
 
 fn collect_names(p: &Pattern, out: &mut Vec<String>) {
     match p {
-        Pattern::Ident(n, _) => out.push(n.clone()),
+        Pattern::Ident(n, _) => out.push(n.to_string()),
         Pattern::Object { props, rest, .. } => {
             for prop in props {
                 collect_names(&prop.value, out);
@@ -5456,7 +5457,7 @@ impl VarWalk<'_> {
                     if clash || f.is_async || f.is_generator {
                         self.skip.push(&**f as *const Function as usize);
                     } else {
-                        self.out.push(n.clone());
+                        self.out.push(n.to_string());
                     }
                 }
             }
@@ -5576,12 +5577,12 @@ fn lexical_decls(stmts: &[Stmt], include_functions: bool) -> Vec<(String, BindKi
             }
             Stmt::Class(c) => {
                 if let Some(n) = &c.name {
-                    out.push((n.clone(), BindKind::Class));
+                    out.push((n.to_string(), BindKind::Class));
                 }
             }
             Stmt::Function(f) if include_functions => {
                 if let Some(n) = &f.name {
-                    out.push((n.clone(), BindKind::Function));
+                    out.push((n.to_string(), BindKind::Function));
                 }
             }
             _ => {}
@@ -5645,13 +5646,13 @@ impl Refs {
         Ok(())
     }
 
-    fn name(&mut self, n: &str) {
+    fn name(&mut self, n: &Name) {
         if n == "arguments" {
             self.arguments_mentions += 1;
         }
         let set = if self.depth > 0 { &mut self.nested } else { &mut self.own };
         if !set.contains(n) {
-            set.insert(n.to_string());
+            set.insert(n.clone());
         }
     }
 
@@ -5769,7 +5770,7 @@ impl Refs {
             Stmt::Var(d) => self.var_decl(d),
             Stmt::Function(f) => {
                 if let Some(n) = &f.name {
-                    self.assigned.insert(n.clone());
+                    self.assigned.insert(n.to_string().into());
                 }
                 self.func(f)
             }
@@ -5930,7 +5931,7 @@ impl Refs {
     fn target(&mut self, p: &Pattern) {
         let mut names = Vec::new();
         collect_names(p, &mut names);
-        self.assigned.extend(names);
+        self.assigned.extend(names.into_iter().map(Name::from));
         if pattern_has_arguments_member(p) {
             self.arguments_escape = true;
         }
@@ -5992,7 +5993,7 @@ impl Refs {
             Expr::Class(c) => self.class(c),
             Expr::Update { arg, .. } => {
                 if let Expr::Ident(n, _) = strip_paren(arg) {
-                    self.assigned.insert(n.clone());
+                    self.assigned.insert(n.to_string().into());
                 }
                 self.arguments_escape |= is_arguments_member(arg);
                 self.expr(arg)
@@ -6026,7 +6027,7 @@ impl Refs {
             }
             Expr::Member { object, prop, .. } => {
                 if is_arguments_member(e) {
-                    self.name("arguments");
+                    self.name(&Name::from("arguments"));
                 } else {
                     self.expr(object);
                 }
@@ -6158,11 +6159,11 @@ fn callee_text(e: &Expr, depth: u32) -> Option<String> {
         return None;
     }
     match strip_paren(e) {
-        Expr::Ident(n, _) => Some(n.clone()),
+        Expr::Ident(n, _) => Some(n.to_string()),
         Expr::This(_) => Some("this".into()),
         Expr::Member { object, prop: MemberProp::Ident(p), .. } => {
             let base = callee_text(object, depth + 1).unwrap_or_else(|| "(intermediate value)".into());
-            Some(format!("{base}.{p}"))
+            Some(format!("{}.{}", base, p.as_str()))
         }
         Expr::Member { object, prop: MemberProp::Computed(_), .. } => {
             let base = callee_text(object, depth + 1).unwrap_or_else(|| "(intermediate value)".into());

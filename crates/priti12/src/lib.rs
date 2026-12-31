@@ -6,6 +6,7 @@
 //! the page harness before the next one starts.
 
 pub mod ast;
+pub mod name;
 pub mod bigint;
 pub mod builtins;
 pub mod bytecode;

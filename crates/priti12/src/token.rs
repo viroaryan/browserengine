@@ -9,7 +9,7 @@ use crate::span::Span;
 pub enum TokenKind {
     /// An identifier name. `escaped` is true when it contained `\u` escapes, which
     /// stops it from acting as a keyword.
-    Ident { name: String, escaped: bool },
+    Ident { name: crate::name::Name, escaped: bool },
     /// `#name` inside a class body.
     PrivateName(String),
     Number(f64),

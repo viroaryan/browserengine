@@ -17,6 +17,39 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 39 (Dec 31 2026): shared identifier names, byte-wise punctuators
+
+Profiling the page-load bundles after Round 38 showed about 30% of parse+compile time in
+malloc/free; the lexer made a fresh `String` for every identifier it read (34.6k of the
+305k allocations in the 213 KB shop bundle).
+
+1. **`crate::name::Name`** (`src/name.rs`): an `Rc<str>` newtype. The lexer owns a
+   `NameTable` and interns every identifier, so all `length`s in a script share one
+   allocation and cloning a name is a reference-count bump. `Name` is used by
+   `TokenKind::Ident`, `Expr::Ident`, `Pattern::Ident`, `PropKey::Ident`,
+   `MemberProp::Ident`, `ObjectProp::Shorthand`, function and class names, the parser's
+   duplicate/redeclaration checks (`collect_pattern_names` and friends) and the
+   compiler's `FxSet` name sets (`Refs`, `captured`).
+2. **`Name` has no `Display` on purpose.** With `Display`, `name.to_string()` goes
+   through the formatter (`Formatter::pad`, 18k calls on the shop bundle); without it,
+   method lookup derefs to `str` and uses the fast `str::to_string`. In `format!`, write
+   `{}` with `name.as_str()`.
+3. **Punctuators** are matched byte by byte (`Lexer::scan_punct`) instead of trying a
+   56-entry string table with `starts_with` (3M instructions of `memcmp`).
+4. `has_duplicate_params` compares pairs directly for 16 names or fewer (no `HashSet`).
+
+Numbers (callgrind instructions, Round 38 -> Round 39): shop bundle parse+compile
+165.2M -> 146.3M (-11.5%); typescript 3.86G -> 3.58G (-7%); d3 391M -> 355M (-9%);
+three-math 638M -> 592M (-7%); prettier 658M -> 619M (-6%); lodash 404M -> 395M (-2%);
+babel 10.10G -> 9.99G (-1%). test262 unchanged in all four directories (JIT on and off).
+
+Tests: `tests/round39_names_and_punctuators_test.rs` (16 cases, expected values from
+Node).
+
+Next ideas: the AST itself is still one `Box`/`Vec` per node (binary, member and call
+nodes are the next biggest allocators); an arena or a pre-parser that only finds the
+end of a lazy function body (Round 38 parses those bodies twice) would cut further.
+
 ## Round 38 (Dec 31 2026): lazy function compilation
 
 The page-load benchmark's bundles (150-270 KB, thousands of module functions, a few

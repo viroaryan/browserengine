@@ -40,6 +40,8 @@ pub struct Lexer<'a> {
     line_has_token: bool,
     /// Module code: HTML-like comments are not recognised.
     module: bool,
+    /// One shared copy of each identifier's text (see `crate::name`).
+    names: crate::name::NameTable,
 }
 
 pub(crate) fn is_line_terminator(c: char) -> bool {
@@ -82,6 +84,7 @@ impl<'a> Lexer<'a> {
             line_start: 0,
             line_has_token: false,
             module: false,
+            names: crate::name::NameTable::default(),
         };
         // A `#!` hashbang line at the very start is a comment.
         if src.starts_with("#!") {
@@ -278,8 +281,20 @@ impl<'a> Lexer<'a> {
 
     fn scan_token(&mut self, c: char, start: usize) -> Result<TokenKind, LexError> {
         if is_id_start(c) || c == '\\' {
+            // Fast path: a plain ASCII identifier, looked up as a slice of the source.
+            let bytes = self.src.as_bytes();
+            let mut end = self.pos;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$') {
+                end += 1;
+            }
+            let next = bytes.get(end).copied().unwrap_or(0);
+            if end > self.pos && next != b'\\' && next < 0x80 {
+                let name = self.names.intern(&self.src[self.pos..end]);
+                self.pos = end;
+                return Ok(TokenKind::Ident { name, escaped: false });
+            }
             let (name, escaped) = self.scan_ident_name(start)?;
-            return Ok(TokenKind::Ident { name, escaped });
+            return Ok(TokenKind::Ident { name: self.names.intern(&name), escaped });
         }
         if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) {
             return self.scan_number(start);
@@ -750,104 +765,96 @@ impl<'a> Lexer<'a> {
 
     fn scan_punct(&mut self, start: usize) -> Result<TokenKind, LexError> {
         use Punct::*;
-        const TABLE: &[(&str, Punct)] = &[
-            (">>>=", UShrEq),
-            ("...", Ellipsis),
-            ("===", EqEqEq),
-            ("!==", NotEqEq),
-            ("**=", StarStarEq),
-            ("<<=", ShlEq),
-            (">>=", ShrEq),
-            (">>>", UShr),
-            ("&&=", AmpAmpEq),
-            ("||=", PipePipeEq),
-            ("??=", QuestionQuestionEq),
-            ("=>", Arrow),
-            ("==", EqEq),
-            ("!=", NotEq),
-            ("<=", LtEq),
-            (">=", GtEq),
-            ("**", StarStar),
-            ("++", PlusPlus),
-            ("--", MinusMinus),
-            ("<<", Shl),
-            (">>", Shr),
-            ("&&", AmpAmp),
-            ("||", PipePipe),
-            ("??", QuestionQuestion),
-            ("+=", PlusEq),
-            ("-=", MinusEq),
-            ("*=", StarEq),
-            ("/=", SlashEq),
-            ("%=", PercentEq),
-            ("&=", AmpEq),
-            ("|=", PipeEq),
-            ("^=", CaretEq),
-            ("{", LBrace),
-            ("}", RBrace),
-            ("(", LParen),
-            (")", RParen),
-            ("[", LBracket),
-            ("]", RBracket),
-            (".", Dot),
-            (";", Semicolon),
-            (",", Comma),
-            ("<", Lt),
-            (">", Gt),
-            ("+", Plus),
-            ("-", Minus),
-            ("*", Star),
-            ("/", Slash),
-            ("%", Percent),
-            ("&", Amp),
-            ("|", Pipe),
-            ("^", Caret),
-            ("!", Bang),
-            ("~", Tilde),
-            ("?", Question),
-            (":", Colon),
-            ("=", Eq),
-            ("@", At),
-        ];
-        // Single-character punctuators that never start a longer one.
-        let single = match self.peek_byte() {
-            b'{' => Some(LBrace),
-            b'}' => Some(RBrace),
-            b'(' => Some(LParen),
-            b')' => Some(RParen),
-            b'[' => Some(LBracket),
-            b']' => Some(RBracket),
-            b';' => Some(Semicolon),
-            b',' => Some(Comma),
-            b':' => Some(Colon),
-            b'~' => Some(Tilde),
-            b'@' => Some(At),
-            b'.' if self.byte_at(1) != b'.' => Some(Dot),
-            b'=' if !matches!(self.byte_at(1), b'=' | b'>') => Some(Eq),
-            b'+' if !matches!(self.byte_at(1), b'+' | b'=') => Some(Plus),
-            b'-' if !matches!(self.byte_at(1), b'-' | b'=') => Some(Minus),
-            b'!' if self.byte_at(1) != b'=' => Some(Bang),
-            _ => None,
-        };
-        if let Some(p) = single {
-            self.pos += 1;
-            return Ok(TokenKind::Punct(p));
-        }
-        let rest = self.rest();
-        // `?.` followed by a digit is `?` then a number (`a?.5:b`).
-        if rest.starts_with("?.") && !rest[2..].starts_with(|c: char| c.is_ascii_digit()) {
-            self.pos += 2;
-            return Ok(TokenKind::Punct(QuestionDot));
-        }
-        for (text, p) in TABLE {
-            if rest.starts_with(text) {
-                self.pos += text.len();
-                return Ok(TokenKind::Punct(*p));
+        let (b1, b2, b3) = (self.byte_at(1), self.byte_at(2), self.byte_at(3));
+        // Longest match, decided byte by byte.
+        let (p, len) = match self.peek_byte() {
+            b'{' => (LBrace, 1),
+            b'}' => (RBrace, 1),
+            b'(' => (LParen, 1),
+            b')' => (RParen, 1),
+            b'[' => (LBracket, 1),
+            b']' => (RBracket, 1),
+            b';' => (Semicolon, 1),
+            b',' => (Comma, 1),
+            b':' => (Colon, 1),
+            b'~' => (Tilde, 1),
+            b'@' => (At, 1),
+            b'.' if b1 == b'.' && b2 == b'.' => (Ellipsis, 3),
+            b'.' => (Dot, 1),
+            b'=' => match (b1, b2) {
+                (b'=', b'=') => (EqEqEq, 3),
+                (b'=', _) => (EqEq, 2),
+                (b'>', _) => (Arrow, 2),
+                _ => (Eq, 1),
+            },
+            b'!' => match (b1, b2) {
+                (b'=', b'=') => (NotEqEq, 3),
+                (b'=', _) => (NotEq, 2),
+                _ => (Bang, 1),
+            },
+            b'<' => match (b1, b2) {
+                (b'<', b'=') => (ShlEq, 3),
+                (b'<', _) => (Shl, 2),
+                (b'=', _) => (LtEq, 2),
+                _ => (Lt, 1),
+            },
+            b'>' => match (b1, b2, b3) {
+                (b'>', b'>', b'=') => (UShrEq, 4),
+                (b'>', b'>', _) => (UShr, 3),
+                (b'>', b'=', _) => (ShrEq, 3),
+                (b'>', _, _) => (Shr, 2),
+                (b'=', _, _) => (GtEq, 2),
+                _ => (Gt, 1),
+            },
+            b'*' => match (b1, b2) {
+                (b'*', b'=') => (StarStarEq, 3),
+                (b'*', _) => (StarStar, 2),
+                (b'=', _) => (StarEq, 2),
+                _ => (Star, 1),
+            },
+            b'&' => match (b1, b2) {
+                (b'&', b'=') => (AmpAmpEq, 3),
+                (b'&', _) => (AmpAmp, 2),
+                (b'=', _) => (AmpEq, 2),
+                _ => (Amp, 1),
+            },
+            b'|' => match (b1, b2) {
+                (b'|', b'=') => (PipePipeEq, 3),
+                (b'|', _) => (PipePipe, 2),
+                (b'=', _) => (PipeEq, 2),
+                _ => (Pipe, 1),
+            },
+            // `?.` followed by a digit is `?` then a number (`a?.5:b`).
+            b'?' => match (b1, b2) {
+                (b'?', b'=') => (QuestionQuestionEq, 3),
+                (b'?', _) => (QuestionQuestion, 2),
+                (b'.', d) if !d.is_ascii_digit() => (QuestionDot, 2),
+                _ => (Question, 1),
+            },
+            b'+' => match b1 {
+                b'+' => (PlusPlus, 2),
+                b'=' => (PlusEq, 2),
+                _ => (Plus, 1),
+            },
+            b'-' => match b1 {
+                b'-' => (MinusMinus, 2),
+                b'=' => (MinusEq, 2),
+                _ => (Minus, 1),
+            },
+            b'/' if b1 == b'=' => (SlashEq, 2),
+            b'/' => (Slash, 1),
+            b'%' if b1 == b'=' => (PercentEq, 2),
+            b'%' => (Percent, 1),
+            b'^' if b1 == b'=' => (CaretEq, 2),
+            b'^' => (Caret, 1),
+            _ => {
+                let c = self.peek().unwrap_or('?');
+                self.bump();
+                return Err(self.error(start, format!("unexpected character '{c}'")));
             }
-        }
-        let c = self.peek().unwrap_or('?');
-        self.bump();
-        Err(self.error(start, format!("unexpected character '{c}'")))
+        };
+        self.pos += len;
+        Ok(TokenKind::Punct(p))
     }
 }
 

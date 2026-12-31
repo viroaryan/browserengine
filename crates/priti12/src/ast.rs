@@ -1,6 +1,7 @@
 //! The abstract syntax tree, modelled on ESTree.
 
 use crate::span::Span;
+pub use crate::name::Name;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
@@ -145,7 +146,7 @@ pub struct CatchClause {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
-    pub name: Option<String>,
+    pub name: Option<Name>,
     pub params: Vec<Param>,
     pub body: FunctionBody,
     pub is_async: bool,
@@ -174,7 +175,7 @@ pub struct Param {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
-    pub name: Option<String>,
+    pub name: Option<Name>,
     pub super_class: Option<Box<Expr>>,
     pub members: Vec<ClassMember>,
     pub decorators: Vec<Expr>,
@@ -213,7 +214,7 @@ pub enum ClassMember {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropKey {
-    Ident(String),
+    Ident(Name),
     Str(String),
     Number(f64),
     BigInt(String),
@@ -266,7 +267,7 @@ pub enum ExportDecl {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pattern {
-    Ident(String, Span),
+    Ident(Name, Span),
     Object {
         props: Vec<ObjectPatternProp>,
         rest: Option<Box<Pattern>>,
@@ -357,7 +358,7 @@ pub enum AssignOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
-    Ident(String, Span),
+    Ident(Name, Span),
     This(Span),
     Super(Span),
     Null(Span),
@@ -485,7 +486,7 @@ pub enum ArrayElem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MemberProp {
-    Ident(String),
+    Ident(Name),
     Private(String),
     Computed(Box<Expr>),
 }
@@ -494,7 +495,7 @@ pub enum MemberProp {
 pub enum ObjectProp {
     KeyValue(PropKey, Expr),
     /// `{ a }` and, while the object may still become a pattern, `{ a = 1 }`.
-    Shorthand(String, Option<Box<Expr>>, Span),
+    Shorthand(Name, Option<Box<Expr>>, Span),
     Method {
         key: PropKey,
         func: Box<Function>,
