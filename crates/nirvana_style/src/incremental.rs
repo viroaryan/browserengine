@@ -3980,7 +3980,7 @@ fn apply_incremental_declaration(
                     "table-row" => Display::TableRow,
                     "table-cell" => Display::TableCell,
                     "table-caption" => Display::Block,
-                    "table-column" | "table-column-group" => Display::None,
+                    "table-column" | "table-column-group" => Display::Block,
                     "list-item" => Display::ListItem,
                     "contents" => Display::Contents,
                     _ => computed.display,

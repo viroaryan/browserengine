@@ -205,7 +205,11 @@ fn build_box(
                 && matches!(style.position, Position::Absolute | Position::Fixed)
                 && matches!(style.width, nirvana_style::values::Length::Px(w) if w <= 1.5)
                 && matches!(style.height, nirvana_style::values::Length::Px(h) if h <= 1.5);
-            if display_mode == Display::None || style.offscreen_hidden || is_sr_only {
+            // A table column or column group (not positioned or floated) makes no box.
+            let is_column = style.table_group >= 4
+                && !matches!(style.position, Position::Absolute | Position::Fixed)
+                && style.float_mode == nirvana_style::values::FloatMode::None;
+            if display_mode == Display::None || style.offscreen_hidden || is_sr_only || is_column {
                 return None;
             }
 

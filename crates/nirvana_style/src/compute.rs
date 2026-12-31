@@ -1526,9 +1526,6 @@ fn apply_cascaded(
             Display::InlineGrid => Display::Grid,
             other => other,
         };
-    } else if computed.table_group >= 4 && computed.display == Display::Block {
-        // A column or column group that is not blockified makes no box.
-        computed.display = Display::None;
     }
     // `background-clip: text` + transparent fill + gradient: resolve a crisp gradient stop fill so
     // gradient-clipped text (including nested spans via inherited `text_fill_color`) never disappears.
@@ -2620,8 +2617,9 @@ fn apply_declaration(
                         computed.flow_root = true;
                     }
                     // Columns and column groups make no box of their own (their widths are
-                    // read from the `<col>` elements, CSS 2.1 §17.3), unless positioning or
-                    // floating blockifies them, which is settled once all declarations are in.
+                    // read from the `<col>` elements, CSS 2.1 §17.3) unless positioning or
+                    // floating blockifies them; the layout tree leaves them out. They are
+                    // not `display: none`: counters on them still count.
                     "table-column" | "table-column-group" => {
                         computed.display = Display::Block;
                         computed.is_grid = false;
