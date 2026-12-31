@@ -314,6 +314,24 @@ Tests: nirvana_android/tests/page_drag_test.rs (4).
   XHR listeners take `{ once }` and `handleEvent` objects; events are ProgressEvents.
 Tests: nirvana_android/tests/visual_viewport_test.rs (1), nirvana_js/tests/xhr_upload_test.rs (2).
 
+## Round 20 (Dec 31)
+- Sweep of the JS preludes for stubs (empty bodies, constant returns): left are
+  `input.showPicker`, `CanvasPattern.setTransform`, media `textTracks`, MediaSource live
+  seekable range. `Attr.hasChildNodes() == false` is correct (attributes have no children).
+- `Selection.modify` did nothing. Now moves/extends by character (surrogate pairs), word
+  (letters of cased, Indic and CJK scripts, digits, `_`), sentence, line and lineboundary
+  (laid-out lines via `__nirvanaTextRects`, else paragraphs), paragraph(boundary) and
+  documentboundary, inside the editing host (else the body). `range_prelude.js`.
+- Image lifecycle was faked: `complete` always true, `naturalWidth` read the width
+  attribute, `decode()` resolved at once, failed images never fired `error`, and `new
+  Image()` fired `onload` after a timer without loading. Now `complete` follows HTML (no
+  source, loaded, or broken), natural sizes are 0 until loaded, failed sources fire
+  `error` (`errored_image_nodes`, `JsRuntime::set_broken_images`, `__nirvanaImgBroken`),
+  `decode()` waits (EncodingError on failure), and detached `<img>`s given a source
+  (`DomTree::detached_images`) are discovered and loaded like any image. `load` is
+  dispatched on the element by id, not by scanning `querySelectorAll('img')`.
+Tests: nirvana_js/tests/selection_modify_test.rs (2), nirvana_android/tests/image_lifecycle_test.rs (1).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

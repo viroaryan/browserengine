@@ -343,6 +343,13 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(crate::host::array(vm, vec![Value::Number(f64::from(w)), Value::Number(f64::from(hh))]))
     });
     global_set(vm, "__nirvanaImgNatural", Value::Object(img_natural));
+    // Whether an `<img>`'s source failed to load or decode.
+    let h = handle.clone();
+    let img_broken = host_fn(vm, "__nirvanaImgBroken", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool(h.image_broken.borrow().contains(&id)))
+    });
+    global_set(vm, "__nirvanaImgBroken", Value::Object(img_broken));
     let h = handle.clone();
     let set_el_scroll = host_fn(vm, "__nirvanaSetElScroll", 3, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };

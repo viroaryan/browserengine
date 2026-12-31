@@ -191,6 +191,8 @@ pub struct DomHandle {
     pub scroll_metrics: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
     /// Natural `(width, height)` of each loaded `<img>`, for `naturalWidth`/`naturalHeight`.
     pub image_natural: Rc<RefCell<HashMap<NodeId, (f32, f32)>>>,
+    /// `<img>` elements whose source failed to load or decode (complete but broken).
+    pub image_broken: Rc<RefCell<std::collections::HashSet<NodeId>>>,
     /// Set when a script changed an element's scroll offset since the engine last looked.
     pub element_scroll_dirty: Rc<Cell<bool>>,
     /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
@@ -254,6 +256,7 @@ impl DomHandle {
             element_scroll: Rc::new(RefCell::new(HashMap::new())),
             scroll_metrics: Rc::new(RefCell::new(HashMap::new())),
             image_natural: Rc::new(RefCell::new(HashMap::new())),
+            image_broken: Rc::new(RefCell::new(std::collections::HashSet::new())),
             element_scroll_dirty: Rc::new(Cell::new(false)),
             computed_style_lookup: Rc::new(RefCell::new(None)),
             animation_host: Rc::new(RefCell::new(None)),

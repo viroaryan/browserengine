@@ -961,7 +961,200 @@
     if (allowPartial) return cmp(p[0], p[1], node, len) <= 0 && cmp(p[2], p[3], node, 0) >= 0;
     return cmp(p[0], p[1], node, 0) <= 0 && cmp(p[2], p[3], node, len) >= 0;
   });
-  method(SP, 'modify', function modify() {});
+  // Selection.modify(alter, direction, granularity) (Selection API, non-standard but in
+  // every engine): moves or extends the focus by a character, word, sentence, line or
+  // paragraph, or to a line, paragraph or document boundary. It works on the text of the
+  // editing host around the focus (else the body), with block elements as paragraphs
+  // and the laid-out lines for line granularities.
+  var BLOCK_TAGS = /^(P|DIV|LI|UL|OL|H[1-6]|BLOCKQUOTE|PRE|TABLE|TR|TD|TH|SECTION|ARTICLE|HEADER|FOOTER|NAV|ASIDE|MAIN|FIGURE|FIGCAPTION|DL|DT|DD|FORM|FIELDSET|ADDRESS|HR|BR|DETAILS|SUMMARY)$/;
+  var SKIP_TAGS = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD|TITLE)$/;
+  function scopeOf(node) {
+    for (var n = node; n; n = n.parentNode) {
+      if (n.nodeType === 1 && n.getAttribute) {
+        var ce = n.getAttribute('contenteditable');
+        if (ce !== null && ce.toLowerCase() !== 'false') {
+          var top = n;
+          for (var p = n.parentNode; p && p.nodeType === 1; p = p.parentNode) {
+            var c = p.getAttribute('contenteditable');
+            if (c !== null && c.toLowerCase() !== 'false') top = p;
+          }
+          return top;
+        }
+      }
+    }
+    return doc.body || doc.documentElement;
+  }
+  // The scope's text, flattened: segments map runs of it back to text nodes; block
+  // boundaries add a '\n' that belongs to no node.
+  function flatten(root) {
+    var text = '', segs = [];
+    function walk(n) {
+      if (isText(n)) {
+        segs.push({ node: n, at: text.length, len: n.data.length });
+        text += n.data;
+        return;
+      }
+      if (n.nodeType !== 1 && n.nodeType !== 11) return;
+      if (SKIP_TAGS.test(n.nodeName)) return;
+      var block = n !== root && BLOCK_TAGS.test(n.nodeName);
+      if (block && text && text.charAt(text.length - 1) !== '\n') text += '\n';
+      for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+      if (block && text && text.charAt(text.length - 1) !== '\n') text += '\n';
+    }
+    walk(root);
+    return { text: text, segs: segs };
+  }
+  function toFlat(f, node, offset) {
+    for (var i = 0; i < f.segs.length; i++) if (f.segs[i].node === node) return f.segs[i].at + Math.min(offset, f.segs[i].len);
+    // An element boundary: the first text at or after it.
+    for (var j = 0; j < f.segs.length; j++) if (cmp(f.segs[j].node, 0, node, offset) >= 0) return f.segs[j].at;
+    return f.text.length;
+  }
+  function fromFlat(f, idx, forward) {
+    var best = null;
+    for (var i = 0; i < f.segs.length; i++) {
+      var sg = f.segs[i];
+      if (idx >= sg.at && idx <= sg.at + sg.len) {
+        // On a node boundary, moving forward lands at the start of the next node.
+        if (idx === sg.at + sg.len && forward && f.segs[i + 1] && f.segs[i + 1].at === idx) continue;
+        return [sg.node, idx - sg.at];
+      }
+      if (sg.at > idx) return best && !forward ? best : [sg.node, 0];
+      best = [sg.node, sg.len];
+    }
+    return best;
+  }
+  // Letters (cased scripts, Indic, CJK, Hangul, with their marks), digits and '_'.
+  function isWordChar(ch) {
+    if (/[0-9_]/.test(ch) || ch.toLowerCase() !== ch.toUpperCase()) return true;
+    var c = ch.charCodeAt(0);
+    return (c >= 0x0900 && c <= 0x0DFF) || (c >= 0x3040 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x00C0 && c <= 0x024F);
+  }
+  function charStep(t, i, fwd) {
+    if (fwd) {
+      if (i >= t.length) return i;
+      var c = t.charCodeAt(i);
+      return i + (c >= 0xd800 && c < 0xdc00 && i + 1 < t.length ? 2 : 1);
+    }
+    if (i <= 0) return 0;
+    var d = t.charCodeAt(i - 1);
+    return i - (d >= 0xdc00 && d < 0xe000 && i >= 2 ? 2 : 1);
+  }
+  function wordStep(t, i, fwd) {
+    if (fwd) {
+      while (i < t.length && !isWordChar(t.charAt(i))) i++;
+      while (i < t.length && isWordChar(t.charAt(i))) i++;
+      return i;
+    }
+    while (i > 0 && !isWordChar(t.charAt(i - 1))) i--;
+    while (i > 0 && isWordChar(t.charAt(i - 1))) i--;
+    return i;
+  }
+  function sentenceStep(t, i, fwd) {
+    if (fwd) {
+      var m = /[.!?\n]+[\s]*/g; m.lastIndex = i;
+      var r = m.exec(t);
+      return r ? r.index + r[0].length : t.length;
+    }
+    var j = i;
+    while (j > 0 && /\s/.test(t.charAt(j - 1))) j--;
+    if (j > 0 && /[.!?\n]/.test(t.charAt(j - 1))) j--;
+    while (j > 0 && !/[.!?\n]/.test(t.charAt(j - 1))) j--;
+    while (j < i && /\s/.test(t.charAt(j))) j++;
+    return j;
+  }
+  function paragraphStep(t, i, fwd, boundary) {
+    if (fwd) {
+      var e = t.indexOf('\n', i);
+      if (e < 0) return t.length;
+      if (boundary) return e;
+      return e + 1;
+    }
+    var b = t.lastIndexOf('\n', i - 1);
+    if (!boundary && b === i - 1) b = t.lastIndexOf('\n', i - 2);
+    return b < 0 ? 0 : b + 1;
+  }
+  // The laid-out line of the character at `i`, as its top edge (null without layout).
+  function lineTop(f, i) {
+    if (typeof g.__nirvanaTextRects !== 'function' || i >= f.text.length) return null;
+    var p = fromFlat(f, i, true);
+    if (!p || !isText(p[0]) || p[1] >= p[0].data.length) return null;
+    var r = g.__nirvanaTextRects(p[0], p[1], p[1] + 1);
+    return r && r.length >= 4 ? Math.round(r[1]) : null;
+  }
+  function lineBoundaryStep(f, i, fwd) {
+    var t = f.text, top = lineTop(f, fwd ? i : Math.max(0, i - 1));
+    if (top === null) return paragraphStep(t, i, fwd, true);
+    var j = i;
+    if (fwd) {
+      while (j < t.length && t.charAt(j) !== '\n') {
+        var tp = lineTop(f, j);
+        if (tp !== null && tp !== top) break;
+        j++;
+      }
+      // Stop before the space that wraps the line.
+      while (j > i && /\s/.test(t.charAt(j - 1)) && j < t.length && t.charAt(j) !== '\n') j--;
+      return j;
+    }
+    while (j > 0 && t.charAt(j - 1) !== '\n') {
+      var tq = lineTop(f, j - 1);
+      if (tq !== null && tq !== top) break;
+      j--;
+    }
+    return j;
+  }
+  function lineStep(f, i, fwd) {
+    var t = f.text;
+    var edge = lineBoundaryStep(f, i, fwd);
+    if (fwd) {
+      var next = edge;
+      while (next < t.length && /\s/.test(t.charAt(next))) next++;
+      if (next >= t.length) return t.length;
+      // Keep the column on the next line where it is shorter.
+      var col = i - lineBoundaryStep(f, i, false);
+      var end = lineBoundaryStep(f, next, true);
+      return Math.min(next + col, end);
+    }
+    var start = edge;
+    if (start <= 0) return 0;
+    var prevEnd = start - 1;
+    while (prevEnd > 0 && /\s/.test(t.charAt(prevEnd - 1)) && t.charAt(prevEnd - 1) !== '\n') prevEnd--;
+    var prevStart = lineBoundaryStep(f, prevEnd, false);
+    return Math.min(prevStart + (i - start), prevEnd);
+  }
+  method(SP, 'modify', function modify(alter, direction, granularity) {
+    alter = String(alter).toLowerCase(); direction = String(direction).toLowerCase();
+    granularity = String(granularity).toLowerCase();
+    if (alter !== 'move' && alter !== 'extend') return;
+    var fwd = direction === 'forward' || direction === 'right';
+    if (!fwd && direction !== 'backward' && direction !== 'left') return;
+    var a = anchorFocus(this);
+    if (!a) return;
+    var f = flatten(scopeOf(a[2]));
+    if (!f.segs.length) return;
+    var i = toFlat(f, a[2], a[3]), t = f.text, j;
+    // Moving a non-empty selection by a character collapses it to the side moved towards.
+    if (alter === 'move' && granularity === 'character' && !this.isCollapsed) {
+      var r = st(this).range, p = pts(r);
+      if (fwd) this.collapse(p[2], p[3]); else this.collapse(p[0], p[1]);
+      return;
+    }
+    switch (granularity) {
+      case 'character': j = charStep(t, i, fwd); break;
+      case 'word': j = wordStep(t, i, fwd); break;
+      case 'sentence': j = sentenceStep(t, i, fwd); break;
+      case 'sentenceboundary': j = fwd ? sentenceStep(t, i, true) : sentenceStep(t, i, false); break;
+      case 'line': j = lineStep(f, i, fwd); break;
+      case 'lineboundary': j = lineBoundaryStep(f, i, fwd); break;
+      case 'paragraph': j = paragraphStep(t, i, fwd, false); break;
+      case 'paragraphboundary': j = paragraphStep(t, i, fwd, true); break;
+      case 'documentboundary': j = fwd ? t.length : 0; break;
+      default: return;
+    }
+    var to = fromFlat(f, j, fwd);
+    if (!to) return;
+    if (alter === 'move') this.collapse(to[0], to[1]); else this.extend(to[0], to[1]);
+  });
   method(SP, 'getComposedRanges', function getComposedRanges() {
     var r = st(this).range;
     if (!r) return [];

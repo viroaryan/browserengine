@@ -96,6 +96,9 @@ pub struct DomTree {
     /// The document's top layer (CSS Positioned Layout 4 §3): modal dialogs and showing
     /// popovers, painted above everything else in this order, the last on top.
     top_layer: Vec<(NodeId, TopLayerKind)>,
+    /// `<img>` elements that got a `src` while not in the document (`new Image()`
+    /// preloads): HTML loads them all the same.
+    detached_images: Vec<NodeId>,
 }
 
 /// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
@@ -156,6 +159,7 @@ impl DomTree {
             control_values: HashMap::new(),
             control_checked: HashMap::new(),
             top_layer: Vec::new(),
+            detached_images: Vec::new(),
         }
     }
 
@@ -588,10 +592,27 @@ impl DomTree {
         match &mut node.data {
             NodeData::Element(data) => {
                 data.set_attribute(name, value);
+                if (name.eq_ignore_ascii_case("src") || name.eq_ignore_ascii_case("srcset"))
+                    && self.is_tag(id, "img")
+                    && !self.is_inclusive_ancestor(self.root, id)
+                    && !self.detached_images.contains(&id)
+                {
+                    self.detached_images.push(id);
+                }
                 Ok(())
             }
             _ => Err(DomError::NotAnElement),
         }
+    }
+
+    /// `<img>` elements given a source while out of the document that are still out of
+    /// it (inserted ones are found in the tree). Their loads go on like any image's.
+    pub fn detached_images(&self) -> Vec<NodeId> {
+        self.detached_images
+            .iter()
+            .copied()
+            .filter(|&id| self.arena.get(id).is_some() && !self.is_inclusive_ancestor(self.root, id))
+            .collect()
     }
 
     pub fn get_attribute(&self, id: NodeId, name: &str) -> Option<&str> {

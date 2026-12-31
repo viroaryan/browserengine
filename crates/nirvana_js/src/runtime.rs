@@ -321,6 +321,13 @@ impl JsRuntime {
 
     /// Publishes the natural size of each loaded `<img>` (for `naturalWidth`/`naturalHeight`
     /// and `complete`).
+    /// The `<img>` elements whose source failed, for `complete` and `decode()`.
+    pub fn set_broken_images(&self, ids: std::collections::HashSet<NodeId>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.image_broken.borrow_mut() = ids;
+        }
+    }
+
     pub fn set_image_natural_sizes(&self, sizes: std::collections::HashMap<NodeId, (f32, f32)>) {
         if let Some(ref handle) = self.dom_handle {
             *handle.image_natural.borrow_mut() = sizes;

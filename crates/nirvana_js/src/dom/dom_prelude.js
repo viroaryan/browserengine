@@ -2031,20 +2031,30 @@
   getter(MP, 'currentSrc', function () { return this.src || ''; });
   // Images.
   var IP = g.HTMLImageElement.prototype;
-  getter(IP, 'complete', function () { return true; });
+  // An image is complete when it has no source, has loaded, or failed (HTML §4.8.4.3);
+  // its natural size is 0 until it has loaded.
   function imgNatural(el) {
     try { return typeof __nirvanaImgNatural === 'function' ? __nirvanaImgNatural(el) : null; } catch (e) { return null; }
   }
-  getter(IP, 'naturalWidth', function () {
-    var n = imgNatural(this);
-    return n ? Math.round(n[0]) : (parseInt(this.getAttribute('width'), 10) || 0);
-  });
-  getter(IP, 'naturalHeight', function () {
-    var n = imgNatural(this);
-    return n ? Math.round(n[1]) : (parseInt(this.getAttribute('height'), 10) || 0);
-  });
+  function imgBroken(el) {
+    try { return typeof __nirvanaImgBroken === 'function' && __nirvanaImgBroken(el); } catch (e) { return false; }
+  }
+  function imgHasSource(el) { return !!(el.getAttribute('src') || el.getAttribute('srcset')); }
+  getter(IP, 'complete', function () { return !imgHasSource(this) || !!imgNatural(this) || imgBroken(this); });
+  getter(IP, 'naturalWidth', function () { var n = imgNatural(this); return n ? Math.round(n[0]) : 0; });
+  getter(IP, 'naturalHeight', function () { var n = imgNatural(this); return n ? Math.round(n[1]) : 0; });
   getter(IP, 'currentSrc', function () { return this.src || ''; });
-  def(IP, 'decode', function () { return Promise.resolve(); });
+  // decode() settles when the image has loaded (resolve) or failed (EncodingError).
+  def(IP, 'decode', function () {
+    var img = this;
+    return new Promise(function (resolve, reject) {
+      function fail() { reject(new g.DOMException('The source image cannot be decoded.', 'EncodingError')); }
+      if (!imgHasSource(img) || imgBroken(img)) return fail();
+      if (imgNatural(img)) return resolve();
+      img.addEventListener('load', function () { resolve(); }, { once: true });
+      img.addEventListener('error', fail, { once: true });
+    });
+  });
   // Canvas: the 2D context lives in canvas_prelude.js.
   var CP = g.HTMLCanvasElement.prototype;
   def(CP, 'toBlob', function (cb) { if (typeof cb === 'function') setTimeout(function () { cb(null); }, 0); });
@@ -2700,12 +2710,13 @@
   def(RP, 'extractContents', function () { return doc.createDocumentFragment(); });
 
   // DOMException comes from the web API prelude (domexception_prelude.js), so workers have it too.
+  // new Image(): a detached <img>; the engine loads its source like any image and fires
+  // its load or error event.
   if (typeof g.Image === 'undefined' || !g.Image.prototype || !(g.Image.prototype instanceof HTMLElement)) {
     g.Image = function Image(w, h) {
       var img = doc.createElement('img');
       if (w !== undefined) img.setAttribute('width', w);
       if (h !== undefined) img.setAttribute('height', h);
-      setTimeout(function () { if (typeof img.onload === 'function') img.onload({ type: 'load', target: img }); }, 0);
       return img;
     };
     g.Image.prototype = g.HTMLImageElement.prototype;

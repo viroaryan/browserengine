@@ -342,6 +342,8 @@ pub struct NirvanaEngine {
     failed_bg_urls: HashSet<String>,
     failed_dom_image_urls: HashSet<String, nirvana_gfx::image::UrlKeyState>,
     loaded_image_nodes: HashSet<(NodeId, String)>,
+    /// Image elements already told that their source failed (`error` fired).
+    errored_image_nodes: HashSet<(NodeId, String)>,
     executed_scripts: HashSet<NodeId>,
     focused_element: Option<NodeId>,
     /// The focus the script DOM held when the engine last synced with it: a different
@@ -656,6 +658,7 @@ impl NirvanaEngine {
             failed_bg_urls: HashSet::new(),
             failed_dom_image_urls: HashSet::default(),
             loaded_image_nodes: HashSet::new(),
+            errored_image_nodes: HashSet::new(),
             executed_scripts: HashSet::new(),
             focused_element: None,
             script_focus_seen: None,
@@ -1862,6 +1865,7 @@ impl NirvanaEngine {
         self.inline_css_cache.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
+        self.errored_image_nodes.clear();
         self.executed_scripts.clear();
         self.cancel_background_images();
         self.author_css_source = css.map(|s| s.to_string());
@@ -2247,6 +2251,7 @@ impl NirvanaEngine {
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
+        self.errored_image_nodes.clear();
         self.executed_scripts.clear();
         self.cancel_background_images();
 
@@ -3618,24 +3623,34 @@ impl NirvanaEngine {
                 let _ = js.eval(
                     "typeof __nirvanaNotifyObservers === 'function' && __nirvanaNotifyObservers();",
                 );
-                let mut newly_loaded_ids: Vec<u64> = Vec::new();
+                let mut newly_loaded_ids: Vec<NodeId> = Vec::new();
                 for (nid, src) in &self.cached_discovered_images {
                     if self.images.borrow().contains_key(src)
                         && self.loaded_image_nodes.insert((*nid, src.clone()))
                     {
-                        newly_loaded_ids.push(nid.raw() as u64);
+                        newly_loaded_ids.push(*nid);
                     }
                 }
-                if !newly_loaded_ids.is_empty() {
+                // Images that failed to load or decode get `error` (HTML §4.8.4.3.5), and
+                // scripts see them as complete but broken.
+                let mut newly_failed: Vec<NodeId> = Vec::new();
+                for (nid, src) in &self.cached_discovered_images {
+                    if self.failed_dom_image_urls.contains(src) && self.errored_image_nodes.insert((*nid, src.clone())) {
+                        newly_failed.push(*nid);
+                    }
+                }
+                if !newly_failed.is_empty() {
+                    js.set_broken_images(self.errored_image_nodes.iter().map(|(n, _)| *n).collect());
+                }
+                // `load` on the element itself (it does not bubble), found by id, so
+                // detached preloads get it too.
+                for nid in newly_loaded_ids {
                     fired_any = true;
-                    let ids_js = newly_loaded_ids
-                        .iter()
-                        .map(|id| id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let _ = js.eval(&format!(
-                        "(function(){{var want=new Set([{ids_js}]);var imgs=document.querySelectorAll('img');for(var i=0;i<imgs.length;i++){{if(want.has(imgs[i].__nodeId)){{imgs[i].dispatchEvent(new Event('load'));}}}}}})();"
-                    ));
+                    let _ = js.dispatch_event_non_bubbling(nid, "load");
+                }
+                for nid in newly_failed {
+                    fired_any = true;
+                    let _ = js.dispatch_event_non_bubbling(nid, "error");
                 }
                 js.flush_microtasks();
                 if !js.has_mutated() && !fired_any {
@@ -6862,6 +6877,17 @@ fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
         }
         for child in dom.children(node_id).into_iter().rev() {
             stack.push(child);
+        }
+    }
+    // Images a script is preloading (`new Image()`, a detached `<img>` given a source).
+    for id in dom.detached_images() {
+        let src = dom
+            .get_attribute(id, "src")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| dom.get_attribute(id, "srcset").and_then(first_srcset_url));
+        if let Some(src) = src {
+            images.push((id, src));
         }
     }
     images
