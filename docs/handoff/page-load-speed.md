@@ -68,6 +68,30 @@ Results (6 pages, sum of medians, 7 runs):
 
 Peak RSS: about +12 MB while the old realm waits for an idle tick.
 
+## Round 2 (Dec 31): painting inside rounded corners
+
+Finding (callgrind, news page): half of all instructions of a load went to rasterizing,
+and most of that to `Radii::inside_distance` through `put_pixel`: inside a rounded clip
+(`overflow: hidden` + `border-radius`, the usual card) every filled and every image
+pixel was tested against the corner arcs. The frame after scripts also rasterized the
+whole viewport a second time when image `load` events had changed nothing.
+
+- `Canvas::rounded_clip_row_interior`: per row, the run of pixels inside every rounded
+  clip, by binary search from each clip's middle with the exact test (a rounded
+  rectangle is convex, so the inside pixels of a row are one run). `fill_rect` and
+  `draw_image` fill the run directly and test only the pixels off it; `put_pixel`
+  caches the run per row and clip generation (`rounded_gen`, bumped on every clip and
+  layer change).
+- `draw_rounded_borders`: the straight middle of each row (clear of every corner arc
+  of both edges) has one coverage per row, filled as a run.
+- `notify_observers_and_image_loads` renders again only when the handlers changed the
+  tree or scrolled.
+- Differential tests in `canvas.rs` (`rounded_run_tests`) compare each path with the
+  per-pixel one on random clips (unequal and oversized radii, translucent targets).
+
+Results: news raster per frame 32.5 -> 12.6 ms, feed first-paint raster 20.8 -> 9.5 ms;
+benchmark warm total 1,187 -> 1,078 ms (news 254 -> 180 ms), first paint 624 -> 612 ms.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
@@ -76,7 +100,10 @@ Peak RSS: about +12 MB while the old realm waits for an idle tick.
 - Script realm set-up, warm: still about 31 ms per page (preludes run 18 ms, Rust host
   set-up about 9 ms). Candidates: lazy install of rarely used APIs (Typed OM, canvas,
   geometry), and the CSS property table `proxy_helpers` builds per realm (2.7 ms).
-- Raster: 32 to 35 ms per frame on the news page (48 images scaled at 2.75x), and the
-  frame after scripts rasterizes the whole viewport again though style and layout were
-  reused.
+- Raster (after round 2): feed frame after scripts still 19 ms; the frame after scripts
+  re-rasterizes the whole viewport even when scripts changed nothing (wiki, shop, docs:
+  5 to 7 ms each).
+- Fonts: fontdue builds every glyph outline when a face loads (`Font::from_bytes`), so
+  each new face (bold, mono, a web font) costs a full parse; the system font list takes
+  about 570M instructions at start (now in the start-up warm-up).
 - Layout: 34 ms on the encyclopedia page (6.5k nodes, floats, tables).
