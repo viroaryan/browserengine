@@ -87,6 +87,13 @@ pub struct FontRegistry {
     /// when chosen, since parsing builds every glyph outline.
     parsed: Mutex<HashMap<PathBuf, Arc<FontFace>>>,
     fallback: Vec<Arc<FontFace>>,
+    /// Implicit fallback families not parsed yet, in chain order. Only the first one
+    /// that is installed is parsed up front (it draws Latin text); the others are parsed
+    /// the first time a character none of the loaded faces draws turns up, since each
+    /// parse builds every glyph outline of the face.
+    implicit_pending: std::collections::VecDeque<String>,
+    /// How many implicit faces lead the fallback chain.
+    implicit_loaded: usize,
     /// Named instances of variable fonts made on demand, by (face pointer, weight).
     instances: Mutex<HashMap<(usize, u16), Arc<FontFace>>>,
     /// Bit per [`SCRIPT_FALLBACKS`] entry whose font has been looked up already.
@@ -330,6 +337,8 @@ impl FontRegistry {
             meta: Mutex::new(HashMap::new()),
             parsed: Mutex::new(HashMap::new()),
             fallback: Vec::new(),
+            implicit_pending: std::collections::VecDeque::new(),
+            implicit_loaded: 0,
             instances: Mutex::new(HashMap::new()),
             scripts_tried: 0,
             default: OnceLock::new(),
@@ -678,11 +687,15 @@ impl FontRegistry {
     /// script's font the first time one of its characters appears.
     pub fn ensure_script_fallbacks(&mut self, text: &str) {
         let all = (1u32 << SCRIPT_FALLBACKS.len()) - 1;
-        if self.scripts_tried == all || text.is_ascii() {
+        if text.is_ascii() || (self.scripts_tried == all && self.implicit_pending.is_empty()) {
             return;
         }
         for c in text.chars() {
-            if (c as u32) < 0x0590 {
+            if c.is_ascii() {
+                continue;
+            }
+            self.ensure_implicit_covers(c);
+            if (c as u32) < 0x0590 || self.scripts_tried == all {
                 continue;
             }
             for (i, (covers, families)) in SCRIPT_FALLBACKS.iter().enumerate() {
@@ -713,17 +726,34 @@ impl FontRegistry {
         }
     }
 
-    fn build_implicit_fallback(&mut self) {
-        let mut chain: Vec<String> = Vec::new();
-        for family in ["roboto", "noto sans", "dejavu sans", "segoe ui", "arial", "noto sans devanagari", "nirmala ui", "noto sans symbols2", "noto sans symbols", "segoe ui symbol"] {
-            chain.push(family.to_string());
-        }
-        for family in chain {
-            let key = normalize_family(&family);
+    /// Parses pending implicit fallback faces, in chain order, until one of the loaded
+    /// faces draws `c` or none are left. Each face found goes after the implicit faces
+    /// already loaded, so the chain keeps the order it would have if all were parsed.
+    fn ensure_implicit_covers(&mut self, c: char) {
+        while !self.implicit_pending.is_empty() && !self.fallback.iter().any(|f| f.font.has_glyph(c)) {
+            let Some(key) = self.implicit_pending.pop_front() else { break };
             if let Some(resolved) = self.resolve_in_family(&key, 400, false) {
-                self.fallback.push(resolved.face);
+                self.fallback.insert(self.implicit_loaded, resolved.face);
+                self.implicit_loaded += 1;
             }
         }
+    }
+
+    fn build_implicit_fallback(&mut self) {
+        const CHAIN: [&str; 10] = [
+            "roboto", "noto sans", "dejavu sans", "segoe ui", "arial", "noto sans devanagari", "nirmala ui",
+            "noto sans symbols2", "noto sans symbols", "segoe ui symbol",
+        ];
+        let mut rest = CHAIN.iter().map(|f| normalize_family(f));
+        for key in rest.by_ref() {
+            if let Some(resolved) = self.resolve_in_family(&key, 400, false) {
+                self.fallback.push(resolved.face);
+                self.implicit_loaded = 1;
+                break;
+            }
+        }
+        // The rest are checked against the index now (cheap) and parsed when needed.
+        self.implicit_pending = rest.filter(|key| self.folder_meta(key).is_some_and(|m| !m.is_empty())).collect();
         self.fallback.push(self.embedded_default());
     }
 }
