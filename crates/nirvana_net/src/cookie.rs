@@ -78,7 +78,8 @@ pub fn parse_cookie_date(input: &str) -> Option<i64> {
         if month.is_none() && token.len() >= 3 {
             const MONTHS: [&str; 12] =
                 ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-            let head = token[..3].to_ascii_lowercase();
+            // `get`: a server can send any UTF-8 here, and byte 3 may be mid-character.
+            let head = token.get(..3).map(str::to_ascii_lowercase).unwrap_or_default();
             if let Some(i) = MONTHS.iter().position(|m| *m == head) {
                 month = Some(i as u32 + 1);
                 continue;
