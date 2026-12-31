@@ -4,21 +4,14 @@
          XML defaults, dialogs and system bars before the first theme pass. -->
     <color name="primary">#4F46E5</color>
     <color name="primary_dark">#4338CA</color>
-    <color name="primary_tint">#EEF0FF</color>
     <color name="accent">#4F46E5</color>
 
     <color name="bg_paper">#FFFFFF</color>
     <color name="surface">#FFFFFF</color>
     <color name="surface_variant">#F1F4F9</color>
-    <color name="surface_muted">#E3E8F0</color>
     <color name="divider">#E3E8F0</color>
 
     <color name="text_primary">#18223A</color>
     <color name="text_secondary">#5E6B82</color>
-    <color name="text_muted">#8C96A8</color>
 
-    <color name="shield_active">#1F8A5B</color>
-    <color name="shield_tint">#E5F4EC</color>
-    <color name="shield_badge_bg">#4F46E5</color>
-    <color name="danger">#C8413A</color>
 </resources>

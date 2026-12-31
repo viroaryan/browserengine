@@ -49,9 +49,4 @@
     <style name="Nirvana.BottomSheetModal" parent="Widget.MaterialComponents.BottomSheet.Modal">
         <item name="backgroundTint">@android:color/transparent</item>
     </style>
-
-    <style name="Theme.NirvanaBrowser.Settings">
-        <item name="android:windowIsTranslucent">false</item>
-        <item name="android:windowAnimationStyle">@null</item>
-    </style>
 </resources>

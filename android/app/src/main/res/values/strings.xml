@@ -2,11 +2,6 @@
 <resources>
     <string name="app_name">Nirvana</string>
     <string name="omnibox_hint">Search or type a web address</string>
-    <string name="shield_title">Protection Shield</string>
-    <string name="ads_blocked">Trackers &amp; ads blocked</string>
-    <string name="enable_adblock">Native Rust Network Protection</string>
-    <string name="close">Close</string>
-    <string name="reset">Reset Counter</string>
     <string name="site_notifications_prompt_title">%1$s wants to show notifications</string>
     <string name="site_notifications_prompt_message">You can change this later in site settings.</string>
     <string name="site_permission_allow">Allow</string>

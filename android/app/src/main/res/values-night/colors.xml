@@ -2,21 +2,14 @@
 <resources>
     <color name="primary">#A5B4FC</color>
     <color name="primary_dark">#818CF8</color>
-    <color name="primary_tint">#252A4A</color>
     <color name="accent">#A5B4FC</color>
 
     <color name="bg_paper">#131418</color>
     <color name="surface">#1B1C21</color>
     <color name="surface_variant">#24262C</color>
-    <color name="surface_muted">#2C2F36</color>
     <color name="divider">#2C2F36</color>
 
     <color name="text_primary">#ECEEF2</color>
     <color name="text_secondary">#9AA1AE</color>
-    <color name="text_muted">#6E7582</color>
 
-    <color name="shield_active">#4CC38A</color>
-    <color name="shield_tint">#173326</color>
-    <color name="shield_badge_bg">#A5B4FC</color>
-    <color name="danger">#F0807A</color>
 </resources>

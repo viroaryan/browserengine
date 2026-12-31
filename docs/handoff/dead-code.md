@@ -133,9 +133,17 @@ nirvana_storage vault_fts_history_test `csprng_from_entropy_uses_fresh_os_random
 Tests: nirvana_android/tests/tracking_params_test.rs (5, local HTTP server),
 nirvana_adblock adblock_test `rules_that_rewrite_instead_of_block_are_not_read_as_block_rules`.
 
+## Round 7 (Dec 31)
+- Removed the 26 Android resources lint reported unused, all left from the old XML UI (the
+  UI is built in code now): drawables bg_badge, bg_card_glass, bg_home_gradient,
+  bg_home_search, bg_omnibox, bg_pill_selected, bg_pill_unselected, bg_shortcut_card,
+  bg_tab_count, ic_contrast, ic_launcher (the launcher icon is the mipmap), ic_tabs; layout
+  sheet_list; colors primary_tint, surface_muted, text_muted, shield_active, shield_tint,
+  shield_badge_bg, danger (day and night); strings shield_title, ads_blocked, enable_adblock,
+  close, reset; style Theme.NirvanaBrowser.Settings. Each was grepped across Kotlin and XML
+  first; the only references were from other unused files.
+
 ## Backlog (not live today)
-- Android app: 26 unused resources found by lint (errors/tests thread, Dec 31). Wire in or
-  remove; pull main first, that thread is moving UI text into strings.xml.
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
   (`nirvana_layout/grid_subgrid_tables.rs` table half, `fragmentation.rs`).
