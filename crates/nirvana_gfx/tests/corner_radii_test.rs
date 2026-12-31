@@ -112,3 +112,38 @@ fn round_box_casts_a_round_spread_shadow() {
     assert!(white(c.pixel_at(45, 45)), "{:?}", c.pixel_at(45, 45));
     assert!(green(c.pixel_at(110, 45)), "{:?}", c.pixel_at(110, 45));
 }
+
+/// The straight middle of each row is painted as one span; every pixel must still get the
+/// coverage the per-pixel formula gives (outer edge less inner edge).
+#[test]
+fn rounded_border_spans_match_per_pixel_coverage() {
+    use nirvana_core::Radii;
+    use nirvana_layout::dimensions::EdgeSizes;
+    use nirvana_core::geometry::Rect;
+    let rect = Rect::new(10.3, 7.6, 120.4, 61.2);
+    let radii = Radii([(14.0, 14.0), (9.5, 6.0), (20.0, 20.0), (3.0, 11.0)]);
+    let widths = EdgeSizes { top: 3.5, right: 2.0, bottom: 5.0, left: 1.25 };
+    let mut c = Canvas::new(160, 90);
+    c.clear_with_color(Rgba::new(255, 255, 255, 255));
+    c.draw_rounded_borders(rect, radii, widths, Rgba::new(0, 0, 0, 255));
+    let outer = radii.fit_uniform(rect.width(), rect.height());
+    let inner_rect = Rect::new(
+        rect.x() + widths.left,
+        rect.y() + widths.top,
+        rect.width() - widths.left - widths.right,
+        rect.height() - widths.top - widths.bottom,
+    );
+    let inner = outer.inset(widths.top, widths.right, widths.bottom, widths.left);
+    let cov = |r: Rect, rr: &Radii, x: f32, y: f32| {
+        nirvana_gfx::shadow::rounded_rect_coverage_radii(r.x(), r.y(), r.x() + r.width(), r.y() + r.height(), rr, x, y)
+    };
+    for y in 0..90u32 {
+        for x in 0..160u32 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let a = ((cov(rect, &outer, px, py) - cov(inner_rect, &inner, px, py)).clamp(0.0, 1.0) * 255.0).round();
+            let want = (255.0 - a) as i32;
+            let got = c.pixel_at(x, y).r as i32;
+            assert!((got - want).abs() <= 1, "pixel ({x},{y}): {got} vs {want}");
+        }
+    }
+}

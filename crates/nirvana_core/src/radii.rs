@@ -131,6 +131,11 @@ impl Radii {
             if qx <= 0.0 || qy <= 0.0 {
                 continue;
             }
+            if (rx - ry).abs() <= 1e-4 * rx {
+                // A circular corner: the distance is exact and needs one square root.
+                d = d.min(rx - (qx * qx + qy * qy).sqrt());
+                continue;
+            }
             let (nx, ny) = (qx / rx, qy / ry);
             let k = (nx * nx + ny * ny).sqrt();
             let g = ((qx / (rx * rx)).powi(2) + (qy / (ry * ry)).powi(2)).sqrt();
