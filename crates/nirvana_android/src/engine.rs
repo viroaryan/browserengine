@@ -269,6 +269,8 @@ pub struct NirvanaEngine {
     /// for the app's picker; then the one whose picker is open, with its kind.
     pending_value_picker: Option<NodeId>,
     open_value_picker: Option<(NodeId, &'static str)>,
+    /// A slider being dragged, with its value when the drag started (for `change`).
+    slider_drag: Option<(NodeId, String)>,
     open_file_chooser: Option<(NodeId, Vec<std::sync::Arc<nirvana_dom::FileData>>)>,
     open_select_picker: Option<NodeId>,
     /// Shared with scripts' hit testing (`elementFromPoint`).
@@ -603,6 +605,7 @@ impl NirvanaEngine {
             pending_file_chooser: None,
             pending_value_picker: None,
             open_value_picker: None,
+            slider_drag: None,
             open_file_chooser: None,
             open_select_picker: None,
             display_list: None,
@@ -1868,6 +1871,7 @@ impl NirvanaEngine {
         self.open_file_chooser = None;
         self.pending_value_picker = None;
         self.open_value_picker = None;
+        self.slider_drag = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -2268,6 +2272,7 @@ impl NirvanaEngine {
         self.open_file_chooser = None;
         self.pending_value_picker = None;
         self.open_value_picker = None;
+        self.slider_drag = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -4363,6 +4368,7 @@ impl NirvanaEngine {
 
                 let mut native_dom_changed = false;
                 let mut changed_control: Option<NodeId> = None;
+                let mut slider_tap: Option<NodeId> = None;
                 if let Some(ref shared) = self.shared_dom {
                     let mut dom = shared.borrow_mut();
                     let label_target = crate::interaction::resolve_label_target(&dom, result.node_id);
@@ -4378,6 +4384,8 @@ impl NirvanaEngine {
                         self.pending_file_chooser = Some(target_id);
                     } else if crate::interaction::value_picker_kind(&dom, target_id).is_some() {
                         self.pending_value_picker = Some(target_id);
+                    } else if crate::interaction::is_enabled_range(&dom, target_id) {
+                        slider_tap = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
@@ -4395,9 +4403,18 @@ impl NirvanaEngine {
                         self.pending_file_chooser = Some(target_id);
                     } else if crate::interaction::value_picker_kind(dom, target_id).is_some() {
                         self.pending_value_picker = Some(target_id);
+                    } else if crate::interaction::is_enabled_range(dom, target_id) {
+                        slider_tap = Some(target_id);
                     } else if let Some(lbl_target) = label_target {
                         focus_override = Some(lbl_target);
                     }
+                }
+                // A tap on a slider moves its thumb to the tap.
+                if let Some(slider) = slider_tap
+                    && self.set_slider_at(slider, screen_x)
+                {
+                    native_dom_changed = true;
+                    changed_control = Some(slider);
                 }
                 if native_dom_changed {
                     if let Some(ref shared) = self.shared_dom {
@@ -5973,6 +5990,54 @@ impl NirvanaEngine {
 
     /// The pans `touch-action` allows over `node`: what every element from it up to the
     /// root allows (CSS Pointer Events / touch-action §3).
+    /// Sets a slider's value from a finger at screen x `screen_x` over its track.
+    /// Returns whether the value changed.
+    fn set_slider_at(&mut self, slider: NodeId, screen_x: f32) -> bool {
+        let doc_x = screen_x / self.render_scale() + self.scroll_x;
+        let Some(frac) = self.layout_root.as_ref().and_then(|root| find_box_for_node(root, slider)).map(|b| {
+            let bb = b.dimensions.border_box();
+            // The thumb's centre runs from half a thumb in from each end.
+            let thumb = bb.height().min(bb.width() / 2.0);
+            let span = (bb.width() - thumb).max(1.0);
+            (doc_x - bb.origin.x - thumb / 2.0) / span
+        }) else {
+            return false;
+        };
+        let set = |d: &mut DomTree| {
+            let v = crate::interaction::slider_value_at(d, slider, frac);
+            let before = nirvana_html::sanitized_input_value(d, slider, &d.control_value(slider).unwrap_or_default());
+            d.set_control_value(slider, &v);
+            before != v
+        };
+        if let Some(ref shared) = self.shared_dom {
+            let changed = set(&mut shared.borrow_mut());
+            if changed {
+                self.dom = Some(shared.borrow().clone());
+            }
+            changed
+        } else if let Some(ref mut d) = self.dom {
+            set(d)
+        } else {
+            false
+        }
+    }
+
+    /// Moves the dragged slider's thumb to screen x `x`, firing `input` when it changes.
+    fn slide_to(&mut self, x: f32) {
+        if let Some((slider, _)) = self.slider_drag.clone() {
+            self.slide_to_input(slider, x);
+        }
+    }
+
+    fn slide_to_input(&mut self, slider: NodeId, x: f32) {
+        if self.set_slider_at(slider, x) {
+            if let Some(js) = self.js_runtime.as_mut() {
+                let _ = js.dispatch_event(slider, "input");
+            }
+            self.render_guarded();
+        }
+    }
+
     fn allowed_pans(&self, node: NodeId) -> u8 {
         let (Some(dom), Some(styles)) = (self.dom.as_ref(), self.style_tree.as_ref()) else {
             return nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;
@@ -6001,7 +6066,16 @@ impl NirvanaEngine {
     /// takes the gesture and the app must not scroll. Taps go through [`Self::handle_click`].
     pub fn drag_start(&mut self, down_x: f32, down_y: f32, x: f32, y: f32) -> i32 {
         self.drag = None;
+        self.slider_drag = None;
         let Some(target) = self.hit_node(down_x, down_y) else { return 0 };
+        // A sideways drag on a slider moves its thumb (`input` on each move, `change`
+        // when the finger lifts); the page does not scroll.
+        if (x - down_x).abs() >= (y - down_y).abs() && self.dom.as_ref().is_some_and(|d| crate::interaction::is_enabled_range(d, target)) {
+            let start = self.dom.as_ref().and_then(|d| d.control_value(target)).unwrap_or_default();
+            self.slider_drag = Some((target, start));
+            self.slide_to(x);
+            return 2;
+        }
         let listens = self.js_runtime.as_ref().is_some_and(|js| js.wants_drag_events());
         let all_pans = nirvana_style::values::TOUCH_PAN_X | nirvana_style::values::TOUCH_PAN_Y;
         // Nothing on the page reacts to a drag: the app just scrolls.
@@ -6035,6 +6109,10 @@ impl NirvanaEngine {
     /// `pointercancel` and no more pointer events. Returns whether the page owns the
     /// gesture.
     pub fn drag_move(&mut self, x: f32, y: f32) -> bool {
+        if self.slider_drag.is_some() {
+            self.slide_to(x);
+            return true;
+        }
         let Some(mut drag) = self.drag else { return false };
         let (client, page) = self.client_and_page(x, y);
         let hit = self.hit_node(x, y);
@@ -6068,6 +6146,21 @@ impl NirvanaEngine {
     /// and `touchend` (`pointercancel` and `touchcancel` when cancelled). A drag ends
     /// without a click.
     pub fn drag_end(&mut self, x: f32, y: f32, cancelled: bool) {
+        if let Some((slider, start)) = self.slider_drag.take() {
+            if !cancelled {
+                self.slide_to_input(slider, x);
+            }
+            let now = self.dom.as_ref().and_then(|d| d.control_value(slider)).unwrap_or_default();
+            if now != start
+                && let Some(js) = self.js_runtime.as_mut()
+            {
+                let _ = js.dispatch_event(slider, "change");
+                if js.has_mutated() {
+                    self.render_guarded();
+                }
+            }
+            return;
+        }
         let Some(drag) = self.drag.take() else { return };
         let (client, page) = self.client_and_page(x, y);
         let hit = self.hit_node(x, y);

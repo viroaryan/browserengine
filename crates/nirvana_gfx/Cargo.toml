@@ -15,6 +15,7 @@ nirvana_style = { path = "../nirvana_style" }
 nirvana_layout = { path = "../nirvana_layout" }
 nirvana_font = { path = "../nirvana_font" }
 nirvana_css = { path = "../nirvana_css" }
+nirvana_html = { path = "../nirvana_html" }
 tiny-skia = "0.12.0"
 rayon = "1.12.0"
 # AV1 decoder for AVIF: rav1d (Rust port of dav1d) with its safe Rust API; no assembly,
@@ -26,5 +27,4 @@ tiff = "0.11"
 [dev-dependencies]
 # Reference decoders/encoders for the codec comparison tests.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
-nirvana_html = { path = "../nirvana_html" }
 nirvana_css = { path = "../nirvana_css" }

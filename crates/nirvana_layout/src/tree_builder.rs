@@ -332,7 +332,9 @@ fn build_box(
                             let text_w = nirvana_font::measure_run(&style.font, label, style.font_size, style.letter_spacing);
                             (text_w.ceil(), (style.font_size * 1.15).ceil() + 1.0)
                         }
-                        "checkbox" | "radio" => (16.0, 16.0),
+                        "checkbox" | "radio" => (13.0, 13.0),
+                        "range" => (129.0, 16.0),
+                        "color" => (44.0, 23.0),
                         _ => {
                             let size_cols = dom.get_attribute(node_id, "size").and_then(|s| s.parse::<f32>().ok());
                             (size_cols.map(|c| (c * 8.0).max(30.0)).unwrap_or(160.0), 24.0)

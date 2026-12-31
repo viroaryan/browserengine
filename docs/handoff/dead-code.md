@@ -398,6 +398,22 @@ Tests: nirvana_android/tests/file_upload_test.rs (2).
   query no longer throws URIError.
 Tests: nirvana_android/tests/value_picker_test.rs (4).
 
+## Round 24 (Dec 31)
+- `nirvana_gfx::paint_controls_svg::NativeControlPainter` (checkbox, radio, range,
+  progress, meter painting, ~7k lines) was only used by its own tests, and the display
+  list had nothing for these controls: a checked checkbox looked unchecked (an empty white
+  square), a slider was an empty text box, `<progress>`/`<meter>` showed fallback text.
+  New `nirvana_gfx::native_controls` draws each one through the painter into a bitmap at
+  3x and places it over the border box (cached per look and size); colour inputs show a
+  well with their colour. `accent-color` applies (it was parsed but unused);
+  `appearance: none` leaves drawing to the page. UA CSS and intrinsic sizes follow Chrome
+  (13px checkbox/radio, 129x16 slider, 10em progress, 5em meter). nirvana_gfx now
+  depends on nirvana_html (it was a dev-dependency).
+- Sliders took no input. A tap moves the thumb to the tap (`input` + `change`); a sideways
+  drag (`drag_start` returns 2) moves it with `input` on each step and `change` when the
+  finger lifts; a vertical drag still scrolls.
+Tests: nirvana_android/tests/native_controls_test.rs (3).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

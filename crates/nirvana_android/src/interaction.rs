@@ -462,6 +462,34 @@ pub fn sanitize_picked_value(kind: &str, v: &str) -> Option<String> {
     ok.then(|| if kind == "color" { v.to_ascii_lowercase() } else { v.to_string() })
 }
 
+/// An enabled `<input type=range>` (not disabled, also through a fieldset).
+pub fn is_enabled_range(dom: &DomTree, node: NodeId) -> bool {
+    if !dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        || !dom.get_attribute(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("range"))
+        || dom.get_attribute(node, "disabled").is_some()
+    {
+        return false;
+    }
+    let mut up = dom.parent(node);
+    while let Some(id) = up {
+        if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("fieldset")) && dom.get_attribute(id, "disabled").is_some() {
+            return false;
+        }
+        up = dom.parent(id);
+    }
+    true
+}
+
+/// The value a slider takes when the finger is at `frac` (0 = left end, 1 = right end)
+/// of its track: min + frac × (max − min), aligned to its step and clamped.
+pub fn slider_value_at(dom: &DomTree, input: NodeId, frac: f32) -> String {
+    let num = |n: &str| dom.get_attribute(input, n).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let min = num("min").unwrap_or(0.0);
+    let max = num("max").filter(|m| *m >= min).unwrap_or(min.max(100.0));
+    let raw = min + f64::from(frac.clamp(0.0, 1.0)) * (max - min);
+    nirvana_html::sanitized_input_value(dom, input, &format!("{raw}"))
+}
+
 /// An `<input type=file>` that can take files (not disabled, also through a fieldset).
 pub fn is_enabled_file_input(dom: &DomTree, node: NodeId) -> bool {
     if !dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input"))

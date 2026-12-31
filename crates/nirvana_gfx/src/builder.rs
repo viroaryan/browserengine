@@ -1780,6 +1780,17 @@ fn paint_box_self(
         }
     }
 
+    // 4a. Checkboxes, radios, sliders, colour wells, <progress> and <meter> draw their
+    // native widget over the border box (their fallback content is not shown).
+    if layout_box.pseudo_style().is_none()
+        && let Some(id) = layout_box.node_id()
+        && let Some(s) = style
+        && let Some(widget) = crate::native_controls::native_widget(dom, id, s)
+    {
+        crate::native_controls::paint_native(list, dom, id, s, &widget, layout_box.dimensions.border_box());
+        return false;
+    }
+
     // 4. Paint Form Controls: <input>, <textarea>, <button>, <select>
     if let Some(id) = layout_box.node_id()
         && dom.node_type(id) == Some(NodeType::Element)
