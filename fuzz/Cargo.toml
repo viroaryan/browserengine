@@ -204,3 +204,10 @@ path = "fuzz_targets/dom_script.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "svg_image"
+path = "fuzz_targets/svg_image.rs"
+test = false
+doc = false
+bench = false

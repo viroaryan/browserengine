@@ -121,6 +121,24 @@ every input builds a fresh runtime; run it with `-fork=N`. Seeds: the scripts in
 in 8 minutes, more than 25,916 in 30 minutes without it. `smoke.sh` passes it to every
 `js_*` target and `dom_script`.
 
+## Rounds 9-10 (31 Dec): name list runs and SVG, no new crashes
+
+| Target | Run | cov |
+|---|---|---|
+| js_eval with the word list | 15 min | 26,656 |
+| dom_script with the word list | 30 min on 2 cores | 46,626 |
+| svg_image (new, 25 in all; seeds: repo SVGs and test strings) | 15 min | 8,905 |
+
+## Found along the way (for the page-load speed work)
+
+`JsRuntime::with_dom` costs ~26 ms in a release build on this machine, before any page
+script runs (callgrind: ~230M instructions per runtime). About 85% of that is the JS
+parser: `dom::extras::install_dom_extras`, `webapi::install_web_apis` and
+`webapi::cssom::install` parse their built-in scripts on every new runtime. Some
+built-ins already go through the thread-local precompile macro in `host.rs` (compile
+once, `fresh_copy` per runtime); moving the rest onto it should take most of that off
+every page, iframe and worker start. Not changed here.
+
 ## Next
 
 - Hours-long runs on page_render, js_eval and image_decode (the slowest and widest).
