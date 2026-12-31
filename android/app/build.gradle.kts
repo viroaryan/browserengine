@@ -3,7 +3,6 @@ import java.time.format.DateTimeFormatter
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 // Version from git, so every build that contains new work gets a new number:
@@ -27,12 +26,13 @@ val buildStamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern(
 
 android {
     namespace = "com.nirvana.browser"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.nirvana.browser"
         minSdk = 24
-        targetSdk = 35
+        // Google Play requires API 36 for new apps and updates from 31 August 2026.
+        targetSdk = 36
         versionCode = gitCommits * 10000 + gitPatch
         versionName = "1.$gitCommits.$gitPatch"
         buildConfigField("String", "GIT_HASH", "\"$gitHash${if (gitDirty) "-dirty" else ""}\"")
@@ -75,24 +75,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-        // The app compiles with zero Kotlin warnings; keep it that way.
-        allWarningsAsErrors = true
-    }
-
-    sourceSets {
-        getByName("main") {
-            java.srcDirs("src/main/kotlin")
-            jniLibs.srcDirs("src/main/jniLibs")
-        }
-        getByName("test") {
-            java.srcDirs("src/test/kotlin")
-        }
-    }
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        // The app compiles with zero Kotlin warnings; keep it that way.
+        allWarningsAsErrors.set(true)
     }
 }
 

@@ -1,4 +1,4 @@
 plugins {
-    id("com.android.application") version "8.5.1" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+    // AGP 9 compiles Kotlin itself (built-in Kotlin), so the kotlin-android plugin is gone.
+    id("com.android.application") version "9.5.3" apply false
 }
