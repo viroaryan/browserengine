@@ -38,6 +38,8 @@ pub enum SimpleSelector {
         name: String,
         op: AttrOp,
         value: Option<String>,
+        /// The `i` flag (`[type=email i]`): the value compares ASCII case-insensitively.
+        case_insensitive: bool,
     },
     /// Matches a CSS pseudo-class or pseudo-element (e.g. `:hover`, `:first-child`, `::after`).
     PseudoClass(String),

@@ -1675,9 +1675,10 @@ impl SelectorBloomKey {
                     SimpleSelector::Class(cls) => {
                         key.insert_hash(hash_bloom_class(cls));
                     }
-                    SimpleSelector::Attribute { name, op, value } => {
+                    SimpleSelector::Attribute { name, op, value, case_insensitive } => {
                         key.insert_hash(hash_bloom_attr_name(name));
                         if *op == AttrOp::Exact
+                            && !*case_insensitive
                             && let Some(val) = value
                             && val.len() <= BLOOM_ATTR_VALUE_MAX
                         {

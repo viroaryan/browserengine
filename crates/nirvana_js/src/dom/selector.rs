@@ -1,6 +1,13 @@
-//! CSS selector matching helpers for `querySelector`, `querySelectorAll`, `matches`, and `closest`.
+//! CSS selector matching for `querySelector`, `querySelectorAll`, `matches`, and `closest`.
+//!
+//! Selectors are checked with the CSSOM grammar (an invalid one throws `SyntaxError`) and
+//! matched with the same matcher the style engine uses, so script and CSS agree.
 
-use nirvana_dom::{DomTree, Namespace, NodeId, NodeType};
+use nirvana_css::ast::Selector;
+use nirvana_dom::{DomTree, NodeId, NodeType};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Visits every descendant of `root_id` in pre-order document order without per-node allocations.
 /// Stops early if `visit` returns `false`.
@@ -60,364 +67,65 @@ pub(crate) fn collect_matching_descendants(
     out
 }
 
-/// Pre-parsed CSS selector list evaluated without re-allocating per DOM node.
-pub(crate) struct CompiledSelector<'a> {
-    branches: Vec<Vec<(&'a str, bool)>>,
+/// A parsed selector list, matched against elements without re-parsing.
+pub(crate) struct CompiledSelector {
+    list: Rc<Vec<Selector>>,
 }
 
-impl<'a> CompiledSelector<'a> {
-    pub(crate) fn parse(sel: &'a str) -> Self {
-        let mut branches = Vec::new();
-        for part in split_top_level_commas(sel) {
-            let p = part.trim();
-            if p.is_empty() {
-                continue;
-            }
-            let parts = parse_complex_parts(p);
-            if !parts.is_empty() {
-                branches.push(parts);
-            }
+/// Parsed selector lists by their text: pages call `querySelector` with the same few
+/// selectors over and over, often in loops.
+const PARSE_CACHE_MAX: usize = 128;
+
+thread_local! {
+    static PARSE_CACHE: RefCell<HashMap<String, Option<Rc<Vec<Selector>>>>> = RefCell::new(HashMap::new());
+}
+
+impl CompiledSelector {
+    /// Parses `sel`; `None` when it is not a valid selector list (the caller throws
+    /// `SyntaxError`, DOM §4.2.6 "scope-match a selectors string").
+    pub(crate) fn parse(sel: &str) -> Option<Self> {
+        if let Some(hit) = PARSE_CACHE.with(|c| c.borrow().get(sel).cloned()) {
+            return hit.map(|list| Self { list });
         }
-        Self { branches }
+        let ns = nirvana_css::cssom::selectors::Namespaces::default();
+        let valid = nirvana_css::cssom::selectors::parse_selector_list(sel, &ns).is_some();
+        let list = valid
+            .then(|| nirvana_css::parser::parse_selector_list(sel))
+            .filter(|l| !l.is_empty())
+            .map(Rc::new);
+        PARSE_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= PARSE_CACHE_MAX {
+                c.clear();
+            }
+            c.insert(sel.to_string(), list.clone());
+        });
+        list.map(|list| Self { list })
     }
 
-    pub(crate) fn matches(&self, dom: &DomTree, node_id: NodeId) -> bool {
+    /// Whether the element `node_id` matches, with `:scope` standing for `scope` (the
+    /// element the method was called on; `None` for the document).
+    pub(crate) fn matches_in(&self, dom: &DomTree, node_id: NodeId, scope: Option<NodeId>) -> bool {
         if dom.node_type(node_id) != Some(NodeType::Element) {
             return false;
         }
-        self.branches
-            .iter()
-            .any(|parts| matches_parsed_parts(dom, node_id, parts))
+        nirvana_style::matcher::with_scope_root(scope, || {
+            self.list.iter().any(|s| nirvana_style::matcher::matches_selector(node_id, s, dom))
+        })
     }
 }
 
-fn split_top_level_commas(sel: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut quote: Option<u8> = None;
-    let bytes = sel.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if let Some(q) = quote {
-            if b == b'\\' {
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            continue;
-        }
-        match b {
-            b'"' | b'\'' => quote = Some(b),
-            b'(' => paren += 1,
-            b')' => paren = paren.saturating_sub(1),
-            b'[' => bracket += 1,
-            b']' => bracket = bracket.saturating_sub(1),
-            b',' if paren == 0 && bracket == 0 => {
-                out.push(&sel[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&sel[start..]);
-    out
+/// Parses the selectors string in a method's first argument, throwing `SyntaxError` for an
+/// invalid one as browsers do.
+pub(crate) fn compile_selector(vm: &mut priti12::Vm, args: &[priti12::Value]) -> Result<CompiledSelector, priti12::Value> {
+    let sel = crate::host::arg_str(vm, args, 0)?;
+    CompiledSelector::parse(&sel).ok_or_else(|| {
+        crate::host::dom_exception(vm, "SyntaxError", &format!("'{sel}' is not a valid selector"))
+    })
 }
 
-fn parse_complex_parts(selector: &str) -> Vec<(&str, bool)> {
-    let mut parts: Vec<(&str, bool)> = Vec::new();
-    let mut direct_next = false;
-    let bytes = selector.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b'>' {
-            direct_next = true;
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut paren = 0usize;
-        let mut bracket = 0usize;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if b == q {
-                    quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
-                b'"' | b'\'' => quote = Some(b),
-                b'(' => paren += 1,
-                b')' => paren = paren.saturating_sub(1),
-                b'[' => bracket += 1,
-                b']' => bracket = bracket.saturating_sub(1),
-                b'>' | b' ' | b'\t' | b'\n' | b'\r' if paren == 0 && bracket == 0 => break,
-                _ => {}
-            }
-            i += 1;
-        }
-        if i > start {
-            parts.push((&selector[start..i], direct_next));
-            direct_next = false;
-        }
-        if i < bytes.len() && bytes[i] == b'>' {
-            direct_next = true;
-            i += 1;
-        }
-    }
-    parts
-}
-
-fn matches_parsed_parts(dom: &DomTree, node_id: NodeId, parts: &[(&str, bool)]) -> bool {
-    let Some(&(subject, mut require_direct)) = parts.last() else {
-        return false;
-    };
-    if !matches_compound(dom, node_id, subject) {
-        return false;
-    }
-    let mut cur = dom.parent(node_id);
-    for &(anc_sel, next_direct) in parts[..parts.len() - 1].iter().rev() {
-        if require_direct {
-            let Some(pid) = cur else {
-                return false;
-            };
-            if !matches_compound(dom, pid, anc_sel) {
-                return false;
-            }
-            cur = dom.parent(pid);
-        } else {
-            let mut matched = None;
-            while let Some(pid) = cur {
-                if matches_compound(dom, pid, anc_sel) {
-                    matched = Some(pid);
-                    break;
-                }
-                cur = dom.parent(pid);
-            }
-            let Some(found) = matched else {
-                return false;
-            };
-            cur = dom.parent(found);
-        }
-        require_direct = next_direct;
-    }
-    true
-}
-
-fn prev_elem_sibling(dom: &DomTree, node_id: NodeId) -> Option<NodeId> {
-    let mut cur = dom.get_node(node_id)?.prev_sibling;
-    while let Some(s) = cur {
-        if dom.node_type(s) == Some(NodeType::Element) {
-            return Some(s);
-        }
-        cur = dom.get_node(s)?.prev_sibling;
-    }
-    None
-}
-
-fn next_elem_sibling(dom: &DomTree, node_id: NodeId) -> Option<NodeId> {
-    let mut cur = dom.get_node(node_id)?.next_sibling;
-    while let Some(s) = cur {
-        if dom.node_type(s) == Some(NodeType::Element) {
-            return Some(s);
-        }
-        cur = dom.get_node(s)?.next_sibling;
-    }
-    None
-}
-
-// One `else if` per pseudo-class keeps each rule readable even where two rejections look alike.
-#[allow(clippy::if_same_then_else)]
-fn matches_compound(dom: &DomTree, node_id: NodeId, compound: &str) -> bool {
-    if dom.node_type(node_id) != Some(NodeType::Element) {
-        return false;
-    }
-    if compound == "*" {
-        return true;
-    }
-    let bytes = compound.as_bytes();
-    let mut i = 0;
-    let mut matched_any = false;
-
-    while i < bytes.len() {
-        match bytes[i] {
-            b'#' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
-                    i += 1;
-                }
-                let id = &compound[start..i];
-                if dom.get_attribute(node_id, "id") != Some(id) {
-                    return false;
-                }
-                matched_any = true;
-            }
-            b'.' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
-                    i += 1;
-                }
-                let cls = &compound[start..i];
-                let ok = dom
-                    .get_attribute(node_id, "class")
-                    .is_some_and(|c| c.split_whitespace().any(|w| w == cls));
-                if !ok {
-                    return false;
-                }
-                matched_any = true;
-            }
-            b'[' => {
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != b']' {
-                    i += 1;
-                }
-                let inner = &compound[start..i];
-                if i < bytes.len() {
-                    i += 1;
-                }
-                if !matches_attr_selector(dom, node_id, inner) {
-                    return false;
-                }
-                matched_any = true;
-            }
-            b':' => {
-                i += 1;
-                if i < bytes.len() && bytes[i] == b':' {
-                    i += 1;
-                }
-                let start = i;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':' | b'(') {
-                    i += 1;
-                }
-                let pseudo = &compound[start..i];
-                let mut arg = None;
-                if i < bytes.len() && bytes[i] == b'(' {
-                    i += 1;
-                    let arg_start = i;
-                    let mut depth = 1usize;
-                    while i < bytes.len() && depth > 0 {
-                        match bytes[i] {
-                            b'(' => depth += 1,
-                            b')' => depth -= 1,
-                            _ => {}
-                        }
-                        if depth > 0 {
-                            i += 1;
-                        }
-                    }
-                    arg = Some(&compound[arg_start..i]);
-                    if i < bytes.len() && bytes[i] == b')' {
-                        i += 1;
-                    }
-                }
-                let is_option = dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option"));
-                if pseudo.eq_ignore_ascii_case("checked") && !(if is_option { dom.option_is_selected(node_id) } else { dom.checkedness(node_id) }) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("modal") && !dom.is_modal(node_id) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("fullscreen") && !dom.is_fullscreen(node_id) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("popover-open") && !dom.is_popover_open(node_id) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("disabled") && dom.get_attribute(node_id, "disabled").is_none() {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("enabled") && dom.get_attribute(node_id, "disabled").is_some() {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("defined") {
-                    let is_def = dom.tag_name(node_id).is_some_and(|t| {
-                        !t.contains('-')
-                            || dom.namespace(node_id).is_some_and(|ns| ns != Namespace::Html)
-                            || dom.is_custom_element_defined(t)
-                    });
-                    if !is_def {
-                        return false;
-                    }
-                } else if pseudo.eq_ignore_ascii_case("first-child") && prev_elem_sibling(dom, node_id).is_some() {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("last-child") && next_elem_sibling(dom, node_id).is_some() {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("empty")
-                    // Comments don't count: only element and text children make it non-empty.
-                    && dom.children(node_id).into_iter().any(|c| matches!(dom.node_type(c), Some(NodeType::Element | NodeType::Text))) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("root") && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("html")) {
-                    return false;
-                } else if pseudo.eq_ignore_ascii_case("not")
-                    && let Some(inner) = arg
-                    && CompiledSelector::parse(inner).matches(dom, node_id)
-                {
-                    return false;
-                } else if (pseudo.eq_ignore_ascii_case("is") || pseudo.eq_ignore_ascii_case("where"))
-                    && let Some(inner) = arg
-                    && !CompiledSelector::parse(inner).matches(dom, node_id)
-                {
-                    return false;
-                }
-                matched_any = true;
-            }
-            _ => {
-                let start = i;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
-                    i += 1;
-                }
-                let tag = &compound[start..i];
-                if tag != "*"
-                    && !dom
-                        .tag_name(node_id)
-                        .is_some_and(|t| t.eq_ignore_ascii_case(tag))
-                {
-                    return false;
-                }
-                matched_any = true;
-            }
-        }
-    }
-    matched_any
-}
-
-fn matches_attr_selector(dom: &DomTree, node_id: NodeId, inner: &str) -> bool {
-    if let Some((attr, raw_val)) = inner.split_once('=') {
-        let trimmed = raw_val.trim();
-        let val = trimmed.trim_matches(['"', '\'']);
-        if let Some(name) = attr.strip_suffix('^') {
-            return dom
-                .get_attribute(node_id, name.trim())
-                .is_some_and(|v| v.starts_with(val));
-        }
-        if let Some(name) = attr.strip_suffix('$') {
-            return dom
-                .get_attribute(node_id, name.trim())
-                .is_some_and(|v| v.ends_with(val));
-        }
-        if let Some(name) = attr.strip_suffix('*') {
-            return dom
-                .get_attribute(node_id, name.trim())
-                .is_some_and(|v| v.contains(val));
-        }
-        if let Some(name) = attr.strip_suffix('~') {
-            return dom
-                .get_attribute(node_id, name.trim())
-                .is_some_and(|v| v.split_whitespace().any(|w| w == val));
-        }
-        dom.get_attribute(node_id, attr.trim()) == Some(val)
-    } else {
-        dom.get_attribute(node_id, inner.trim()).is_some()
-    }
+/// The element `:scope` stands for when a method is called on `node`: the node itself
+/// when it is an element; a document or fragment has none.
+pub(crate) fn scope_element(dom: &DomTree, node: NodeId) -> Option<NodeId> {
+    (dom.node_type(node) == Some(NodeType::Element)).then_some(node)
 }

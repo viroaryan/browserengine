@@ -15,7 +15,7 @@ use crate::dom::helpers::{
     set_style_property, set_text_content,
 };
 use crate::dom::selector::{
-    collect_matching_descendants, find_descendant, visit_descendants, CompiledSelector,
+    collect_matching_descendants, compile_selector, find_descendant, scope_element, visit_descendants,
 };
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
@@ -578,36 +578,35 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         Ok(Value::Undefined)
     });
     node_method!(vm, m, handle, "querySelector", 1, Value::Null, |vm, _this, args, h, root| {
-        let sel = arg_str(vm, args, 0)?;
-        let compiled = CompiledSelector::parse(&sel);
+        let compiled = compile_selector(vm, args)?;
         let found = {
             let dom = h.dom.borrow();
-            find_descendant(&dom, root, |n| compiled.matches(&dom, n))
+            let scope = scope_element(&dom, root);
+            find_descendant(&dom, root, |n| compiled.matches_in(&dom, n, scope))
         };
         wrap(vm, h, found)
     });
     node_method!(vm, m, handle, "querySelectorAll", 1, Value::Undefined, |vm, _this, args, h, root| {
-        let sel = arg_str(vm, args, 0)?;
-        let compiled = CompiledSelector::parse(&sel);
+        let compiled = compile_selector(vm, args)?;
         let ids: Vec<NodeId> = {
             let dom = h.dom.borrow();
-            collect_matching_descendants(&dom, root, |n| compiled.matches(&dom, n))
+            let scope = scope_element(&dom, root);
+            collect_matching_descendants(&dom, root, |n| compiled.matches_in(&dom, n, scope))
         };
         wrap_all(vm, h, ids)
     });
     node_method!(vm, m, handle, "matches", 1, Value::Bool(false), |vm, _this, args, h, id| {
-        let sel = arg_str(vm, args, 0)?;
-        Ok(Value::Bool(CompiledSelector::parse(&sel).matches(&h.dom.borrow(), id)))
+        let compiled = compile_selector(vm, args)?;
+        Ok(Value::Bool(compiled.matches_in(&h.dom.borrow(), id, Some(id))))
     });
     node_method!(vm, m, handle, "closest", 1, Value::Null, |vm, _this, args, h, id| {
-        let sel = arg_str(vm, args, 0)?;
-        let compiled = CompiledSelector::parse(&sel);
+        let compiled = compile_selector(vm, args)?;
         let found = {
             let dom = h.dom.borrow();
             let mut cur = Some(id);
             let mut hit = None;
             while let Some(n) = cur {
-                if compiled.matches(&dom, n) {
+                if compiled.matches_in(&dom, n, Some(id)) {
                     hit = Some(n);
                     break;
                 }

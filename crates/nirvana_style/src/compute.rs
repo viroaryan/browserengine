@@ -684,10 +684,11 @@ pub(crate) fn selector_ancestor_bloom(selector: &Selector) -> Bloom {
                 SimpleSelector::Tag(t) if t != "*" => mask |= bloom_tag(t),
                 SimpleSelector::Id(id) => mask |= bloom_id(id),
                 SimpleSelector::Class(c) => mask |= bloom_class(c),
-                SimpleSelector::Attribute { name, op, value } => {
+                SimpleSelector::Attribute { name, op, value, case_insensitive } => {
                     // Every attribute selector needs the attribute to exist.
                     mask |= bloom_attr_name(name);
                     if *op == AttrOp::Exact
+                        && !*case_insensitive
                         && let Some(v) = value
                         && v.len() <= BLOOM_ATTR_VALUE_MAX
                     {

@@ -1526,6 +1526,7 @@ dependencies = [
  "nirvana_html",
  "nirvana_net",
  "nirvana_storage",
+ "nirvana_style",
  "nirvana_sw",
  "nirvana_url",
  "nirvana_wasm",

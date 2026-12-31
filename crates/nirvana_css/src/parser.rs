@@ -950,6 +950,7 @@ impl CssParser {
                     name,
                     op: AttrOp::Exists,
                     value: None,
+                    case_insensitive: false,
                 });
             }
             Token::Equals => {
@@ -999,14 +1000,19 @@ impl CssParser {
             _ => None,
         };
 
+        // Selectors 4 §6.3: an `i` (or `s`) flag after the value.
+        let mut case_insensitive = false;
         while !matches!(self.peek(), Token::CloseBracket | Token::Eof) {
+            if let Token::Ident(flag) = self.peek() {
+                case_insensitive = flag.eq_ignore_ascii_case("i");
+            }
             self.advance();
         }
         if self.peek() == &Token::CloseBracket {
             self.advance();
         }
 
-        Some(SimpleSelector::Attribute { name, op, value })
+        Some(SimpleSelector::Attribute { name, op, value, case_insensitive })
     }
 
     fn parse_declarations(&mut self) -> Vec<Declaration> {

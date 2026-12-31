@@ -564,6 +564,25 @@ Tests: fullscreen_test.rs (+2).
   `incremental_style_test.rs`).
 - Fields that look unused to a plain grep but are read through methods (for example
   `text_fill_color`, `contain_size`, `border_spec_widths`) were checked and kept.
+
+## Round 34: one selector engine for script and CSS (Dec 31)
+- `querySelector`, `querySelectorAll`, `matches` and `closest` used a separate string
+  matcher in `nirvana_js/src/dom/selector.rs`. Of 27 common selectors it got 14 wrong:
+  `:nth-child()` / `:nth-of-type()` / `:last-of-type` were ignored (every element
+  matched), `+` and `~` matched nothing, no `|=` or `i` flag, `:required` matched every
+  input, and an invalid selector returned results instead of throwing.
+  Now a selector is validated with the CSSOM grammar (`SyntaxError` when invalid), parsed
+  with `nirvana_css::parser::parse_selector_list` (cached by text, 128 entries) and
+  matched with `nirvana_style::matcher::matches_selector`, with `:scope` bound to the
+  element the method was called on. `nirvana_js` now depends on `nirvana_style`.
+- The CSS parser dropped the `i` flag of attribute selectors (`[type=email i]`); the AST
+  now carries `case_insensitive` and the matcher folds case. The bloom filters skip the
+  exact-value hash for such selectors.
+- `nirvana_css/src/selectors_v4.rs` (4715 lines, a second Selectors 4 parser and matcher
+  used only by its own test) is removed; the live parser already handles `:is/:where/
+  :not/:has`, `:nth-child(An+B of S)`, `@supports selector()` and nesting (checked).
+- Tests: `nirvana_android/tests/query_selector_engine_test.rs` (3),
+  `nirvana_style/tests/attribute_case_flag_test.rs` (2).
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

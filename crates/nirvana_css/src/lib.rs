@@ -5,7 +5,6 @@ pub mod calc;
 pub mod container_query;
 pub mod cssom;
 pub mod parser;
-pub mod selectors_v4;
 pub mod shadow;
 pub mod token;
 pub mod tokenizer;

@@ -16,6 +16,7 @@ nirvana_font = { path = "../nirvana_font" }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_net = { path = "../nirvana_net" }
 nirvana_storage = { path = "../nirvana_storage" }
+nirvana_style = { path = "../nirvana_style" }
 nirvana_sw = { path = "../nirvana_sw" }
 nirvana_url = { path = "../nirvana_url" }
 nirvana_wasm = { path = "../nirvana_wasm" }

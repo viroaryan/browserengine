@@ -5,7 +5,7 @@ use priti12::{ObjRef, Value, Vm};
 
 use crate::dom::element::{wrap, wrap_all};
 use crate::dom::helpers::{collect_text_content, set_text_content};
-use crate::dom::selector::{collect_matching_descendants, find_descendant, CompiledSelector};
+use crate::dom::selector::{collect_matching_descendants, find_descendant};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
 use crate::host::{arg, arg_num, arg_str, dom_exception, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
@@ -410,15 +410,13 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         wrap(vm, h, found)
     });
     method(vm, d, &handle, "querySelector", 1, |vm, h, args| {
-        let sel = arg_str(vm, args, 0)?;
-        let compiled = CompiledSelector::parse(&sel);
-        let found = first_element(h, |dom, n| compiled.matches(dom, n));
+        let compiled = crate::dom::selector::compile_selector(vm, args)?;
+        let found = first_element(h, |dom, n| compiled.matches_in(dom, n, None));
         wrap(vm, h, found)
     });
     method(vm, d, &handle, "querySelectorAll", 1, |vm, h, args| {
-        let sel = arg_str(vm, args, 0)?;
-        let compiled = CompiledSelector::parse(&sel);
-        let ids = all_elements(h, |dom, n| compiled.matches(dom, n));
+        let compiled = crate::dom::selector::compile_selector(vm, args)?;
+        let ids = all_elements(h, |dom, n| compiled.matches_in(dom, n, None));
         wrap_all(vm, h, ids)
     });
     method(vm, d, &handle, "getElementsByTagName", 1, |vm, h, args| {

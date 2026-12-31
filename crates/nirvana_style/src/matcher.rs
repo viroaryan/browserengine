@@ -181,10 +181,13 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
         SimpleSelector::Class(target_class) => dom.get_attribute(node_id, "class").is_some_and(|cls| {
             cls.split_ascii_whitespace().any(|c| c == target_class)
         }),
-        SimpleSelector::Attribute { name, op, value } => {
+        SimpleSelector::Attribute { name, op, value, case_insensitive } => {
             let Some(attr_val) = dom.get_attribute(node_id, name) else {
                 return false;
             };
+            if *case_insensitive && let Some(v) = value.as_deref() {
+                return attr_matches(*op, &attr_val.to_ascii_lowercase(), &v.to_ascii_lowercase());
+            }
             match op {
                 AttrOp::Exists => true,
                 AttrOp::Exact => value.as_deref() == Some(attr_val),
@@ -918,5 +921,19 @@ fn match_relative_chain_to_anchor(
             }
             false
         }
+    }
+}
+
+/// An attribute selector's comparison of `attr` against `value` (both already folded when
+/// the selector has the `i` flag).
+fn attr_matches(op: AttrOp, attr: &str, value: &str) -> bool {
+    match op {
+        AttrOp::Exists => true,
+        AttrOp::Exact => attr == value,
+        AttrOp::Includes => !value.is_empty() && attr.split_ascii_whitespace().any(|w| w == value),
+        AttrOp::DashMatch => attr == value || attr.strip_prefix(value).is_some_and(|r| r.starts_with('-')),
+        AttrOp::Prefix => !value.is_empty() && attr.starts_with(value),
+        AttrOp::Suffix => !value.is_empty() && attr.ends_with(value),
+        AttrOp::Contains => !value.is_empty() && attr.contains(value),
     }
 }
