@@ -698,11 +698,13 @@ pub fn composite_in(
             if mapped.len() < 4 {
                 PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }
             } else {
+                // Far-off-screen corners saturate the `as` casts at i32::MIN / i32::MAX;
+                // the one-pixel margin must not wrap past them.
                 PxRect {
-                    x0: mapped.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32 - 1,
-                    y0: mapped.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32 - 1,
-                    x1: mapped.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32 + 1,
-                    y1: mapped.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32 + 1,
+                    x0: (mapped.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32).saturating_sub(1),
+                    y0: (mapped.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32).saturating_sub(1),
+                    x1: (mapped.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32).saturating_add(1),
+                    y1: (mapped.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32).saturating_add(1),
                 }
             }
         }

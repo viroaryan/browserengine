@@ -213,3 +213,36 @@ fn tiled_raster_with_backdrop_blur_matches_single_threaded() {
         }
     }
 }
+
+/// A transform that throws a layer's corners past `i32` (hostile pages do this) saturates
+/// the float-to-int casts; the one-pixel margin around the destination area used to
+/// overflow there (debug builds panicked, release wrapped to an inverted area).
+/// Found by `brutal_pipeline_stress_test` with 2,500 random pages.
+#[test]
+fn compositing_a_layer_mapped_beyond_i32_does_not_overflow() {
+    use nirvana_gfx::layer::{PxRect, SrcGeom, composite_in};
+    use nirvana_style::values::MixBlendMode;
+    let (w, h) = (8u32, 8u32);
+    let src = vec![255u8; (4 * 4 * 4) as usize];
+    for m in [
+        [1.0e30f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0, 0.0, -1.0e30, 0.0, 0.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0e30, 0.0, 1.0, 1.0e30, 0.0, 0.0, 1.0],
+    ] {
+        let mut dst = vec![0u8; (w * h * 4) as usize];
+        let written = composite_in(
+            &mut dst,
+            &src,
+            w,
+            h,
+            Some(&m),
+            1.0,
+            MixBlendMode::Normal,
+            PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 },
+            &|_, _| true,
+            PxRect { x0: 0, y0: 0, x1: 4, y1: 4 },
+            SrcGeom { w: 4, h: 4, ox: 0, oy: 0 },
+        );
+        assert!(written.x0 <= written.x1 && written.y0 <= written.y1, "{written:?}");
+    }
+}

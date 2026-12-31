@@ -102,3 +102,17 @@ is off. The first debug run: 3,522 pass, 1 fail, 4 test files aborted.
 |---|---|---|
 | errors | 0 | 0 |
 | warnings | 117 | 36 (26 unused resources for the dead-code stream, 6 layout-structure, `sheet_list.xml` text, target 37 not adopted) |
+
+## Round 5: CI on main
+
+Every push to main cancelled the run in progress (`cancel-in-progress: true`), and with
+six streams pushing, 25 commits in an hour went in with no finished CI run. Runs on main
+now always finish; pending runs collapse to the newest commit.
+
+## Round 6: hostile-page stress at 20x
+
+`NIRVANA_STRESS_CASES=2500` (5,000 pages over both tests) in the debug build: 10 pages
+failed, all in `nirvana_gfx::layer::composite_in`: a layer transform that maps corners
+beyond `i32` saturated the casts and the one-pixel margin overflowed. Now saturating;
+regression test in `nirvana_gfx/tests/layer_region_test.rs`. Rerun: 5,000 pass, slowest
+page 3.2 s. `NIRVANA_STRESS_VERBOSE=1` now keeps the panic message and location.

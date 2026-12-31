@@ -9,7 +9,7 @@
 //!
 //! Deterministic: a failure names its seed. Rerun one case with
 //! `NIRVANA_STRESS_SEED=<seed> cargo test -p nirvana_android --test brutal_pipeline_stress_test`;
-//! `NIRVANA_STRESS_CASES=<n>` runs more.
+//! `NIRVANA_STRESS_CASES=<n>` runs more; `NIRVANA_STRESS_VERBOSE=1` prints where a case panics.
 
 use nirvana_engine::engine::NirvanaEngine;
 use std::time::{Duration, Instant};
@@ -312,8 +312,12 @@ fn run_cases(make: impl Fn(u64) -> String, label: &str) {
         None => (0..env_u64("NIRVANA_STRESS_CASES").unwrap_or(120)).map(|i| 1000 + i * 31).collect(),
     };
     // Silence the default panic printer: failures are collected and reported below.
+    // NIRVANA_STRESS_VERBOSE=1 keeps it, to see where a failing seed panics
+    // (with RUST_BACKTRACE=1, the whole stack).
     let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    if std::env::var_os("NIRVANA_STRESS_VERBOSE").is_none() {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     let mut failures = Vec::new();
     let mut slowest = (Duration::ZERO, 0);
     for seed in seeds {
