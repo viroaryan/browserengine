@@ -706,6 +706,24 @@ class NirvanaEngine internal constructor(
 
     companion object {
         /**
+         * Compiles the script environment every page gets, for the calling thread. Run it
+         * on the thread that commits pages while it is idle, so the first page skips the
+         * compile.
+         */
+        @JvmStatic
+        fun warmUpScriptEnvironment() {
+            try {
+                NativeLibrary.ensure()
+                nativeWarmUpScriptEnvironment()
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        private external fun nativeWarmUpScriptEnvironment()
+
+        /**
          * Resolves [query] via the Rust `nirvana_net::search_engine` Chrome-header HTTP/2+zstd
          * pipeline for [providerName], returning a mobile-bounded SERP HTML string or null.
          */

@@ -1,0 +1,82 @@
+# Page-load speed: benchmark and rounds
+
+Working notes of the page-load speed work (end-to-end load time and memory). The
+rendering-correctness and JS-engine work keep their own notes; HANDOFF.md is the
+browser thread's.
+
+## The benchmark
+
+- `bench/pageload/make_corpus.py` writes a fixed corpus of six pages to
+  `bench/pageload/corpus/` (not committed; `manifest.txt` holds the SHA-256 of every
+  file, so a changed corpus shows up). Real sites cannot be fetched from the build
+  machines, so the pages are shaped after real ones, near the HTTP Archive mobile
+  medians: a news front page (48 images, 125 KB CSS, 160 KB JS bundle), an encyclopedia
+  article (6.5k nodes), a shop grid (40 products, 190 KB CSS, 210 KB JS), a docs page with
+  highlighted code (5.3k nodes), a social feed (70 posts, 40 images) and a dashboard SPA
+  that builds its DOM from script (4k nodes).
+- `bench/pageload/serve.py` serves it: HTTP/1.1 keep-alive, `TCP_NODELAY`, a deep accept
+  backlog. Python's stock `http.server` made two fake stalls: a one-second SYN retry when
+  the engine opened 12 connections at once (backlog 5), and about 40 ms per request on a
+  reused connection (Nagle's delay against the client's delayed ACK). Real servers have
+  neither. `PAGELOAD_LATENCY_MS=N` adds a delay per response, like a mobile round trip.
+- `crates/nirvana_android/examples/pageload_bench.rs` loads each page the way the app does
+  (`create_nav_snapshot` + `fetch_navigation_offline_safe`, then
+  `apply_prepared_navigation_progressive` for the first paint, then
+  `run_pending_page_scripts`) in a fresh process per run, and prints the median per
+  stage: html download, HTML parse, subresources (CSS, images, script downloads), fonts,
+  commit (state reset and script-realm set-up), style, layout, display-list build,
+  raster, scripts, and peak RSS.
+- Modes: default = cold process; `--warm-up` = cold process after the app's start-up
+  warm-up (the first page a user opens); `--warm` = the page loaded once before in the
+  same process (a later navigation).
+- Run: `bench/pageload/run.sh [--runs N] [--warm|--warm-up] [--json FILE] [page ...]`.
+  The machine is a 4-core x86 cloud box, about 3 to 5 times faster than a mid-range
+  phone; compare numbers from the same machine only.
+
+`FrameMetrics::display_list_time_ms` was added for the split of `raster_time_ms` into
+display-list build and rasterization.
+
+## Round 1 (Dec 31): script realm set-up
+
+Finding: every page paid 120 ms (cold) or 50 ms (warm) before its first frame, in the
+commit, which was the slowest fixed stage on every page.
+
+- 75 ms of the cold cost was compiling the 550 KB of DOM and Web API preludes
+  (`eval_cached_prelude!`, cached per thread after the first realm). Plus about 80 ms of
+  first-time style work (system font list, default faces, user-agent sheet, glyph and
+  per-thread style caches) in the first page's first style pass.
+  Fix: `NirvanaEngine::warm_up_script_environment()` (JNI
+  `nativeWarmUpScriptEnvironment`, Kotlin `NirvanaEngine.warmUpScriptEnvironment()`)
+  loads and paints a tiny page with scripts off on the calling thread and initialises the
+  process-wide UA sheet and font registry on a helper thread. `NirvanaView` runs it on
+  its network executor at start-up, the thread that commits pages. It takes about 195 ms
+  here, once, off the UI thread.
+- 18 ms of the warm cost was tearing down the previous page's script realm
+  (`self.js_runtime = None` in the commit). Fix: `retire_js_runtime` stops the old
+  realm's workers at once and keeps its heap; `step_timers` frees one per non-tight tick
+  once the new page's scripts have run; `navigate()` frees them after a blocking load. At
+  most two wait (rapid navigation).
+
+Results (6 pages, sum of medians, 7 runs):
+
+| | before | after |
+|---|---|---|
+| first paint, first page after app start | 1,658 ms | 668 ms |
+| fully loaded, first page after app start | 2,255 ms | 1,247 ms |
+| first paint, later navigation (warm) | 721 ms | 624 ms |
+| fully loaded, later navigation (warm) | 1,338 ms | 1,187 ms |
+
+Peak RSS: about +12 MB while the old realm waits for an idle tick.
+
+## Next candidates (measured, round 1 baseline, warm)
+
+- Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
+  spa). Mostly the JS engine running the bundle (for the JS engine thread), plus a DOM
+  clone and a stylesheet rebuild after scripts on the browser side.
+- Script realm set-up, warm: still about 31 ms per page (preludes run 18 ms, Rust host
+  set-up about 9 ms). Candidates: lazy install of rarely used APIs (Typed OM, canvas,
+  geometry), and the CSS property table `proxy_helpers` builds per realm (2.7 ms).
+- Raster: 32 to 35 ms per frame on the news page (48 images scaled at 2.75x), and the
+  frame after scripts rasterizes the whole viewport again though style and layout were
+  reused.
+- Layout: 34 ms on the encyclopedia page (6.5k nodes, floats, tables).

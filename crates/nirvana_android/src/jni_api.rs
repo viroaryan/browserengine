@@ -1982,6 +1982,16 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNotif
     if activated { 1 } else { 0 }
 }
 
+/// Compiles the page script environment for the calling thread, ahead of the first
+/// navigation (see `NirvanaEngine::warm_up_script_environment`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeWarmUpScriptEnvironment(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = catch_unwind(NirvanaEngine::warm_up_script_environment);
+}
+
 /// Fetches and renders a mobile-bounded SERP HTML page using the chosen search provider's
 /// dedicated resolution chain without silent cross-engine DuckDuckGo hijacking.
 #[unsafe(no_mangle)]

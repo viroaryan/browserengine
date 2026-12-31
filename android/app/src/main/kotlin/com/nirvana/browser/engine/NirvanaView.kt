@@ -536,6 +536,9 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     init {
+        // Pages are committed on the network thread: compile the page script environment
+        // there now, while it waits for the first URL, instead of during the first load.
+        networkExecutor.execute { NirvanaEngine.warmUpScriptEnvironment() }
         holder.addCallback(this)
         isFocusable = true
         isFocusableInTouchMode = true

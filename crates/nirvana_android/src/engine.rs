@@ -34,6 +34,18 @@ use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// The page [`NirvanaEngine::warm_up_script_environment`] lays out and paints once: the
+/// common elements, sans-serif, serif and monospace text in regular, bold and italic.
+const WARM_UP_PAGE: &str = "<!DOCTYPE html><html><head><meta name=viewport content='width=device-width'>\
+<style>body{font-family:system-ui,sans-serif;margin:8px}h1,h2{font-weight:700}.c{display:flex;gap:4px}\
+.g{display:grid;grid-template-columns:1fr 1fr}pre{font-family:monospace}</style></head><body>\
+<h1>Warm up</h1><h2>Ready</h2><p>The quick brown fox <b>jumps</b> over the <i>lazy</i> dog, 0123456789.</p>\
+<p style='font-family:serif'>Serif text <a href='#'>link</a> <code>code</code></p><pre>let x = 1;</pre>\
+<ul><li>One</li><li>Two</li></ul><ol><li>Three</li></ol><div class=c><span>A</span><span>B</span></div>\
+<div class=g><div>C</div><div>D</div></div><table><tr><th>E</th><td>F</td></tr></table>\
+<form><input type=text value=G><input type=checkbox checked><button>H</button><select><option>I</option></select>\
+<textarea>J</textarea></form><hr><img alt='' width=8 height=8></body></html>";
+
 /// Upper bound on concurrent image fetch+decode threads for one page.
 const IMAGE_FETCH_WORKERS: usize = 8;
 const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -46,6 +58,9 @@ pub struct FrameMetrics {
     pub style_time_ms: f32,
     pub layout_time_ms: f32,
     pub raster_time_ms: f32,
+    /// The part of `raster_time_ms` spent building the display list (paint order, clips,
+    /// text runs); the rest is rasterizing that list into pixels.
+    pub display_list_time_ms: f32,
     pub total_frame_time_ms: f32,
     /// The last render reused the previous style tree because nothing it depends on changed.
     pub style_reused: bool,
@@ -304,6 +319,10 @@ pub struct NirvanaEngine {
     input_buffers: HashMap<NodeId, InputBuffer>,
     shared_dom: Option<std::rc::Rc<std::cell::RefCell<DomTree>>>,
     js_runtime: Option<nirvana_js::JsRuntime>,
+    /// Script realms of pages that were navigated away from. Tearing one down frees its
+    /// whole heap (tens of milliseconds for a big page), so it happens on an idle timer
+    /// tick after the new page is on screen, not while the new page is being committed.
+    retired_js_runtimes: Vec<nirvana_js::JsRuntime>,
     cookie_jar: std::rc::Rc<std::cell::RefCell<nirvana_net::cookie::CookieJar>>,
     storage_backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
     /// When set, `<img>` downloads and decodes run on background threads and land through
@@ -594,6 +613,7 @@ impl NirvanaEngine {
             input_buffers: HashMap::new(),
             shared_dom: None,
             js_runtime: None,
+            retired_js_runtimes: Vec::new(),
             cookie_jar: std::rc::Rc::new(std::cell::RefCell::new(nirvana_net::cookie::CookieJar::new())),
             storage_backend: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::storage::StorageBackend::new())),
             storage_hub: None,
@@ -1801,7 +1821,58 @@ impl NirvanaEngine {
         self.dom = Some(scripted_dom);
         self.shared_dom = Some(shared_dom);
         js.clear_mutated();
-        self.js_runtime = Some(js);
+        if let Some(old) = self.js_runtime.replace(js) {
+            self.retire_js_runtime(old);
+        }
+    }
+
+    /// Keeps the script realm of a page that was replaced, to be torn down later on an
+    /// idle tick (see [`Self::retired_js_runtimes`]). Its workers stop now, so the old
+    /// page runs nothing in the background meanwhile.
+    fn retire_js_runtime(&mut self, mut js: nirvana_js::JsRuntime) {
+        js.shut_down_background_work();
+        self.retired_js_runtimes.push(js);
+        // Rapid navigation: keep at most two waiting, so memory stays bounded.
+        while self.retired_js_runtimes.len() > 2 {
+            drop(self.retired_js_runtimes.remove(0));
+        }
+    }
+
+    /// Prepares the calling thread to commit pages: compiles the script environment that
+    /// every page gets (the preludes are cached per thread) and warms the style, font and
+    /// paint caches with a tiny page. The app runs it on its network thread at start-up,
+    /// where pages are committed, so the first page skips that one-time work.
+    pub fn warm_up_script_environment() {
+        // Process-wide parts (the user-agent style sheet, the system font list and the
+        // default face) on a helper thread, in parallel with the per-thread work.
+        let shared = std::thread::Builder::new()
+            .name("nirvana-warmup".into())
+            .spawn(|| {
+                let _ = nirvana_style::user_agent::user_agent_stylesheet();
+                let _ = nirvana_font::registry::default_resolved();
+            })
+            .ok();
+        // One small page through style, layout and paint on this thread. Its script realm
+        // (built even with scripts off) compiles the DOM and Web API preludes into this
+        // thread's cache, and the first real page finds the font faces, glyph caches and
+        // per-thread style state ready.
+        let mut engine = NirvanaEngine::new(64, 64);
+        engine.set_js_enabled(false);
+        engine.load_html(WARM_UP_PAGE, None);
+        engine.render();
+        if let Some(handle) = shared {
+            let _ = handle.join();
+        }
+    }
+
+    /// Tears down the script realms of replaced pages (see [`Self::retire_js_runtime`]).
+    pub fn drop_retired_js_runtimes(&mut self) {
+        self.retired_js_runtimes.clear();
+    }
+
+    /// How many replaced pages' script realms still wait to be torn down.
+    pub fn retired_js_runtime_count(&self) -> usize {
+        self.retired_js_runtimes.len()
     }
 
     #[cfg(target_os = "android")]
@@ -1867,6 +1938,9 @@ impl NirvanaEngine {
                 let applied = std::time::Instant::now();
                 self.apply_prepared_navigation(prepared);
                 let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+                // A blocking load has no idle ticks to come: the old page goes now that
+                // the new one is fully loaded (and its time is not counted in the load).
+                self.drop_retired_js_runtimes();
                 self.loading_progress.on_complete(total_ms);
                 self.web_vitals.record_load(total_ms);
                 self.diag_ring.log_web_vitals(url_str, total_ms, &self.web_vitals.snapshot());
@@ -1911,7 +1985,9 @@ impl NirvanaEngine {
         let ms = self.now_sched_ms();
         self.health_hub.notify_navigation(1, nav_url_str, ms);
         // A page that was still waiting for its scripts is replaced before they ran.
-        self.pending_page_scripts = None;
+        if let Some(pending) = self.pending_page_scripts.take() {
+            self.retire_js_runtime(pending.js);
+        }
         // The old page is gone for good: its MediaSource stores (up to
         // `MAX_TRACK_BYTES` per track in the process-wide registry) must not outlive it.
         self.close_page_media_sources();
@@ -2067,7 +2143,9 @@ impl NirvanaEngine {
             // The script-free page, painted now; scripts follow on the next tick.
             self.dom = Some(pending.shared_dom.borrow().clone());
             self.shared_dom = Some(pending.shared_dom.clone());
-            self.js_runtime = None;
+            if let Some(old) = self.js_runtime.take() {
+                self.retire_js_runtime(old);
+            }
             self.images_cache_dirty = true;
             self.pending_page_scripts = Some(Box::new(pending));
             self.render_guarded();
@@ -2209,7 +2287,9 @@ impl NirvanaEngine {
         self.dom = Some(scripted_dom);
         self.shared_dom = Some(shared_dom);
         js.clear_mutated();
-        self.js_runtime = Some(js);
+        if let Some(old) = self.js_runtime.replace(js) {
+            self.retire_js_runtime(old);
+        }
 
         let ready_started = std::time::Instant::now();
         self.render_guarded();
@@ -2658,6 +2738,7 @@ impl NirvanaEngine {
         if self.canvas.width != self.width || self.canvas.height != self.height {
             self.canvas = Canvas::new(self.width, self.height);
         }
+        let mut display_list_time_ms = 0.0;
         let display_list = if let Some(ref root) = layout_root {
             let (vw, vh) = self.css_viewport();
             let mut list = build_display_list_full_with_viewport(
@@ -2672,6 +2753,7 @@ impl NirvanaEngine {
             if auto_dark {
                 nirvana_gfx::dark_mode::apply(&mut list);
             }
+            display_list_time_ms = raster_start.elapsed().as_secs_f32() * 1000.0;
             self.display_list_has_overlays = list.commands.iter().any(|c| {
                 matches!(
                     c,
@@ -2714,6 +2796,7 @@ impl NirvanaEngine {
             self.anim_frame_cost_ms = style_time_ms + layout_time_ms;
         }
         self.last_metrics.raster_time_ms = raster_time_ms;
+        self.last_metrics.display_list_time_ms = display_list_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
         let sched_ns = self.now_sched_ns();
         let now_ms = self.now_sched_ms();
@@ -5354,6 +5437,10 @@ impl NirvanaEngine {
             self.run_pending_page_scripts();
             self.smooth_sched.record_script_progress(sched_ns);
             return 1;
+        }
+        // The page is loaded and this frame is not tight: one replaced page's realm goes.
+        if !slice.defer_heavy_layout && self.pending_page_scripts.is_none() && !self.retired_js_runtimes.is_empty() {
+            drop(self.retired_js_runtimes.remove(0));
         }
         let mut mutated = self.flush_scroll_work();
         if self.drain_late_web_fonts() {

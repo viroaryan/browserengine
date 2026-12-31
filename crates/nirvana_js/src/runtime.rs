@@ -1365,6 +1365,15 @@ impl JsRuntime {
     }
 }
 
+impl JsRuntime {
+    /// Stops this realm's workers and detaches it from service workers, as dropping it
+    /// does, without freeing its heap yet. Safe to call more than once.
+    pub fn shut_down_background_work(&mut self) {
+        self.workers.shutdown();
+        self.sw.shutdown();
+    }
+}
+
 impl Drop for JsRuntime {
     fn drop(&mut self) {
         self.workers.shutdown();
