@@ -84,6 +84,31 @@ A faster `Radii::contains` was tried and reverted: correct (checked on 100k+ poi
 against `inside_distance`), but no measured change, since the hot calls need the
 coverage distance, not the yes/no test.
 
+## Round 4: compiler settings for the Android library (measured, no change yet)
+
+`nirvana_android` cdylib built for x86-64 Linux release (`cargo build --release -p
+nirvana_android --lib --example load_bench`, 4 cores), `load_bench` mean of 3x10 runs:
+
+| Profile | `.so` size | gzip | Page load | Clean build |
+|---|---|---|---|---|
+| current release (no settings) | 45.5 MB | 16.7 MB | ~95 ms | 165 s |
+| + `strip = "symbols"` | 38.6 MB | 15.7 MB | ~95 ms | 163 s |
+| + `lto = "thin"` | 38.6 MB | 15.7 MB | ~95 ms | 215 s |
+| + `lto = "fat"`, `codegen-units = 1` | 36.1 MB | 14.9 MB | ~95 ms | 306 s |
+
+LTO gives no measured speed gain here, only size. Android Gradle normally strips `.so`
+symbols when packaging, so the strip row is mostly already in the APK; fat LTO is the
+real extra (-6.5% code, -0.8 MB compressed). `panic = "abort"` is not an option: the JNI
+layer relies on `catch_unwind`. A separate Play Store profile would keep everyone's
+test builds fast; not added, since `cargo ndk` with a custom profile can't be checked
+here (no NDK).
+
+**Bigger size lever (JS engine area):** the top 12 read-only blobs in the `.so` are
+7.1 MB, mostly `priti12::intl` CLDR text (`datetime_data.rs` 2.9 MB, `locale_data.rs`
+1.9 MB, collation, word-break dictionaries) stored uncompressed. xz shrinks them to
+1.25 MB (deflate 2.0 MB). Compressing them at build time and decoding each table on
+first `Intl` use would cut ~5-6 MB from the installed library.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
