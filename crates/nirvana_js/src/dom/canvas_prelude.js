@@ -271,6 +271,13 @@
   function rec(ctx, line) {
     var r = ctx._rec;
     if (r.ops.length >= MAX_OPS) return;
+    // Drawing ops carry the shadow in force: an `H` line before them when it changed.
+    var c0 = line.charAt(0);
+    if ((c0 === 'F' || c0 === 'S' || c0 === 'T' || c0 === 'I') && line.charAt(1) === ' ') {
+      var st = ctx._st;
+      var h = 'H ' + fmt(st.shadowBlur) + ' ' + esc(String(st.shadowColor)) + ' ' + fmt(st.shadowOffsetX) + ' ' + fmt(st.shadowOffsetY);
+      if (r.lastShadow !== h) { r.ops.push(h); r.lastShadow = h; }
+    }
     r.ops.push(line);
     r.dirty = true;
   }
@@ -345,7 +352,7 @@
     // An opaque fill over the whole canvas hides everything drawn before it.
     if (s.comp === 'source-over' && s.alpha >= 1 && typeof s.fill === 'string' && s.m.join() === '1,0,0,1,0,0' &&
         x <= 0 && y <= 0 && x + w >= r.w && y + h >= r.h && !/rgba|hsla|transparent|#[0-9a-f]{4}\b|#[0-9a-f]{8}\b|\//i.test(s.fill)) {
-      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P'; });
+      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H'; });
     }
     rec(this, 'F ' + common(this) + ' ' + styleToken(s.fill, s.m) + ' nonzero ' + rectPath(this, x, y, w, h));
   };
@@ -359,7 +366,7 @@
     if (!finite(x, y, w, h)) return;
     var r = this._rec;
     if (this._st.m.join() === '1,0,0,1,0,0' && x <= 0 && y <= 0 && x + w >= r.w && y + h >= r.h) {
-      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P'; });
+      r.ops = r.ops.filter(function (l) { return l === 'V' || l === 'W' || l.charAt(0) === 'P' || l.charAt(0) === 'H'; });
       r.dirty = true;
       return;
     }
@@ -367,7 +374,7 @@
   };
   C.reset = function () {
     this._st = defaultState(); this._stack = []; this._path = [];
-    this._rec.ops = []; this._rec.dirty = true;
+    this._rec.ops = []; this._rec.lastShadow = undefined; this._rec.dirty = true;
   };
 
   function textOp(ctx, kind, text, x, y, maxWidth) {
@@ -432,7 +439,7 @@
     if (!finite(sx, sy, sw, sh, dx, dy, dw, dh)) return;
     var m = mul(this._st.m, [1, 0, 0, 1, dx, dy]);
     rec(this, 'I ' + common(this) + ' ' + m.map(fmt).join(',') + ' ' + esc(src.key) + ' ' +
-      [sx, sy, sw, sh, dw, dh].map(fmt).join(','));
+      [sx, sy, sw, sh, dw, dh].map(fmt).join(',') + ' ' + (this._st.smoothing ? '1' : '0'));
   };
 
   C.save = function () { this._stack.push(copyState(this._st)); rec(this, 'V'); };
@@ -677,11 +684,23 @@
   prop('textBaseline', 'baseline', function (v) { return /^(top|hanging|middle|alphabetic|ideographic|bottom)$/.test(v); });
   prop('direction', 'direction', function (v) { return /^(ltr|rtl|inherit)$/.test(v); });
   prop('globalCompositeOperation', 'comp', function (v) { return typeof v === 'string'; });
-  prop('shadowBlur', 'shadowBlur');
-  prop('shadowColor', 'shadowColor');
-  prop('shadowOffsetX', 'shadowOffsetX');
-  prop('shadowOffsetY', 'shadowOffsetY');
-  prop('imageSmoothingEnabled', 'smoothing');
+  // Numbers that ignore non-finite values (and, for shadowBlur, negative ones).
+  function numProp(name, key, min) {
+    Object.defineProperty(C, name, {
+      get: function () { return this._st[key]; },
+      set: function (v) { v = +v; if (isFinite(v) && !(min !== undefined && v < min)) this._st[key] = v; },
+      configurable: true, enumerable: true
+    });
+  }
+  numProp('shadowBlur', 'shadowBlur', 0);
+  prop('shadowColor', 'shadowColor', function (v) { return typeof v === 'string'; });
+  numProp('shadowOffsetX', 'shadowOffsetX');
+  numProp('shadowOffsetY', 'shadowOffsetY');
+  Object.defineProperty(C, 'imageSmoothingEnabled', {
+    get: function () { return this._st.smoothing; },
+    set: function (v) { this._st.smoothing = !!v; },
+    configurable: true, enumerable: true
+  });
   prop('filter', 'filter');
   prop('letterSpacing', 'letterSpacing');
   prop('fontKerning', 'fontKerning');
@@ -729,7 +748,7 @@
         if (r) {
           r[name === 'width' ? 'w' : 'h'] = v;
           // Setting either dimension clears the bitmap and resets the context state.
-          r.ops = []; r.dirty = true;
+          r.ops = []; r.lastShadow = undefined; r.dirty = true;
           if (r.ctx) { r.ctx._st = defaultState(); r.ctx._stack = []; r.ctx._path = []; }
         }
       }, configurable: true, enumerable: true

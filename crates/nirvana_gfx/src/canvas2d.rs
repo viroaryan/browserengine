@@ -53,6 +53,7 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
     let base = Transform::from_scale(scale, scale);
     let mut clips: Vec<Option<Mask>> = Vec::new();
     let mut clip: Option<Mask> = None;
+    let mut shadow: Option<CanvasShadow> = None;
 
     for line in ops.lines() {
         let mut f = line.split(' ');
@@ -84,109 +85,20 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
                 paint.blend_mode = BlendMode::Clear;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, base, clip.as_ref());
             }
-            Some("F") => {
-                let alpha = num(f.next());
-                let blend = blend_mode(f.next());
-                let token = f.next().unwrap_or("");
-                if let Some(conic) = ConicSpec::parse(token, alpha) {
-                    let rule = fill_rule(f.next());
-                    let Some(path) = f.next().and_then(parse_path) else { continue };
-                    conic.fill(&mut pixmap, &path, rule, base, blend, clip.as_ref());
-                    continue;
-                }
-                let pattern = PatternFill::parse(token, images);
-                let paint = match &pattern {
-                    Some(p) => p.paint(alpha, blend),
-                    None => paint_for(token, alpha, blend),
-                };
-                let Some(paint) = paint else { continue };
-                let rule = fill_rule(f.next());
-                let Some(path) = f.next().and_then(parse_path) else { continue };
-                let band = pattern.as_ref().and_then(|p| p.band_mask(&pixmap, base, clip.as_ref()));
-                pixmap.fill_path(&path, &paint, rule, base, band.as_ref().or(clip.as_ref()));
+            Some("H") => {
+                shadow = CanvasShadow::parse(&mut f, scale);
             }
-            Some("S") => {
-                let alpha = num(f.next());
-                let blend = blend_mode(f.next());
-                let token = f.next().unwrap_or("");
-                let conic = ConicSpec::parse(token, alpha);
-                let pattern = if conic.is_some() { None } else { PatternFill::parse(token, images) };
-                let paint = match (&conic, &pattern) {
-                    (Some(_), _) => None,
-                    (None, Some(p)) => p.paint(alpha, blend),
-                    (None, None) => paint_for(token, alpha, blend),
-                };
-                if conic.is_none() && paint.is_none() {
-                    continue;
-                }
-                let mut stroke = Stroke {
-                    width: num(f.next()).max(0.0),
-                    ..Stroke::default()
-                };
-                stroke.line_cap = match f.next() {
-                    Some("round") => LineCap::Round,
-                    Some("square") => LineCap::Square,
-                    _ => LineCap::Butt,
-                };
-                stroke.line_join = match f.next() {
-                    Some("round") => LineJoin::Round,
-                    Some("bevel") => LineJoin::Bevel,
-                    _ => LineJoin::Miter,
-                };
-                stroke.miter_limit = num(f.next()).max(1.0);
-                let dash = f.next().unwrap_or("-");
-                let dash_offset = num(f.next());
-                if dash != "-" {
-                    let arr: Vec<f32> = dash.split(',').filter_map(|v| v.parse().ok()).collect();
-                    stroke.dash = StrokeDash::new(arr, dash_offset);
-                }
-                if stroke.width <= 0.0 {
-                    continue;
-                }
-                let Some(path) = f.next().and_then(parse_path) else { continue };
-                match (&conic, &paint) {
-                    (Some(c), _) => {
-                        // Outline the stroke in device space, then fill it with the gradient.
-                        let res = scale.max(0.01);
-                        let dashed = match &stroke.dash {
-                            Some(d) => path.clone().dash(d, res),
-                            None => Some(path.clone()),
-                        };
-                        let Some(outline) = dashed.and_then(|p| p.stroke(&stroke, res)) else { continue };
-                        c.fill(&mut pixmap, &outline, FillRule::Winding, base, blend, clip.as_ref());
+            Some("F" | "S" | "T" | "I") => {
+                if let Some(sh) = &shadow {
+                    // The shape is drawn alone, its alpha blurred, tinted and offset into
+                    // the shadow, which goes down first (HTML canvas §4.12.5.1.18).
+                    if let Some(mut layer) = Pixmap::new(pw, ph) {
+                        draw_op(&mut layer, line, images, base, scale, None, true);
+                        let blend = blend_mode(line.split(' ').nth(2));
+                        sh.cast(&mut pixmap, &layer, blend, clip.as_ref());
                     }
-                    (None, Some(p)) => {
-                        let band = pattern.as_ref().and_then(|pt| pt.band_mask(&pixmap, base, clip.as_ref()));
-                        pixmap.stroke_path(&path, p, &stroke, base, band.as_ref().or(clip.as_ref()))
-                    }
-                    (None, None) => {}
                 }
-            }
-            Some("T") => {
-                let alpha = num(f.next());
-                let blend = blend_mode(f.next());
-                let style = f.next().map(decode).unwrap_or_default();
-                let Some(m) = f.next().and_then(matrix) else { continue };
-                let family = f.next().map(decode).unwrap_or_default();
-                let weight = num(f.next()).clamp(100.0, 900.0) as u16;
-                let italic = f.next() == Some("1");
-                let size = num(f.next());
-                let text = f.next().map(decode).unwrap_or_default();
-                draw_text(&mut pixmap, base.pre_concat(m), &style, alpha, blend, &family, weight, italic, size, &text, clip.as_ref());
-            }
-            Some("I") => {
-                let alpha = num(f.next());
-                let blend = blend_mode(f.next());
-                let Some(m) = f.next().and_then(matrix) else { continue };
-                let key = f.next().map(decode).unwrap_or_default();
-                let rect: Vec<f32> = f
-                    .next()
-                    .unwrap_or("")
-                    .split(',')
-                    .map(|v| v.parse().unwrap_or(0.0))
-                    .collect();
-                let Some(img) = images.get(key.trim()) else { continue };
-                draw_image(&mut pixmap, base.pre_concat(m), img, &rect, alpha, blend, clip.as_ref());
+                draw_op(&mut pixmap, line, images, base, scale, clip.as_ref(), false);
             }
             // putImageData: `D x y w h <base64 straight RGBA>` replaces those pixels as they
             // are, untouched by the transform, clip, globalAlpha and compositing.
@@ -202,6 +114,180 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
         }
     }
     Some((pixmap, scale))
+}
+
+/// Draws one `F` (fill), `S` (stroke), `T` (text) or `I` (image) op line onto `pixmap`.
+/// `source_over` draws with plain source-over whatever the op's compositing (for the
+/// layer a shadow is cast from).
+#[allow(clippy::too_many_arguments)]
+fn draw_op(pixmap: &mut Pixmap, line: &str, images: &ImageMap, base: Transform, scale: f32, clip: Option<&Mask>, source_over: bool) {
+    let mut f = line.split(' ');
+    match f.next() {
+        Some("F") => {
+            let alpha = num(f.next());
+            let blend = if source_over { f.next(); BlendMode::SourceOver } else { blend_mode(f.next()) };
+            let token = f.next().unwrap_or("");
+            if let Some(conic) = ConicSpec::parse(token, alpha) {
+                let rule = fill_rule(f.next());
+                let Some(path) = f.next().and_then(parse_path) else { return };
+                conic.fill(pixmap, &path, rule, base, blend, clip);
+                return;
+            }
+            let pattern = PatternFill::parse(token, images);
+            let paint = match &pattern {
+                Some(p) => p.paint(alpha, blend),
+                None => paint_for(token, alpha, blend),
+            };
+            let Some(paint) = paint else { return };
+            let rule = fill_rule(f.next());
+            let Some(path) = f.next().and_then(parse_path) else { return };
+            let band = pattern.as_ref().and_then(|p| p.band_mask(pixmap, base, clip));
+            pixmap.fill_path(&path, &paint, rule, base, band.as_ref().or(clip));
+        }
+        Some("S") => {
+            let alpha = num(f.next());
+            let blend = if source_over { f.next(); BlendMode::SourceOver } else { blend_mode(f.next()) };
+            let token = f.next().unwrap_or("");
+            let conic = ConicSpec::parse(token, alpha);
+            let pattern = if conic.is_some() { None } else { PatternFill::parse(token, images) };
+            let paint = match (&conic, &pattern) {
+                (Some(_), _) => None,
+                (None, Some(p)) => p.paint(alpha, blend),
+                (None, None) => paint_for(token, alpha, blend),
+            };
+            if conic.is_none() && paint.is_none() {
+                return;
+            }
+            let mut stroke = Stroke {
+                width: num(f.next()).max(0.0),
+                ..Stroke::default()
+            };
+            stroke.line_cap = match f.next() {
+                Some("round") => LineCap::Round,
+                Some("square") => LineCap::Square,
+                _ => LineCap::Butt,
+            };
+            stroke.line_join = match f.next() {
+                Some("round") => LineJoin::Round,
+                Some("bevel") => LineJoin::Bevel,
+                _ => LineJoin::Miter,
+            };
+            stroke.miter_limit = num(f.next()).max(1.0);
+            let dash = f.next().unwrap_or("-");
+            let dash_offset = num(f.next());
+            if dash != "-" {
+                let arr: Vec<f32> = dash.split(',').filter_map(|v| v.parse().ok()).collect();
+                stroke.dash = StrokeDash::new(arr, dash_offset);
+            }
+            if stroke.width <= 0.0 {
+                return;
+            }
+            let Some(path) = f.next().and_then(parse_path) else { return };
+            match (&conic, &paint) {
+                (Some(c), _) => {
+                    // Outline the stroke in device space, then fill it with the gradient.
+                    let res = scale.max(0.01);
+                    let dashed = match &stroke.dash {
+                        Some(d) => path.clone().dash(d, res),
+                        None => Some(path.clone()),
+                    };
+                    let Some(outline) = dashed.and_then(|p| p.stroke(&stroke, res)) else { return };
+                    c.fill(pixmap, &outline, FillRule::Winding, base, blend, clip);
+                }
+                (None, Some(p)) => {
+                    let band = pattern.as_ref().and_then(|pt| pt.band_mask(pixmap, base, clip));
+                    pixmap.stroke_path(&path, p, &stroke, base, band.as_ref().or(clip))
+                }
+                (None, None) => {}
+            }
+        }
+        Some("T") => {
+            let alpha = num(f.next());
+            let blend = if source_over { f.next(); BlendMode::SourceOver } else { blend_mode(f.next()) };
+            let token = f.next().unwrap_or("");
+            let Some(m) = f.next().and_then(matrix) else { return };
+            let family = f.next().map(decode).unwrap_or_default();
+            let weight = num(f.next()).clamp(100.0, 900.0) as u16;
+            let italic = f.next() == Some("1");
+            let size = num(f.next());
+            let text = f.next().map(decode).unwrap_or_default();
+            let fill = TextFill { token, images, base };
+            draw_text(pixmap, base.pre_concat(m), &fill, alpha, blend, &family, weight, italic, size, &text, clip);
+        }
+        Some("I") => {
+            let alpha = num(f.next());
+            let blend = if source_over { f.next(); BlendMode::SourceOver } else { blend_mode(f.next()) };
+            let Some(m) = f.next().and_then(matrix) else { return };
+            let key = f.next().map(decode).unwrap_or_default();
+            let rect: Vec<f32> = f
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(|v| v.parse().unwrap_or(0.0))
+                .collect();
+            // imageSmoothingEnabled = false scales with nearest-neighbour pixels.
+            let quality = if f.next() == Some("0") { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+            let Some(img) = images.get(key.trim()) else { return };
+            draw_image(pixmap, base.pre_concat(m), img, &rect, alpha, blend, clip, quality);
+        }
+        _ => {}
+    }
+}
+
+/// The context's shadow (`H <blur> <colour> <offset x> <offset y>`): the offsets are in
+/// canvas pixels and not transformed; the blur is a Gaussian of half `shadowBlur`.
+struct CanvasShadow {
+    sigma: f32,
+    color: [u8; 4],
+    dx: f32,
+    dy: f32,
+}
+
+impl CanvasShadow {
+    fn parse(f: &mut std::str::Split<'_, char>, scale: f32) -> Option<Self> {
+        let blur = num(f.next()).max(0.0);
+        let css = f.next().map(decode).unwrap_or_default();
+        let dx = num(f.next());
+        let dy = num(f.next());
+        let c = parse_css_color(css.trim())?;
+        if c.a == 0 || (blur == 0.0 && dx == 0.0 && dy == 0.0) {
+            return None;
+        }
+        Some(Self { sigma: blur / 2.0 * scale, color: [c.r, c.g, c.b, c.a], dx: dx * scale, dy: dy * scale })
+    }
+
+    /// Draws the shadow of `layer` (the shape alone) onto `pixmap`.
+    fn cast(&self, pixmap: &mut Pixmap, layer: &Pixmap, blend: BlendMode, clip: Option<&Mask>) {
+        let (w, h) = (layer.width(), layer.height());
+        let mut buf = crate::filters::RgbaBuffer::new(w, h);
+        let (ox, oy) = (self.dx.round() as i64, self.dy.round() as i64);
+        let ca = self.color[3] as u32;
+        let src = layer.data();
+        for y in 0..h as i64 {
+            let sy = y - oy;
+            if sy < 0 || sy >= h as i64 {
+                continue;
+            }
+            for x in 0..w as i64 {
+                let sx = x - ox;
+                if sx < 0 || sx >= w as i64 {
+                    continue;
+                }
+                let a = src[((sy * w as i64 + sx) * 4 + 3) as usize] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let i = ((y * w as i64 + x) * 4) as usize;
+                buf.pixels[i..i + 4].copy_from_slice(&[self.color[0], self.color[1], self.color[2], ((a * ca + 127) / 255) as u8]);
+            }
+        }
+        if self.sigma > 0.05 {
+            crate::filters::apply_gaussian_blur(&mut buf, self.sigma, self.sigma);
+        }
+        let Some(img) = straight_to_pixmap(w, h, &buf.pixels) else { return };
+        let paint = PixmapPaint { blend_mode: blend, ..PixmapPaint::default() };
+        pixmap.draw_pixmap(0, 0, img.as_ref(), &paint, Transform::identity(), clip);
+    }
 }
 
 fn put_pixels(pixmap: &mut Pixmap, x: i64, y: i64, w: u32, h: u32, data: &[u8]) {
@@ -589,11 +675,19 @@ fn paint_for(token: &str, alpha: f32, blend: BlendMode) -> Option<Paint<'static>
     Some(paint)
 }
 
+/// What a text op paints its glyphs with: the style token and what a gradient or
+/// pattern fill needs.
+struct TextFill<'a> {
+    token: &'a str,
+    images: &'a ImageMap,
+    base: Transform,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_text(
     pixmap: &mut Pixmap,
     m: Transform,
-    style: &str,
+    fill: &TextFill<'_>,
     alpha: f32,
     blend: BlendMode,
     family: &str,
@@ -606,15 +700,13 @@ fn draw_text(
     if text.is_empty() || !(size > 0.5 && size < 2000.0) {
         return;
     }
-    // Text colour: a solid style, or a gradient's first stop.
-    let color = if let Some(css) = style.strip_prefix("c:") {
-        parse_css_color(css.trim())
-    } else {
-        style
-            .split(';')
-            .nth(1)
-            .and_then(|s| s.split_once('|'))
-            .and_then(|(_, css)| parse_css_color(css.trim()))
+    // A solid colour paints the glyphs directly; a gradient or pattern fills through the
+    // glyphs' coverage.
+    let style = decode(fill.token);
+    let solid = style.strip_prefix("c:").map(|css| parse_css_color(css.trim()));
+    let color = match solid {
+        Some(c) => c,
+        None => Some(Rgba::new(255, 255, 255, 255)),
     };
     let Some(color) = color else { return };
     let families: Vec<String> = family
@@ -630,14 +722,39 @@ fn draw_text(
     let opaque = Rgba::new(color.r, color.g, color.b, color.a);
     layer.draw_text(&font, text, 0.0, 0.0, size, opaque, 0.0, false, false);
     let Some(src) = straight_to_pixmap(tw, th, &layer.pixels) else { return };
-    let paint = PixmapPaint {
-        opacity: alpha.clamp(0.0, 1.0),
-        blend_mode: blend,
-        quality: FilterQuality::Bilinear,
+    if solid.is_some() {
+        let paint = PixmapPaint {
+            opacity: alpha.clamp(0.0, 1.0),
+            blend_mode: blend,
+            quality: FilterQuality::Bilinear,
+        };
+        pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, m, clip);
+        return;
+    }
+    let Some(mut cover) = Pixmap::new(pixmap.width(), pixmap.height()) else { return };
+    let coverage = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+    cover.draw_pixmap(0, 0, src.as_ref(), &coverage, m, None);
+    let mut mask = Mask::from_pixmap(cover.as_ref(), tiny_skia::MaskType::Alpha);
+    if let Some(c) = clip {
+        for (d, s) in mask.data_mut().iter_mut().zip(c.data()) {
+            *d = ((*d as u16 * *s as u16 + 127) / 255) as u8;
+        }
+    }
+    let pattern = PatternFill::parse(fill.token, fill.images);
+    let paint = match &pattern {
+        Some(p) => p.paint(alpha, blend),
+        None => paint_for(fill.token, alpha, blend),
     };
-    pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, m, clip);
+    let Some(paint) = paint else { return };
+    if let Some(band) = pattern.as_ref().and_then(|p| p.band_mask(pixmap, fill.base, Some(&mask))) {
+        mask = band;
+    }
+    let (sx, sy) = (fill.base.sx.max(1e-6), fill.base.sy.max(1e-6));
+    let Some(area) = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32 / sx, pixmap.height() as f32 / sy) else { return };
+    pixmap.fill_rect(area, &paint, fill.base, Some(&mask));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_image(
     pixmap: &mut Pixmap,
     m: Transform,
@@ -646,6 +763,7 @@ fn draw_image(
     alpha: f32,
     blend: BlendMode,
     clip: Option<&Mask>,
+    quality: FilterQuality,
 ) {
     let (iw, ih) = (img.width as f32, img.height as f32);
     if iw < 1.0 || ih < 1.0 || rect.len() != 6 {
@@ -682,7 +800,7 @@ fn draw_image(
     let paint = PixmapPaint {
         opacity: alpha.clamp(0.0, 1.0),
         blend_mode: blend,
-        quality: FilterQuality::Bilinear,
+        quality,
     };
     pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, t, clip);
 }

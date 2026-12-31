@@ -435,6 +435,20 @@ Tests: nirvana_android/tests/native_controls_test.rs (3).
 Tests: nirvana_android/tests/canvas_pattern_test.rs (4), native_controls_test.rs (+1),
 nirvana_layout/tests/input_layout_test.rs (+1, one updated).
 
+## Round 26 (Dec 31)
+- Canvas shadows were stored and never drawn (`shadowBlur`, `shadowColor`,
+  `shadowOffsetX/Y`). The prelude now writes an `H <blur> <colour> <dx> <dy>` op whenever
+  the shadow in force changes before a fill, stroke, text or image op; `canvas2d` draws
+  the op alone, shifts, blurs (sigma = blur / 2, `filters::apply_gaussian_blur`) and tints
+  its alpha, composites that first, then the op (`CanvasShadow`, `draw_op`). Offsets
+  ignore the transform; a transparent colour casts nothing; bad values are ignored.
+- `imageSmoothingEnabled = false` was ignored: image ops now carry the flag and scale
+  with nearest-neighbour pixels.
+- Text with a pattern fill was not drawn and gradient text used the first stop's colour:
+  `draw_text` now fills the gradient or pattern through the glyphs' coverage.
+Tests: nirvana_android/tests/canvas_shadow_test.rs (4).
+Still open on canvas: `filter`, `letterSpacing`, `wordSpacing` (stored, not drawn).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side
