@@ -35,6 +35,7 @@ Continuous fuzzing harnesses for Nirvana's untrusted-input parsers and decoders.
 | `storage_decode` | IndexedDB database metadata, keys and key paths read back from disk |
 | `dom_script` | a page script calling the DOM bindings (`nirvana_js::JsRuntime`) under a page's script budget, then a timer tick |
 | `svg_image` | `nirvana_gfx::svg::decode_svg` (SVG as an image), path data, transforms and path flattening |
+| `a11y_forms` | accessibility tree, accessible names, form validation and entries; form value parsers; `<input pattern>` matching |
 
 ## CI
 

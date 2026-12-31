@@ -153,6 +153,13 @@ reads box headers and WebM segments).
 | html_parse | ~18 min | 4,069 |
 | regexp | ~18 min | 3,679 |
 
+## Rounds 14-15 (31 Dec): stopped here on Aryan's word
+
+30 minute runs of wasm_module (cov 5,173), ipc_message (1,352: its decoders are small and
+fully reached), dom_script (46,619) and media_codecs (2,523) were clean, and CI passed with
+28 targets. New target `a11y_forms` (29 in all) ran ~10 minutes clean (cov 6,877). Runs of
+page_render and image_decode were stopped partway, clean so far. Nothing is left unpushed.
+
 ## Found along the way (for the page-load speed work)
 
 `JsRuntime::with_dom` costs ~26 ms in a release build on this machine, before any page

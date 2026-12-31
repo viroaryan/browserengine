@@ -29,6 +29,7 @@ nirvana_pdf = { path = "../crates/nirvana_pdf" }
 nirvana_ipc = { path = "../crates/nirvana_ipc" }
 nirvana_storage = { path = "../crates/nirvana_storage" }
 nirvana_js = { path = "../crates/nirvana_js" }
+nirvana_a11y = { path = "../crates/nirvana_a11y" }
 
 [[bin]]
 name = "html_parse"
@@ -229,6 +230,13 @@ bench = false
 [[bin]]
 name = "media_codecs"
 path = "fuzz_targets/media_codecs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "a11y_forms"
+path = "fuzz_targets/a11y_forms.rs"
 test = false
 doc = false
 bench = false
