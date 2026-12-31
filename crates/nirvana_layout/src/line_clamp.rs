@@ -7,9 +7,10 @@
 //! piece whose lines do not count. Content after the clamp point is not drawn and takes
 //! no room.
 
-use crate::block_flow_text::{measure_styled, truncate_with_ellipsis};
-use crate::box_type::LayoutBox;
-use nirvana_style::values::Display;
+use crate::block_flow_text::measure_styled;
+use crate::box_type::{LayoutBox, TextRun};
+use nirvana_core::geometry::Rect;
+use nirvana_style::values::{ComputedValues, Display};
 
 /// Where the clamp point falls.
 #[derive(Debug, Clone, Copy)]
@@ -25,42 +26,68 @@ pub(crate) enum ClampLimit {
 ///
 /// Returns the bottom edge (absolute y) of the kept content, which the caller uses as the
 /// block's auto height (floats left out), or `None` when the block holds no lines.
-pub(crate) fn apply_line_clamp(lbox: &mut LayoutBox, limit: ClampLimit, right_edge: f32) -> Option<f32> {
-    let mut spans: Vec<(f32, f32)> = Vec::new();
+pub(crate) fn apply_line_clamp(lbox: &mut LayoutBox, limit: ClampLimit, right_edge: f32, ell: &Ellipsis) -> Option<f32> {
+    let mut spans: Vec<Span> = Vec::new();
     for c in &lbox.children {
         collect_spans(c, &mut spans);
     }
     for run in &lbox.text_runs {
         if !run.text.trim().is_empty() {
-            spans.push((run.rect.y(), run.rect.y() + run.rect.height()));
+            spans.push(Span::new(run.rect.y(), run.rect.y() + run.rect.height(), true));
         }
     }
     if spans.is_empty() {
         return None;
     }
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    spans.sort_by(|a, b| a.top.total_cmp(&b.top));
 
     // Group runs into lines: a run starts a new line when it sits below the current one.
-    let mut line_boxes: Vec<(f32, f32)> = Vec::new();
-    for (top, bottom) in spans {
-        match line_boxes.last_mut() {
-            Some(last) if top < last.1 - 1.0 => last.1 = last.1.max(bottom),
-            _ => line_boxes.push((top, bottom)),
+    // A block-level piece of its own formatting context holds no lines of this block, but
+    // the gap after it is still a place to clamp (`line-clamp: auto`).
+    let mut pieces: Vec<Span> = Vec::new();
+    for sp in spans {
+        match pieces.last_mut() {
+            Some(last) if sp.line && last.line && sp.top < last.bottom - 1.0 => {
+                last.bottom = last.bottom.max(sp.bottom);
+                last.end = last.end.max(sp.end);
+            }
+            _ => pieces.push(sp),
         }
     }
     let keep = match limit {
-        ClampLimit::Lines(n) => (n as usize).min(line_boxes.len()),
-        ClampLimit::Bottom(y) => line_boxes.iter().take_while(|l| l.1 <= y + 0.5).count(),
+        ClampLimit::Lines(n) => {
+            let mut lines = 0;
+            pieces
+                .iter()
+                .position(|p| {
+                    lines += usize::from(p.line);
+                    p.line && lines == n as usize
+                })
+                .map_or(pieces.len(), |i| i + 1)
+        }
+        ClampLimit::Bottom(y) => pieces.iter().take_while(|p| p.end <= y + 0.5).count(),
     };
-    if keep == 0 {
+    if keep == 0 && matches!(limit, ClampLimit::Bottom(_)) {
+        // Not even the first line fits in the block's size: nothing is shown, and the
+        // content takes no room.
+        let top = lbox.dimensions.content.y();
+        hide_after(lbox, top);
+        return Some(top);
+    }
+    if keep == 0 || !pieces[..keep].iter().any(|p| p.line) {
         return None;
     }
-    let (last_top, last_bottom) = line_boxes[keep - 1];
+    let last = pieces[keep - 1];
+    let (last_top, last_bottom) = (last.top, last.bottom);
     // Nothing after the clamp point: the block is shown whole (still without growing to
     // hold its floats, as a clamped block does not).
     if has_content_after(lbox, last_bottom) {
         hide_after(lbox, last_bottom);
-        ellipsize_last_run(lbox, last_top, last_bottom, right_edge);
+        // A clamp point after a block-level piece ends no line, so nothing gets the
+        // ellipsis.
+        if last.line {
+            ellipsize_last_run(lbox, last_top, last_bottom, right_edge, ell);
+        }
     }
     // The block ends at the clamp point, or at the bottom of a kept piece that reaches
     // further (a nested block's end padding, a monolithic child on the last line).
@@ -96,28 +123,80 @@ fn is_monolithic(b: &LayoutBox) -> bool {
         )
 }
 
-fn collect_spans(b: &LayoutBox, out: &mut Vec<(f32, f32)>) {
+/// A line of the clamped block, or a block-level piece of its own formatting context.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    top: f32,
+    bottom: f32,
+    /// Where the clamped block's content would end with the clamp point here: past the
+    /// end padding, border and margin of the blocks the line sits in, and past the whole
+    /// of a block whose height is set larger than its lines (CSS Overflow 4 §5.3).
+    end: f32,
+    line: bool,
+}
+
+impl Span {
+    fn new(top: f32, bottom: f32, line: bool) -> Self {
+        Self { top, bottom, end: bottom, line }
+    }
+}
+
+/// Whether a block's height is set rather than taken from its content (a `height` or
+/// `min-height` that leaves it taller than its in-flow content, or a `height` that its
+/// content overflows): clamping inside it leaves its height as it is.
+fn is_sized(b: &LayoutBox) -> bool {
+    let content = b.dimensions.content;
+    let in_flow = || b.children.iter().filter(|c| !c.is_out_of_flow() && !c.is_float);
+    let runs = || b.text_runs.iter().map(|r| r.rect.y() + r.rect.height());
+    let bottom = content.y() + content.height();
+    let with_margins = in_flow()
+        .map(|c| {
+            let mb = c.dimensions.margin_box();
+            mb.y() + mb.height()
+        })
+        .chain(runs())
+        .fold(content.y(), f32::max);
+    // A last child's end margin may collapse through, so the borders bound the content.
+    let borders = in_flow()
+        .map(|c| {
+            let bb = c.dimensions.border_box();
+            bb.y() + bb.height()
+        })
+        .chain(runs())
+        .fold(content.y(), f32::max);
+    bottom > with_margins + 0.5 || bottom < borders - 0.5
+}
+
+fn collect_spans(b: &LayoutBox, out: &mut Vec<Span>) {
     if b.is_out_of_flow() || b.is_float {
         return;
     }
     if is_monolithic(b) {
         // An atomic inline sits on a line and makes it count; a block-level piece
         // (an `overflow: hidden` div, a table) is not a line.
-        if b.is_inline_level() {
-            let mb = b.dimensions.margin_box();
-            if mb.height() > 0.0 {
-                out.push((mb.y(), mb.y() + mb.height()));
-            }
+        let mb = b.dimensions.margin_box();
+        if mb.height() > 0.0 {
+            out.push(Span::new(mb.y(), mb.y() + mb.height(), b.is_inline_level()));
         }
         return;
     }
     for run in &b.text_runs {
         if !run.text.trim().is_empty() {
-            out.push((run.rect.y(), run.rect.y() + run.rect.height()));
+            out.push(Span::new(run.rect.y(), run.rect.y() + run.rect.height(), true));
         }
     }
+    let from = out.len();
     for c in &b.children {
         collect_spans(c, out);
+    }
+    if b.is_block_level() {
+        let d = &b.dimensions;
+        let content = d.content;
+        let sized = is_sized(b).then_some(content.y() + content.height());
+        let trail = d.padding.bottom + d.border.bottom + d.margin.bottom;
+        for sp in &mut out[from..] {
+            sp.end = sized.map_or(sp.end, |h| sp.end.max(h)) + trail;
+        }
     }
 }
 
@@ -148,17 +227,35 @@ fn has_content_after(b: &LayoutBox, cutoff: f32) -> bool {
 /// last kept line at that line.
 fn hide_after(b: &mut LayoutBox, cutoff: f32) {
     b.text_runs.retain(|r| r.rect.y() + r.rect.height() * 0.5 <= cutoff);
+    let flow_block = |c: &LayoutBox| !c.is_out_of_flow() && !c.is_float && c.is_block_level();
+    let last_hidden = b.children.iter().rev().find(|c| flow_block(c)).is_some_and(|c| starts_after(c, cutoff));
+    let through = last_hidden && b.dimensions.padding.bottom == 0.0 && b.dimensions.border.bottom == 0.0 && !is_sized(b);
     b.children.retain(|c| c.is_out_of_flow() || !starts_after(c, cutoff));
+    // The hidden last child's bottom margin no longer collapses through this box: the
+    // last kept child's does instead (CSS 2.1 §8.3.1 on the clamped content).
+    if last_hidden && let Some(own) = b.own_margin_bottom {
+        let kept = b.children.iter_mut().rev().find(|c| flow_block(c));
+        b.dimensions.margin.bottom = match kept {
+            Some(k) if through => {
+                let m = k.dimensions.margin.bottom;
+                k.dimensions.margin.bottom = 0.0;
+                crate::block::collapse_margins(own, m)
+            }
+            _ => own,
+        };
+    }
     for c in &mut b.children {
         if c.is_out_of_flow() || is_monolithic(c) {
             continue;
         }
+        let sized = is_sized(c);
         hide_after(c, cutoff);
         // A block holding the clamp point ends there (keeping its own bottom padding
         // and border).
         if c.is_block_level() {
             let content = c.dimensions.content;
-            if content.y() + content.height() > cutoff {
+            // A block of set height keeps it.
+            if content.y() + content.height() > cutoff && !sized {
                 let kept = c
                     .children
                     .iter()
@@ -182,12 +279,64 @@ fn hide_after(b: &mut LayoutBox, cutoff: f32) {
     }
 }
 
-fn ellipsize_last_run(b: &mut LayoutBox, top: f32, bottom: f32, right_edge: f32) {
-    // Find the right-most run on the last kept line.
-    let mut best: Option<f32> = None;
-    find_last_x(b, top, bottom, &mut best);
-    let Some(target_x) = best else { return };
-    rewrite_run(b, top, bottom, target_x, right_edge);
+/// The ellipsis that ends the last kept line: drawn in the clamped block's own style
+/// (CSS Overflow 4 §5.2), whatever inline box the line ends in.
+pub(crate) struct Ellipsis {
+    font: nirvana_font::ResolvedFont,
+    font_size: f32,
+    letter_spacing: f32,
+    width: f32,
+    /// Whether the block's text wraps at spaces (`white-space` other than `pre` and
+    /// `nowrap`): only there does the ellipsis push whole words off the line.
+    wraps: bool,
+}
+
+impl Ellipsis {
+    pub(crate) fn of(style: &ComputedValues) -> Self {
+        let font = style.font.clone();
+        let width = measure_styled(&font, "\u{2026}", style.font_size, style.letter_spacing, false);
+        Self { font, font_size: style.font_size, letter_spacing: style.letter_spacing, width, wraps: style.white_space.wraps() }
+    }
+}
+
+fn ellipsize_last_run(b: &mut LayoutBox, top: f32, bottom: f32, right_edge: f32, ell: &Ellipsis) {
+    // The ellipsis goes after the right-most run of the last kept line. Where it does not
+    // fit after even one word of that run, the run wraps away whole and the ellipsis moves
+    // to the run before it; the first run on the line is cut inside its word instead.
+    loop {
+        let mut runs = Vec::new();
+        line_run_xs(b, top, bottom, &mut runs);
+        let Some(target_x) = runs.iter().copied().reduce(f32::max) else { return };
+        let last_on_line = runs.len() == 1;
+        match rewrite_run(b, top, bottom, target_x, right_edge, last_on_line || !ell.wraps, ell) {
+            Rewrite::Done(at) => {
+                b.text_runs.push(TextRun {
+                    text: "\u{2026}".to_string(),
+                    rect: at,
+                    font_size: ell.font_size,
+                    font: ell.font.clone(),
+                    letter_spacing: ell.letter_spacing,
+                });
+                return;
+            }
+            Rewrite::NotFound => return,
+            Rewrite::NoRoom => {
+                if !drop_run(b, top, bottom, target_x) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// What [`rewrite_run`] did.
+enum Rewrite {
+    /// The run now ends where the ellipsis goes, at this rect.
+    Done(Rect),
+    /// Not one word of the run fits before the ellipsis.
+    NoRoom,
+    /// No run sits at that x on the line.
+    NotFound,
 }
 
 fn on_line(y: f32, h: f32, top: f32, bottom: f32) -> bool {
@@ -195,42 +344,139 @@ fn on_line(y: f32, h: f32, top: f32, bottom: f32) -> bool {
     mid >= top && mid <= bottom
 }
 
-fn find_last_x(b: &LayoutBox, top: f32, bottom: f32, best: &mut Option<f32>) {
+fn line_run_xs(b: &LayoutBox, top: f32, bottom: f32, out: &mut Vec<f32>) {
     for r in &b.text_runs {
-        if !r.text.trim().is_empty() && on_line(r.rect.y(), r.rect.height(), top, bottom) && best.is_none_or(|x| r.rect.x() > x) {
-            *best = Some(r.rect.x());
+        if !r.text.trim().is_empty() && on_line(r.rect.y(), r.rect.height(), top, bottom) {
+            out.push(r.rect.x());
         }
     }
     for c in &b.children {
         if !c.is_out_of_flow() && !is_monolithic(c) {
-            find_last_x(c, top, bottom, best);
+            line_run_xs(c, top, bottom, out);
         }
     }
 }
 
-fn rewrite_run(b: &mut LayoutBox, top: f32, bottom: f32, target_x: f32, right_edge: f32) -> bool {
+/// The right edge of the line boxes inside `c`, the block whose lines hold its runs.
+fn line_right(c: &LayoutBox, outer: f32) -> f32 {
+    if c.is_block_level() {
+        let content = c.dimensions.content;
+        content.x() + content.width()
+    } else {
+        outer
+    }
+}
+
+/// Takes the run at `x` on the line off, with the inline boxes that held nothing else on
+/// it: they now start after the clamp point, so their absolutely positioned boxes are
+/// hidden with them (CSS Overflow 4 §5.2).
+fn drop_run(b: &mut LayoutBox, top: f32, bottom: f32, x: f32) -> bool {
+    let n = b.text_runs.len();
+    b.text_runs.retain(|r| r.text.trim().is_empty() || !on_line(r.rect.y(), r.rect.height(), top, bottom) || (r.rect.x() - x).abs() >= 0.01);
+    if b.text_runs.len() != n {
+        return true;
+    }
+    for i in 0..b.children.len() {
+        let c = &mut b.children[i];
+        if c.is_out_of_flow() || is_monolithic(c) || !drop_run(c, top, bottom, x) {
+            continue;
+        }
+        let mut left = Vec::new();
+        line_run_xs(c, top, bottom, &mut left);
+        if !c.is_block_level() && left.is_empty() {
+            b.children.remove(i);
+        }
+        return true;
+    }
+    false
+}
+
+fn rewrite_run(b: &mut LayoutBox, top: f32, bottom: f32, target_x: f32, right_edge: f32, cut_inside: bool, ell: &Ellipsis) -> Rewrite {
     for r in &mut b.text_runs {
         if !r.text.trim().is_empty()
             && on_line(r.rect.y(), r.rect.height(), top, bottom)
             && (r.rect.x() - target_x).abs() < 0.01
         {
-            let avail = (right_edge - r.rect.x()).max(8.0);
-            let with_ell = format!("{}\u{2026}", r.text.trim_end());
-            let text = if measure_styled(&r.font, &with_ell, r.font_size, r.letter_spacing, false) <= avail {
-                with_ell
+            let budget = (right_edge - r.rect.x()).max(8.0) - ell.width;
+            let width = |t: &str| measure_styled(&r.font, t, r.font_size, r.letter_spacing, false);
+            let fits = |t: &str| width(t) <= budget;
+            let whole = r.text.trim_end();
+            let kept = if fits(whole) {
+                whole.to_string()
+            } else if let Some(t) = last_words(&r.text, &fits).filter(|_| ell.wraps) {
+                // The ellipsis takes the room of the words after it, which wrap away
+                // (CSS Overflow 4 §5.2: the line is laid out again with it in place).
+                t.to_string()
+            } else if cut_inside {
+                longest_prefix(whole, &fits).to_string()
             } else {
-                truncate_with_ellipsis(&r.text, &r.font, r.font_size, r.letter_spacing, false, avail)
+                return Rewrite::NoRoom;
             };
-            let w = measure_styled(&r.font, &text, r.font_size, r.letter_spacing, false);
-            r.text = text;
+            let w = width(&kept);
+            r.text = kept;
             r.rect.size.width = w;
-            return true;
+            return Rewrite::Done(Rect::new(r.rect.x() + w, r.rect.y(), ell.width, r.rect.height()));
         }
     }
     for c in &mut b.children {
-        if !c.is_out_of_flow() && !is_monolithic(c) && rewrite_run(c, top, bottom, target_x, right_edge) {
-            return true;
+        if c.is_out_of_flow() || is_monolithic(c) {
+            continue;
+        }
+        let right = line_right(c, right_edge);
+        match rewrite_run(c, top, bottom, target_x, right, cut_inside, ell) {
+            Rewrite::NotFound => {}
+            done => return done,
         }
     }
-    false
+    Rewrite::NotFound
+}
+
+/// The longest run of whole words of `text` that `fits`; `None` when not even the first
+/// word does.
+fn last_words<'a>(text: &'a str, fits: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    let text = text.trim_end();
+    let lead = text.len() - text.trim_start().len();
+    // Word ends: each whitespace that follows a non-space, past any leading whitespace.
+    let ends: Vec<usize> = text
+        .char_indices()
+        .skip_while(|(i, _)| *i < lead)
+        .filter(|(i, c)| c.is_whitespace() && *i > lead && !text[..*i].ends_with(char::is_whitespace))
+        .map(|(i, _)| i)
+        .collect();
+    ends.iter().rev().map(|&e| &text[..e]).find(|t| fits(t))
+}
+
+/// The longest prefix of `text`, cut between characters, that `fits` (possibly empty).
+fn longest_prefix<'a>(text: &'a str, fits: &dyn Fn(&str) -> bool) -> &'a str {
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
+    let (mut lo, mut hi) = (0usize, bounds.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(&text[..bounds[mid - 1]]) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 { "" } else { &text[..bounds[lo - 1]] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{last_words, longest_prefix};
+
+    #[test]
+    fn ellipsis_follows_the_last_whole_word_that_fits() {
+        let fits = |t: &str| t.chars().count() <= 14;
+        assert_eq!(last_words("into the room uncharacteristically", &fits), Some("into the room"));
+        assert_eq!(last_words("  a b", &|t: &str| t.chars().count() <= 3), Some("  a"));
+        assert_eq!(last_words("uncharacteristically", &fits), None);
+    }
+
+    #[test]
+    fn a_word_too_long_for_the_line_is_cut_between_characters() {
+        assert_eq!(longest_prefix("abcdef", &|t: &str| t.len() <= 4), "abcd");
+        assert_eq!(longest_prefix("abc", &|t: &str| t.len() <= 9), "abc");
+        assert_eq!(longest_prefix("éé", &|t: &str| t.is_empty()), "");
+    }
 }

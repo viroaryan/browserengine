@@ -3920,6 +3920,14 @@ fn apply_incremental_declaration(
             PropertyValue::Px(v) => Some(*v),
             PropertyValue::Pt(v) => Some(*v * (4.0 / 3.0)),
             PropertyValue::Em(v) => Some(*v * font_size),
+            PropertyValue::FontRel(n, unit) => Some(crate::font_units::font_rel_px(
+                *n,
+                *unit,
+                &computed.font_family,
+                computed.font_weight,
+                computed.font_style_italic,
+                font_size,
+            )),
             PropertyValue::Rem(v) => Some(*v * root_font_size),
             PropertyValue::Lh(v) => {
                 let lh = if computed.line_height > 0.0 {

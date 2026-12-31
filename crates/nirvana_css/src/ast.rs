@@ -490,6 +490,9 @@ pub enum PropertyValue {
     Rem(f32),
     /// `lh`: multiples of the element's own computed line height.
     Lh(f32),
+    /// `ch`, `ex`, `cap` or `ic`: multiples of a length of the element's own font, measured
+    /// from the face once the font is known.
+    FontRel(f32, FontRelUnit),
     /// Typographic point dimension (`1pt = 4/3 px`).
     Pt(f32),
     /// Viewport width percentage (`vw`).
@@ -709,6 +712,40 @@ impl StyleSheet {
             for decl in &mut rule.declarations {
                 visit(&mut decl.value, &resolve);
             }
+        }
+    }
+}
+
+/// Which length of the element's font a [`PropertyValue::FontRel`] counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontRelUnit {
+    /// The advance of "0".
+    Ch,
+    /// The x-height.
+    Ex,
+    /// The cap height.
+    Cap,
+    /// The advance of "水".
+    Ic,
+}
+
+impl FontRelUnit {
+    /// The unit as written in CSS.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ch => "ch",
+            Self::Ex => "ex",
+            Self::Cap => "cap",
+            Self::Ic => "ic",
+        }
+    }
+
+    /// The fallback ratio to the em where no font is known (CSS Values 4 §6.1.1).
+    pub const fn em_estimate(self) -> f32 {
+        match self {
+            Self::Ch | Self::Ex => 0.5,
+            Self::Cap => 0.7,
+            Self::Ic => 1.0,
         }
     }
 }

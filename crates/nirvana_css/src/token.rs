@@ -13,6 +13,11 @@ pub enum DimensionUnit {
     Fr,
     /// `lh`: the element's own computed line height.
     Lh,
+    /// `ch`, `ex`, `cap`, `ic`: lengths of the element's own font (CSS Values 4 §6.1.1).
+    Ch,
+    Ex,
+    Cap,
+    Ic,
     /// `vmin`: the smaller of `vw` and `vh`.
     Vmin,
     /// `vmax`: the larger of `vw` and `vh`.
@@ -49,6 +54,10 @@ impl DimensionUnit {
             Self::Percent => "%",
             Self::Fr => "fr",
             Self::Lh => "lh",
+            Self::Ch => "ch",
+            Self::Ex => "ex",
+            Self::Cap => "cap",
+            Self::Ic => "ic",
             Self::Vmin => "vmin",
             Self::Vmax => "vmax",
             Self::Cqw => "cqw",
