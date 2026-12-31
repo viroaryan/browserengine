@@ -137,3 +137,13 @@ page 3.2 s. `NIRVANA_STRESS_VERBOSE=1` now keeps the panic message and location.
   scheme as a top-level load, so a web page could open `file:` addresses (the app's
   private files). Pages may now open only http(s); `file:` pages may open `file:`.
   `window.open` already had the http(s) rule in `nirvana_js`.
+
+## Round 11: redirects to local files (engine)
+
+A web page's HTTP redirect or `<meta http-equiv="refresh">` to a `file:` address was
+followed (the redirect check allowed every navigable scheme), so a site could load the
+phone's files, the browser's own data included, as the page. New
+`nirvana_net::sandbox::may_redirect(from, to)`: web pages reach only http(s); `file:`
+pages may reach `file:`. Used for both redirect paths in `engine.rs`. End-to-end tests
+with a local server in `nirvana_android/tests/redirect_scheme_test.rs` (both failed
+before: the private marker loaded), unit test in `nirvana_net/tests/isolation_test.rs`.

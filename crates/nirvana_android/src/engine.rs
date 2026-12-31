@@ -7131,7 +7131,9 @@ pub fn fetch_navigation_offline_safe(
             && let Some(loc) = resp.headers.get("location").cloned()
             && let Ok(next_url) = hop_url.join(&loc)
         {
-            if !nirvana_net::sandbox::is_navigable_scheme(next_url.scheme()) {
+            if !nirvana_net::sandbox::is_navigable_scheme(next_url.scheme())
+                || !nirvana_net::sandbox::may_redirect(hop_url.scheme(), next_url.scheme())
+            {
                 snap.counters.add_blocked_schemes(1);
                 break;
             }
@@ -7173,6 +7175,7 @@ pub fn fetch_navigation_offline_safe(
             && !refresh_target.contains("httpservice/retry")
             && let Ok(next_url) = url.join(&refresh_target)
             && next_url.as_str() != url.as_str()
+            && nirvana_net::sandbox::may_redirect(url.scheme(), next_url.scheme())
         {
             let next_url = strip_get(&next_url, true);
             let mut next_h: Vec<(&str, &str)> = vec![("User-Agent", ua)];

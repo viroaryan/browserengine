@@ -3,7 +3,7 @@
 
 use nirvana_net::cookie::{parse_set_cookie, Cookie, CookieJar, SameSite};
 use nirvana_net::sandbox::{
-    is_navigable_scheme, is_subresource_scheme_allowed, site_key_of_host, BlockReason,
+    is_navigable_scheme, is_subresource_scheme_allowed, may_redirect, site_key_of_host, BlockReason,
     RequestKind, SandboxCounters, SecurityGate,
 };
 use nirvana_net::security::{CspPolicy, Origin};
@@ -422,4 +422,15 @@ fn csp_strict_dynamic_and_nonced_external_scripts() {
         g.check_script(&url("http://www.redditstatic.com/dyn.js"), None, true),
         Err(BlockReason::MixedContent)
     );
+}
+
+#[test]
+fn web_pages_redirect_only_to_web_pages() {
+    assert!(may_redirect("https", "http"));
+    assert!(may_redirect("http", "HTTPS"));
+    for to in ["file", "data", "about", "blob", "javascript", "content", "intent"] {
+        assert!(!may_redirect("https", to), "https -> {to}");
+    }
+    assert!(may_redirect("file", "file"), "local pages may move between local files");
+    assert!(!may_redirect("data", "file"));
 }

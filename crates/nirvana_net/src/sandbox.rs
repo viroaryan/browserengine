@@ -110,6 +110,18 @@ pub fn is_navigable_scheme(scheme: &str) -> bool {
         .any(|s| scheme.eq_ignore_ascii_case(s))
 }
 
+/// Whether a document at `from` may hand the navigation on to `to` by itself: an HTTP
+/// redirect or a `<meta http-equiv="refresh">`. Web pages reach only web pages; a
+/// `file:` page may also reach other files. A web page that could redirect to `file:`
+/// could load the browser's private files, or a downloaded page that reads them, as a
+/// local document (browsers block both: Fetch §4.4 and HTML's "allowed to navigate").
+pub fn may_redirect(from_scheme: &str, to_scheme: &str) -> bool {
+    if to_scheme.eq_ignore_ascii_case("http") || to_scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    to_scheme.eq_ignore_ascii_case("file") && from_scheme.eq_ignore_ascii_case("file")
+}
+
 /// Whether `scheme` may be fetched as a `kind` subresource of a document whose own
 /// scheme is `doc_scheme`.
 pub fn is_subresource_scheme_allowed(doc_scheme: &str, kind: RequestKind, scheme: &str) -> bool {
