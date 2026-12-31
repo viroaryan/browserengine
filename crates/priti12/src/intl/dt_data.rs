@@ -157,25 +157,15 @@ impl DtLocale {
 }
 
 struct Index {
-    sections: HashMap<&'static str, &'static str>,
+    /// Section id to its position in the packed table.
+    sections: HashMap<&'static str, usize>,
     parsed: Mutex<HashMap<&'static str, &'static DtLocale>>,
 }
 
 fn index() -> &'static Index {
     static I: OnceLock<Index> = OnceLock::new();
     I.get_or_init(|| {
-        let mut sections = HashMap::new();
-        let mut rest = data::DATETIME_DATA;
-        while let Some(at) = rest.find('@') {
-            let after = &rest[at + 1..];
-            let id_end = after.find(['\t', '\n']).unwrap_or(after.len());
-            let id = &after[..id_end];
-            let body_start = after.find('\n').map_or(after.len(), |i| i + 1);
-            let body = &after[body_start..];
-            let body_end = body.find("\n@").map_or(body.len(), |i| i + 1);
-            sections.insert(id, &body[..body_end]);
-            rest = &body[body_end..];
-        }
+        let sections = data::DATETIME_DATA.ids().enumerate().map(|(i, id)| (id, i)).collect();
         Index { sections, parsed: Mutex::new(HashMap::new()) }
     })
 }
@@ -189,7 +179,7 @@ fn load(id: &'static str) -> &'static DtLocale {
         }
     }
     let base = id.split_once('-').and_then(|(lang, _)| idx.sections.get_key_value(lang).map(|(k, _)| load(k)));
-    let body = idx.sections.get(id).copied().unwrap_or("");
+    let body = idx.sections.get(id).map_or("", |&i| data::DATETIME_DATA.body(i));
     let loc: &'static DtLocale = Box::leak(Box::new(DtLocale::parse(id, body, base)));
     idx.parsed.lock().unwrap_or_else(|e| e.into_inner()).insert(id, loc);
     loc
@@ -266,7 +256,7 @@ fn meta_zones() -> &'static MetaZones {
     M.get_or_init(|| {
         let mut zones = HashMap::new();
         let mut golden = HashMap::new();
-        for line in data::META_ZONES.lines() {
+        for line in data::META_ZONES.get().lines() {
             let Some((zone, v)) = line.split_once('\t') else { continue };
             if zone == "@golden" {
                 for item in v.split('|') {

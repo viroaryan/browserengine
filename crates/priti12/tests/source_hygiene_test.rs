@@ -29,10 +29,17 @@ fn generated_intl_data_has_no_raw_invisible_characters() {
 }
 
 #[test]
-fn escaped_data_keeps_the_characters() {
-    // The escapes must decode to the same text the CLDR data had: the Persian display
-    // names and the Arabic number data use these marks.
-    let data = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/intl/locale_data.rs")).unwrap();
-    assert!(data.contains("\\u{200f}"), "right-to-left marks are escaped, not dropped");
-    assert!(data.contains("\\u{200c}"), "zero-width non-joiners are escaped, not dropped");
+fn packed_data_keeps_the_characters() {
+    // The big tables are stored compressed (`intl::packed`); the marks must survive the
+    // generator's escapes and the packing: the Bengali display names and the Persian and
+    // Arabic number data use them.
+    let bn = priti12::intl::locale_data::DISPLAY_NAMES_BN.get();
+    assert!(bn.contains("\u{9b9}\u{9cd}\u{200c}\u{9ae}"), "zero-width non-joiners are kept, not dropped");
+    let mut vm = priti12::Vm::new();
+    let r = vm.eval("new Intl.NumberFormat('fa').format(-5) + '|' + new Intl.NumberFormat('ar-EG').format(-5)");
+    let s = match r {
+        Ok(v) => vm.display(&v),
+        Err(e) => format!("threw {e}"),
+    };
+    assert_eq!(s, "\u{200e}\u{2212}\u{6f5}|\u{61c}-\u{665}", "left-to-right and Arabic letter marks are kept");
 }

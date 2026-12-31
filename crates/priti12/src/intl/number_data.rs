@@ -295,7 +295,8 @@ impl NumberLocale {
 }
 
 struct Index {
-    sections: HashMap<&'static str, &'static str>,
+    /// Section id to its position in the packed table.
+    sections: HashMap<&'static str, usize>,
     parsed: Mutex<HashMap<&'static str, &'static NumberLocale>>,
     /// `find_section` answers by tag: every `toLocaleString()` looks its locale up.
     found: Mutex<HashMap<String, Option<&'static str>>>,
@@ -304,19 +305,7 @@ struct Index {
 fn index() -> &'static Index {
     static I: OnceLock<Index> = OnceLock::new();
     I.get_or_init(|| {
-        let mut sections = HashMap::new();
-        let src = data::NUMBER_DATA;
-        let mut rest = src;
-        while let Some(at) = rest.find('@') {
-            let after = &rest[at + 1..];
-            let id_end = after.find(['\t', '\n']).unwrap_or(after.len());
-            let id = &after[..id_end];
-            let body_start = after.find('\n').map_or(after.len(), |i| i + 1);
-            let body = &after[body_start..];
-            let body_end = body.find("\n@").map_or(body.len(), |i| i + 1);
-            sections.insert(id, &body[..body_end]);
-            rest = &body[body_end..];
-        }
+        let sections = data::NUMBER_DATA.ids().enumerate().map(|(i, id)| (id, i)).collect();
         Index { sections, parsed: Mutex::new(HashMap::new()), found: Mutex::new(HashMap::new()) }
     })
 }
@@ -413,7 +402,7 @@ pub fn for_locale(tag: &str) -> &'static NumberLocale {
     if let Some(l) = cache.get(id) {
         return l;
     }
-    let body = idx.sections.get(id).copied().unwrap_or("");
+    let body = idx.sections.get(id).map_or("", |&i| data::NUMBER_DATA.body(i));
     let loc: &'static NumberLocale = Box::leak(Box::new(NumberLocale::parse(id, body)));
     cache.insert(id, loc);
     loc

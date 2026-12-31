@@ -9,6 +9,9 @@
 //   (in a scratch folder that already holds the packages of gen_intl_locale_data.js; always
 //   with --no-save, or npm removes the packages it was not asked for)
 //   node tools/gen_intl_datetime_data.js <that folder>/node_modules > src/intl/datetime_data.rs
+//   python3 tools/pack_intl_data.py src/intl/datetime_data.rs
+//   (the packer stores the big tables compressed in src/intl/packed/; `--unpack` puts the
+//   text back into the .rs file for reading or diffing)
 //
 // DATETIME_DATA has one section per locale (`@de`). A section holds the time zone names of
 // the locale, then one block per calendar (`#gregorian`, `#generic`, `#chinese`, ...). The

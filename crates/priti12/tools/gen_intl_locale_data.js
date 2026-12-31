@@ -4,6 +4,9 @@
 //     cldr-numbers-full@48.0.0 cldr-dates-full@48.0.0 cldr-units-full@48.0.0 cldr-misc-full@48.0.0
 //   (in any scratch folder; --legacy-peer-deps if npm complains)
 //   node tools/gen_intl_locale_data.js <that folder>/node_modules > src/intl/locale_data.rs
+//   python3 tools/pack_intl_data.py src/intl/locale_data.rs
+//   (stores the tables of 16 KB or more compressed in src/intl/packed/; `--unpack` puts
+//   the text back)
 //
 // The tables are packed into string literals ("key>value" entries separated by spaces or
 // newlines) and parsed once at first use by `intl::locale_id`. That keeps the Rust source

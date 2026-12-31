@@ -17,6 +17,45 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 36 (Dec 31 2026): Intl data stored compressed
+
+The library carried 7.1 MB of CLDR text uncompressed (the languages thread measured it).
+The biggest tables are now stored LZMA-compressed and unpacked on first use.
+
+| | Round 35 | Round 36 |
+|---|---|---|
+| `runfile` release binary (whole engine) | 19.34 MB | 14.81 MB |
+| packed tables (date/time 2.87 MB, numbers 1.87 MB, display names 0.68 MB, metazones) | 5.45 MB as text | 0.97 MB |
+| empty program | 17.14M instructions | 17.14M |
+| first `Intl.DateTimeFormat(...).format` | 111.6M | 98.5M |
+| first `toLocaleString('de-DE', currency)` | 94.7M | 88.6M |
+| first `Intl.DisplayNames('hi')` | 92.9M | 88.9M |
+| first Thai / Japanese segmentation | 95.9M / 149.6M | 88.1M / 141.7M |
+
+The first calls got cheaper, not dearer: the date/time and number tables are split per
+locale, so the first call unpacks one locale's section (a few KB) instead of indexing the
+whole 2-3 MB text.
+
+How it works:
+- `intl/lzma.rs`: our own LZMA1 decoder (no outside crate), blob format `PLZ1` with the
+  unpacked length and an FNV-1a hash that every unpack checks.
+- `intl/packed.rs`: `PackedStr` (one blob, unpacked on first `get`) and
+  `PackedSections` (`PLZS`: one blob per `@locale` section with an index of ids, so
+  `ids()` costs nothing and `body(i)` unpacks only section `i`).
+- `tools/pack_intl_data.py FILE.rs` rewrites a generated data file in place (the
+  generators' usage lines say to run it); `--unpack FILE.rs` puts the text back for
+  reading or diffing (round-trips byte for byte for `datetime_data.rs`).
+- Not packed, on purpose: the word-break dictionaries (3.2 MB; they are used whole on a
+  script's first segmentation, and unpacking the Chinese/Japanese one took 80 ms) and
+  `LIKELY_SUBTAGS` (read by every first `Intl` call). Collation tables are numeric arrays
+  and stay as they are.
+
+Checks: 432 `Intl` outputs across 80 locales (numbers, compact, currencies, full
+date/time, Islamic calendar, relative time, lists, display names) are byte-identical to
+the Round 35 build; `intl::packed` tests unpack every table and section and check that a
+damaged blob is refused; `source_hygiene_test` checks that the invisible marks (ZWNJ,
+LRM, ALM) survive packing.
+
 ## Round 35 (Dec 31 2026): call overhead and property reads
 
 Instruction counts under callgrind (Round 34 build vs Round 35 build, same machine):

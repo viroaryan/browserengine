@@ -13,25 +13,26 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::locale_data as data;
+use super::packed::PackedStr;
 
-const TABLES: &[(&str, &str)] = &[
-    ("en", data::DISPLAY_NAMES_EN),
-    ("hi", data::DISPLAY_NAMES_HI),
-    ("bn", data::DISPLAY_NAMES_BN),
-    ("ta", data::DISPLAY_NAMES_TA),
-    ("te", data::DISPLAY_NAMES_TE),
-    ("mr", data::DISPLAY_NAMES_MR),
-    ("gu", data::DISPLAY_NAMES_GU),
-    ("kn", data::DISPLAY_NAMES_KN),
-    ("ml", data::DISPLAY_NAMES_ML),
-    ("pa", data::DISPLAY_NAMES_PA),
-    ("fr", data::DISPLAY_NAMES_FR),
-    ("de", data::DISPLAY_NAMES_DE),
-    ("es", data::DISPLAY_NAMES_ES),
-    ("ja", data::DISPLAY_NAMES_JA),
-    ("zh", data::DISPLAY_NAMES_ZH),
-    ("ar", data::DISPLAY_NAMES_AR),
-    ("ru", data::DISPLAY_NAMES_RU),
+static TABLES: &[(&str, &PackedStr)] = &[
+    ("en", &data::DISPLAY_NAMES_EN),
+    ("hi", &data::DISPLAY_NAMES_HI),
+    ("bn", &data::DISPLAY_NAMES_BN),
+    ("ta", &data::DISPLAY_NAMES_TA),
+    ("te", &data::DISPLAY_NAMES_TE),
+    ("mr", &data::DISPLAY_NAMES_MR),
+    ("gu", &data::DISPLAY_NAMES_GU),
+    ("kn", &data::DISPLAY_NAMES_KN),
+    ("ml", &data::DISPLAY_NAMES_ML),
+    ("pa", &data::DISPLAY_NAMES_PA),
+    ("fr", &data::DISPLAY_NAMES_FR),
+    ("de", &data::DISPLAY_NAMES_DE),
+    ("es", &data::DISPLAY_NAMES_ES),
+    ("ja", &data::DISPLAY_NAMES_JA),
+    ("zh", &data::DISPLAY_NAMES_ZH),
+    ("ar", &data::DISPLAY_NAMES_AR),
+    ("ru", &data::DISPLAY_NAMES_RU),
 ];
 
 type Table = HashMap<&'static str, &'static str>;
@@ -44,7 +45,7 @@ fn table_for(language: &str) -> &'static Table {
     static PARSED: OnceLock<Vec<OnceLock<Table>>> = OnceLock::new();
     let cells = PARSED.get_or_init(|| TABLES.iter().map(|_| OnceLock::new()).collect());
     let i = TABLES.iter().position(|(l, _)| *l == language).unwrap_or(0);
-    cells[i].get_or_init(|| parse(TABLES[i].1))
+    cells[i].get_or_init(|| parse(TABLES[i].1.get()))
 }
 
 /// Whether `language` has display names of its own (otherwise English is used).
