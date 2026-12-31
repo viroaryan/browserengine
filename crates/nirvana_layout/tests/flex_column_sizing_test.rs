@@ -1,7 +1,8 @@
 //! Column flex containers and wrapped atomic inlines: a shrink-to-fit column flexbox
 //! is as wide as its widest item (items stack, they do not sit on one line), a growing
 //! column honours its items' min and max heights, and an inline-block that wraps starts
-//! its line where the line above ends. Also XHTML documents parsed as XML.
+//! its line where the line above ends. Also XHTML documents parsed as XML, and table
+//! columns with percentage widths.
 
 use nirvana_core::geometry::Size;
 use nirvana_dom::DomTree;
@@ -83,4 +84,15 @@ fn xhtml_empty_element_tags_lay_out_as_separate_boxes() {
     let b = border_box(&dom, &root, "b");
     assert!((a.width() - 10.0).abs() < 0.6 && (b.width() - 50.0).abs() < 0.6, "{a:?} {b:?}");
     assert!((b.x() - a.right()).abs() < 0.6, "b follows a in the row");
+}
+
+#[test]
+fn a_percentage_column_keeps_its_share_beside_a_spanning_cell() {
+    let (dom, root) = layout(
+        r#"<!DOCTYPE html><body style="margin:0"><table style="border-collapse:collapse; width:400px">
+        <tr><td id=a style="width:90%; padding:0; border:1px solid"><div style="height:20px"></div></td><td style="padding:0; border:1px solid"></td></tr>
+        <tr><td colspan=2 style="white-space:nowrap; padding:0; border:1px solid">Lorem ipsum dolor sit amet</td></tr></table>"#,
+    );
+    let a = border_box(&dom, &root, "a").width();
+    assert!((a - 360.0).abs() < 1.5, "90% of a 400px table: {a}");
 }

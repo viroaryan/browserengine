@@ -612,9 +612,9 @@ fn compute_table_col_widths(
     table_w: f32,
     style_tree: &StyleTree,
 ) -> Vec<f32> {
-    let (col_min, col_max, col_explicit) =
+    let (col_min, col_max, col_explicit, col_pct) =
         table_column_extents(table_children, col_defs, cols, table_w, style_tree);
-    distribute_table_columns(col_min, col_max, col_explicit, cols, table_w)
+    distribute_with_percent_columns(col_min, col_max, col_explicit, &col_pct, table_w)
 }
 
 /// Number of columns in a table: the widest row, counting `colspan`.
@@ -633,7 +633,7 @@ pub(crate) fn table_intrinsic_width(
     let cols = table_column_count(table_children).max(defined_columns(&table.column_widths));
     let (hs, _) = table_spacing(table, style_tree);
     let spacing = if has_table_rows(table_children) { hs * (cols as f32 + 1.0) } else { 0.0 };
-    let (col_min, col_max, _) =
+    let (col_min, col_max, _, _) =
         table_column_extents(table_children, &table.column_widths, cols, (avail - spacing).max(0.0), style_tree);
     let mut out = IntrinsicWidth {
         min_content: col_min.iter().sum::<f32>() + spacing,
@@ -668,16 +668,19 @@ fn table_column_extents(
     cols: usize,
     table_w: f32,
     style_tree: &StyleTree,
-) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
+) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>, Vec<bool>) {
     let mut col_min = vec![0.0f32; cols];
     let mut col_max = vec![0.0f32; cols];
     let mut col_explicit: Vec<Option<f32>> = vec![None; cols];
+    // Which explicit widths are percentages of the table.
+    let mut col_pct = vec![false; cols];
     let mut spanned_cells: Vec<(usize, usize, IntrinsicWidth)> = Vec::new();
     // A `<col>` width works like a cell width in that column.
     for (i, def) in col_defs.iter().take(cols).enumerate() {
         if let Some(w) = resolve_optional_length(def, table_w).filter(|w| w.is_finite() && *w > 0.0) {
             let w = w.min(table_w.max(0.0));
             col_explicit[i] = Some(w);
+            col_pct[i] = matches!(def, Length::Percent(_));
             col_max[i] = col_max[i].max(w);
         }
     }
@@ -716,8 +719,9 @@ fn table_column_extents(
                     // `max-width` limits a cell's width as for any box.
                     let w = resolve_optional_length(&style.max_width, table_w).map_or(w, |m| w.min(m.max(0.0)));
                     // A column holds the cell's border box, so a content-box width grows by
-                    // the cell's padding and borders.
-                    let w = if style.box_sizing_border_box {
+                    // the cell's padding and borders. A percentage names the column's share
+                    // of the table, chrome included, as other engines lay it out.
+                    let w = if style.box_sizing_border_box || matches!(style.width, Length::Percent(_)) {
                         w
                     } else {
                         w + resolve_px_nonneg(&style.padding_left, table_w)
@@ -727,6 +731,7 @@ fn table_column_extents(
                     };
                     let clamped = css_clamp_size(w, min_w.unwrap_or(16.0), table_w);
                     col_explicit[col_idx] = Some(col_explicit[col_idx].map_or(clamped, |p| p.max(clamped)));
+                    col_pct[col_idx] |= matches!(style.width, Length::Percent(_));
                     col_min[col_idx] = col_min[col_idx].max(intr.min_content.min(clamped));
                     col_max[col_idx] = col_max[col_idx].max(clamped);
                     col_idx += span;
@@ -755,25 +760,34 @@ fn table_column_extents(
         }
     }
 
-    // Pass 2: distribute colspan > 1 requirements across spanned columns
+    // Pass 2: distribute colspan > 1 requirements across spanned columns. A column with
+    // a width already covers that much of the span, and what the span still needs goes
+    // to its columns without a width first (CSS Tables 3 §3.9.3): a spanning line of text
+    // over a `width: 90%` column and an auto one widens the auto column, not both.
     for (start, span, intr) in spanned_cells {
         let end = (start + span).min(cols);
         if end <= start {
             continue;
         }
-        let span_min: f32 = col_min[start..end].iter().sum();
+        let free: Vec<usize> = (start..end).filter(|&i| col_explicit[i].is_none()).collect();
+        let targets: Vec<usize> = if free.is_empty() { (start..end).collect() } else { free };
+        let spread = |need: f32, cur: &mut [f32], weights: &[f32]| {
+            let wsum: f32 = targets.iter().map(|&i| weights[i]).sum();
+            for &i in &targets {
+                let share = if wsum > 0.0 { weights[i] / wsum } else { 1.0 / targets.len() as f32 };
+                cur[i] += need * share;
+            }
+        };
+        let covered = |v: &[f32], i: usize| v[i].max(col_explicit[i].unwrap_or(0.0));
+        let span_min: f32 = (start..end).map(|i| covered(&col_min, i)).sum();
         if intr.min_content > span_min {
-            let add = (intr.min_content - span_min) / (end - start) as f32;
-            for c in &mut col_min[start..end] {
-                *c += add;
-            }
+            let weights = col_max.clone();
+            spread(intr.min_content - span_min, &mut col_min, &weights);
         }
-        let span_max: f32 = col_max[start..end].iter().sum();
+        let span_max: f32 = (start..end).map(|i| covered(&col_max, i)).sum();
         if intr.max_content > span_max {
-            let add = (intr.max_content - span_max) / (end - start) as f32;
-            for c in &mut col_max[start..end] {
-                *c += add;
-            }
+            let weights = col_max.clone();
+            spread(intr.max_content - span_max, &mut col_max, &weights);
         }
     }
 
@@ -783,7 +797,50 @@ fn table_column_extents(
         }
     }
 
-    (col_min, col_max, col_explicit)
+    (col_min, col_max, col_explicit, col_pct)
+}
+
+/// Columns with a percentage width take that share of the table first (at least their
+/// minimum), and the other columns share what is left (CSS Tables 3 §3.9.3). When the
+/// percentages leave too little for the rest, every column falls back to the min/max
+/// distribution.
+fn distribute_with_percent_columns(
+    col_min: Vec<f32>,
+    col_max: Vec<f32>,
+    col_explicit: Vec<Option<f32>>,
+    col_pct: &[bool],
+    table_w: f32,
+) -> Vec<f32> {
+    let cols = col_min.len();
+    if !col_pct.iter().any(|p| *p) {
+        return distribute_table_columns(col_min, col_max, col_explicit, cols, table_w);
+    }
+    let pct_w: Vec<f32> = (0..cols)
+        .map(|i| if col_pct[i] { col_explicit[i].unwrap_or(0.0).max(col_min[i]) } else { 0.0 })
+        .collect();
+    let pct_sum: f32 = pct_w.iter().sum();
+    let rest: Vec<usize> = (0..cols).filter(|&i| !col_pct[i]).collect();
+    let rest_min: f32 = rest.iter().map(|&i| col_min[i]).sum();
+    if pct_sum + rest_min > table_w + 0.01 || pct_sum <= 0.0 {
+        return distribute_table_columns(col_min, col_max, col_explicit, cols, table_w);
+    }
+    let mut out = pct_w.clone();
+    if rest.is_empty() {
+        // Percentages that fall short of the table grow in proportion.
+        let scale = table_w / pct_sum;
+        return out.into_iter().map(|w| w * scale).collect();
+    }
+    let sub = distribute_table_columns(
+        rest.iter().map(|&i| col_min[i]).collect(),
+        rest.iter().map(|&i| col_max[i]).collect(),
+        rest.iter().map(|&i| col_explicit[i]).collect(),
+        rest.len(),
+        table_w - pct_sum,
+    );
+    for (k, &i) in rest.iter().enumerate() {
+        out[i] = sub[k];
+    }
+    out
 }
 
 fn distribute_table_columns(
