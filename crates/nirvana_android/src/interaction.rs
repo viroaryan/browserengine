@@ -352,6 +352,8 @@ fn collect_form_controls(
                                 .or_else(|| input_buffers.get(&child).map(|b| b.0.clone()))
                                 .or_else(|| dom.get_attribute(child, "value").map(String::from))
                                 .unwrap_or_default();
+                            // Sent as the page reads it: sanitized for the input's type.
+                            let val = nirvana_html::sanitized_input_value(dom, child, &val);
                             out.push((name.to_string(), text(val)));
                         }
                     }
@@ -384,6 +386,80 @@ fn option_value(dom: &DomTree, option: NodeId) -> String {
     dom.get_attribute(option, "value")
         .map(String::from)
         .unwrap_or_else(|| nirvana_js::dom::collect_text_content(dom, option).trim().to_string())
+}
+
+/// The picker kind of an enabled, editable date, time or colour input: `date`, `time`,
+/// `datetime-local`, `month`, `week` or `color`.
+pub fn value_picker_kind(dom: &DomTree, node: NodeId) -> Option<&'static str> {
+    if !dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+        || dom.get_attribute(node, "disabled").is_some()
+        || dom.get_attribute(node, "readonly").is_some()
+    {
+        return None;
+    }
+    let kind = match dom.get_attribute(node, "type")?.trim().to_ascii_lowercase().as_str() {
+        "date" => "date",
+        "time" => "time",
+        "datetime-local" => "datetime-local",
+        "month" => "month",
+        "week" => "week",
+        "color" => "color",
+        _ => return None,
+    };
+    let mut up = dom.parent(node);
+    while let Some(id) = up {
+        if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("fieldset")) && dom.get_attribute(id, "disabled").is_some() {
+            return None;
+        }
+        up = dom.parent(id);
+    }
+    Some(kind)
+}
+
+/// What the app's picker needs for a date, time or colour input, as JSON:
+/// `{"type","value","min","max","step"}` (the current value, empty when unset).
+pub fn value_picker_json(dom: &DomTree, input: NodeId, kind: &str) -> String {
+    let attr = |n: &str| dom.get_attribute(input, n).unwrap_or("").trim().to_string();
+    let value = nirvana_html::sanitized_input_value(dom, input, &dom.control_value(input).unwrap_or_default());
+    let mut out = String::from("{\"type\":");
+    push_json_str(&mut out, kind);
+    for (k, v) in [("value", value), ("min", attr("min")), ("max", attr("max")), ("step", attr("step"))] {
+        out.push_str(&format!(",\"{k}\":"));
+        push_json_str(&mut out, &v);
+    }
+    out.push('}');
+    out
+}
+
+/// A value the picker gave, checked against the input type's format (HTML value
+/// sanitization): `None` when it does not fit. Colours come back in lower case.
+pub fn sanitize_picked_value(kind: &str, v: &str) -> Option<String> {
+    let v = v.trim();
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let num = |s: &str| s.parse::<u32>().ok();
+    let date_ok = |s: &str| {
+        let p: Vec<&str> = s.split('-').collect();
+        p.len() == 3 && p[0].len() >= 4 && p[0].bytes().all(|b| b.is_ascii_digit()) && digits(p[1], 2) && digits(p[2], 2)
+            && (1..=12).contains(&num(p[1]).unwrap_or(0)) && (1..=31).contains(&num(p[2]).unwrap_or(0))
+    };
+    let time_ok = |s: &str| {
+        let p: Vec<&str> = s.split(':').collect();
+        (p.len() == 2 || p.len() == 3) && digits(p[0], 2) && digits(p[1], 2) && num(p[0]).unwrap_or(99) < 24 && num(p[1]).unwrap_or(99) < 60
+            && (p.len() == 2 || {
+                let (sec, frac) = p[2].split_once('.').unwrap_or((p[2], "0"));
+                digits(sec, 2) && num(sec).unwrap_or(99) < 60 && frac.bytes().all(|b| b.is_ascii_digit())
+            })
+    };
+    let ok = match kind {
+        "date" => date_ok(v),
+        "time" => time_ok(v),
+        "datetime-local" => v.split_once('T').is_some_and(|(d, t)| date_ok(d) && time_ok(t)),
+        "month" => v.split_once('-').is_some_and(|(y, m)| y.len() >= 4 && y.bytes().all(|b| b.is_ascii_digit()) && digits(m, 2) && (1..=12).contains(&num(m).unwrap_or(0))),
+        "week" => v.split_once("-W").is_some_and(|(y, w)| y.len() >= 4 && y.bytes().all(|b| b.is_ascii_digit()) && digits(w, 2) && (1..=53).contains(&num(w).unwrap_or(0))),
+        "color" => v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+        _ => false,
+    };
+    ok.then(|| if kind == "color" { v.to_ascii_lowercase() } else { v.to_string() })
 }
 
 /// An `<input type=file>` that can take files (not disabled, also through a fieldset).

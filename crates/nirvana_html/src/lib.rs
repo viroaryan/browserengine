@@ -33,7 +33,8 @@ pub use forms_custom_elements::{
     SubmissionMethod, SubmissionRequest, SubmitterInfo, UserInteractedTracker, ValidationLocale,
     ValidationMessage, ValidationMessageContext, ValidationReport, ValidityFlag, ValidityState,
     is_reserved_custom_element_name, is_valid_custom_element_name, is_valid_whatwg_email,
-    is_valid_whatwg_email_list, is_valid_whatwg_url,
+    is_valid_whatwg_email_list, is_valid_whatwg_url, input_type_has_value_as_number, input_value_as_number,
+    input_value_from_number, sanitized_input_value, step_input_value,
 };
 pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
 pub use parallel_preload::{

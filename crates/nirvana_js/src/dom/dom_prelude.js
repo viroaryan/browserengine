@@ -1549,6 +1549,9 @@
     else if (t === 'radio') s.valueMissing = radioGroupRequired(el) && !radioGroupChecked(el);
     else if (t === 'file') s.valueMissing = req && !(el.files && el.files.length);
     else if (tag !== 'button' && t !== 'range' && t !== 'color') s.valueMissing = req && v === '';
+    // A number field holding text that isn't a number reads as "" but is bad input.
+    if (t === 'number' && tag === 'input' && v === '' && typeof g.__nirvanaRawValue === 'function' &&
+      String(g.__nirvanaRawValue(el)).trim() !== '') s.badInput = true;
     if (v !== '' && tag === 'input') {
       if (t === 'email') {
         var parts = el.hasAttribute('multiple') ? v.split(',').map(function (p) { return p.trim(); }) : [v];
@@ -1627,7 +1630,7 @@
     return false;
   }
   function formControls(form) {
-    var out = [], els = form.elements;
+    var out = [], els = formEls(form);
     for (var i = 0; i < els.length; i++) out.push(els[i]);
     return out;
   }
@@ -1736,16 +1739,56 @@
   }
   def(tagProtos.input, 'showPicker', function () {
     showPickerChecks(this);
-    if (String(this.type) === 'file') requestFileChooser(this);
+    var t = String(this.type);
+    if (t === 'file') requestFileChooser(this);
+    else if (/^(date|time|datetime-local|month|week|color)$/.test(t) && typeof g.__nirvanaRequestValuePicker === 'function') g.__nirvanaRequestValuePicker(this);
   });
   getter(tagProtos.input, 'files', function () { return String(this.type) === 'file' ? fileListOf(this) : null; }, function () {});
+  // valueAsNumber / valueAsDate / stepUp / stepDown (HTML §4.10.5.4), computed natively.
+  if (typeof g.__nirvanaValueAsNumber === 'function') {
+    getter(tagProtos.input, 'valueAsNumber', function () { return g.__nirvanaValueAsNumber(this); },
+      function (n) { g.__nirvanaSetValueAsNumber(this, Number(n)); });
+    var DATE_TYPES = /^(date|month|week|time)$/;
+    getter(tagProtos.input, 'valueAsDate', function () {
+      var t = String(this.type);
+      if (!DATE_TYPES.test(t)) return null;
+      var n = g.__nirvanaValueAsNumber(this);
+      if (n !== n) return null;
+      if (t === 'month') return new Date(Date.UTC(1970 + Math.floor(n / 12), ((n % 12) + 12) % 12, 1));
+      return new Date(n);
+    }, function (d) {
+      var t = String(this.type);
+      if (!DATE_TYPES.test(t)) throw new g.DOMException('This input element does not support Date values.', 'InvalidStateError');
+      if (d === null) { this.value = ''; return; }
+      if (!(d instanceof Date)) throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
+      var ms = d.getTime();
+      if (ms !== ms) { this.value = ''; return; }
+      if (t === 'month') ms = (d.getUTCFullYear() - 1970) * 12 + d.getUTCMonth();
+      else if (t === 'time') ms = ((ms % 86400000) + 86400000) % 86400000;
+      g.__nirvanaSetValueAsNumber(this, ms);
+    });
+    def(tagProtos.input, 'stepUp', function (n) { g.__nirvanaStepInput(this, n === undefined ? 1 : Number(n)); });
+    def(tagProtos.input, 'stepDown', function (n) { g.__nirvanaStepInput(this, -(n === undefined ? 1 : Number(n))); });
+  }
   def(tagProtos.select, 'showPicker', function () {
     showPickerChecks(this);
     if (typeof g.__nirvanaRequestSelectPicker === 'function') g.__nirvanaRequestSelectPicker(this);
   });
   var FormP = tagProtos.form, SelP = tagProtos.select, DlgP = tagProtos.dialog;
+  var LISTED = 'input,select,textarea,button,fieldset,output,object';
   getter(FormP, 'elements', function () {
-    var list = this.querySelectorAll('input,select,textarea,button,fieldset,output,object');
+    var list = this.querySelectorAll(LISTED), form = this;
+    // Controls outside the form that name it with form="id" belong to it too (tree order);
+    // those inside that name another form do not.
+    var doc = this.ownerDocument, outside = this.id && doc && doc.querySelectorAll('[form]');
+    if ((outside && outside.length) || this.querySelector('[form]')) {
+      var all = doc ? doc.querySelectorAll(LISTED) : list, picked = [];
+      for (var k = 0; k < all.length; k++) {
+        var c = all[k], fa = c.getAttribute('form');
+        if (fa !== null ? (form.id !== '' && fa === form.id) : (c.closest && c.closest('form') === form)) picked.push(c);
+      }
+      list = picked;
+    }
     // HTMLFormControlsCollection: `namedItem(name)` and `elements.name` find a control by id or name.
     if (list && typeof list.namedItem !== 'function') {
       Object.defineProperty(list, 'namedItem', { value: function (n) {
@@ -1759,7 +1802,73 @@
     }
     return list;
   });
-  getter(FormP, 'length', function () { return this.elements.length; });
+  var formElementsDesc = Object.getOwnPropertyDescriptor(FormP, 'elements');
+  var formElementsGet = formElementsDesc && formElementsDesc.get ? formElementsDesc.get : function () { return this.elements; };
+  function formEls(form) { return formElementsGet.call(form); }
+  getter(FormP, 'length', function () { return formEls(this).length; });
+  // Named properties of a form (HTML §4.10.3): `form.email` is the control with that id or
+  // name, a RadioNodeList when several share it. They hide the prototype's members, as in
+  // browsers (a field named "submit" hides form.submit). The engine passes each form's
+  // names after the tree changes; lookups are live.
+  var formNamesOf = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function formNamedItem(form, name) {
+    var els = formEls(form), hits = [];
+    for (var i = 0; i < els.length; i++) {
+      var e = els[i];
+      if (e.id === name || e.getAttribute('name') === name) {
+        if (!(e.tagName === 'INPUT' && String(e.getAttribute('type') || '').toLowerCase() === 'image')) hits.push(e);
+      }
+    }
+    if (hits.length === 0) return undefined;
+    if (hits.length === 1) return hits[0];
+    var list = hits.slice();
+    Object.defineProperty(list, 'item', { value: function (k) { return list[k] || null; } });
+    Object.defineProperty(list, 'value', {
+      get: function () {
+        for (var j = 0; j < list.length; j++) {
+          var r = list[j];
+          if (r.tagName === 'INPUT' && String(r.type) === 'radio' && r.checked) return r.getAttribute('value') === null ? 'on' : r.value;
+        }
+        return '';
+      },
+      set: function (v) {
+        for (var j = 0; j < list.length; j++) {
+          var r = list[j];
+          if (r.tagName === 'INPUT' && String(r.type) === 'radio' && (r.getAttribute('value') === null ? 'on' : r.value) === String(v)) { r.checked = true; return; }
+        }
+      }
+    });
+    return list;
+  }
+  if (formNamesOf) Object.defineProperty(g, '__nirvanaFormNamesApply', {
+    value: function (form, names) {
+      var old = formNamesOf.get(form) || [];
+      for (var i = 0; i < old.length; i++) {
+        if (names.indexOf(old[i]) < 0) {
+          var d = Object.getOwnPropertyDescriptor(form, old[i]);
+          if (d && d.get && d.get.__nirvanaFormNamed) delete form[old[i]];
+        }
+      }
+      var mine = [];
+      names.forEach(function (n) {
+        var d = Object.getOwnPropertyDescriptor(form, n);
+        // An own property the page set (or a native one) wins; a past name of ours is kept.
+        if (d && !(d.get && d.get.__nirvanaFormNamed)) return;
+        if (/^\d+$/.test(n)) return;
+        mine.push(n);
+        if (d) return;
+        var get = function () { return formNamedItem(this, n); };
+        get.__nirvanaFormNamed = true;
+        Object.defineProperty(form, n, {
+          get: get,
+          set: function (v) { Object.defineProperty(this, n, { value: v, writable: true, configurable: true, enumerable: true }); },
+          configurable: true, enumerable: false
+        });
+      });
+      formNamesOf.set(form, mine);
+    },
+    configurable: false, enumerable: false, writable: false
+  });
   // The form data set (HTML "constructing the entry list"), as [name, value] pairs.
   function formEntries(form, submitter) {
     var out = [];
@@ -1773,7 +1882,7 @@
       if (g.FormData && fv instanceof g.FormData) { fv.forEach(function (v, k) { out.push([k, String(v)]); }); continue; }
       if (fname) out.push([fname, String(fv)]);
     }
-    var els = form.elements;
+    var els = formEls(form);
     for (var i = 0; i < els.length; i++) {
       var el = els[i], tag = el.tagName.toLowerCase();
       var name = el.getAttribute('name');

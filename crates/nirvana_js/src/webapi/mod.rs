@@ -1208,12 +1208,29 @@ const WEBAPI_SHIM: &str = r#"
             };
         }
         if (typeof g.URLSearchParams === 'undefined') {
+            // application/x-www-form-urlencoded parsing: '+' is a space, and a '%' that
+            // doesn't start a valid UTF-8 escape stays as it is instead of throwing.
+            var urlFormDecode = function (str) {
+                str = str.replace(/\+/g, ' ');
+                try { return decodeURIComponent(str); } catch (e) {
+                    return str.replace(/(?:%[0-9A-Fa-f]{2})+/g, function (run) {
+                        try { return decodeURIComponent(run); } catch (e2) { return run; }
+                    });
+                }
+            };
             g.URLSearchParams = function URLSearchParams(init) {
                 this._entries = [];
                 if (init instanceof g.URLSearchParams) {
                     for (var j = 0; j < init._entries.length; j++) this._entries.push([init._entries[j][0], init._entries[j][1]]);
-                } else if (Array.isArray(init)) {
-                    for (var a = 0; a < init.length; a++) if (init[a] && init[a].length >= 2) this._entries.push([String(init[a][0]), String(init[a][1])]);
+                } else if (init && (typeof init === 'object' || typeof init === 'function') && typeof Symbol === 'function' && typeof init[Symbol.iterator] === 'function') {
+                    // A sequence of [name, value] pairs: an array, a FormData, a Map, a
+                    // URLSearchParams from another realm... (URL Standard: each pair has 2 items).
+                    var it = init[Symbol.iterator](), step;
+                    while (!(step = it.next()).done) {
+                        var pair = Array.prototype.slice.call(step.value);
+                        if (pair.length !== 2) throw new TypeError("Failed to construct 'URLSearchParams': The provided value cannot be converted to a sequence.");
+                        this._entries.push([String(pair[0]), String(pair[1])]);
+                    }
                 } else if (init && typeof init === 'object') {
                     var ks = Object.keys(init);
                     for (var b = 0; b < ks.length; b++) this._entries.push([ks[b], String(init[ks[b]])]);
@@ -1224,8 +1241,8 @@ const WEBAPI_SHIM: &str = r#"
                         for (var i = 0; i < parts.length; i++) {
                             if (!parts[i]) continue;
                             var eq = parts[i].indexOf('=');
-                            var k = eq >= 0 ? decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')) : decodeURIComponent(parts[i].replace(/\+/g, ' '));
-                            var v = eq >= 0 ? decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' ')) : '';
+                            var k = eq >= 0 ? urlFormDecode(parts[i].slice(0, eq)) : urlFormDecode(parts[i]);
+                            var v = eq >= 0 ? urlFormDecode(parts[i].slice(eq + 1)) : '';
                             this._entries.push([k, v]);
                         }
                     }

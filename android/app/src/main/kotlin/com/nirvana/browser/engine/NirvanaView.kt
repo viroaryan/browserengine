@@ -718,6 +718,23 @@ class NirvanaView @JvmOverloads constructor(
                     if (chooser != null) chooser(fileRequest) else deliverChosenFiles(null)
                     return true
                 }
+                val valueRequest = synchronized(engineLock) { _engine?.takeValuePicker() }
+                if (valueRequest != null) {
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    ValuePicker.show(
+                        context,
+                        valueRequest,
+                        onPick = { v ->
+                            synchronized(engineLock) {
+                                val eng = _engine
+                                if (eng != null && eng.choosePickerValue(v)) drawFrameLocked(eng)
+                            }
+                            nudgeLoop()
+                        },
+                        onCancel = { synchronized(engineLock) { _engine?.cancelValuePicker() } },
+                    )
+                    return true
+                }
                 val picker = synchronized(engineLock) { _engine?.takeSelectPicker() }
                 if (picker != null) {
                     imm?.hideSoftInputFromWindow(windowToken, 0)

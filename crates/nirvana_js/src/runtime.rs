@@ -539,6 +539,12 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.file_chooser_request.take())
     }
 
+    /// The date, time or colour input whose `showPicker()` the page called since the
+    /// last call.
+    pub fn take_value_picker_request(&self) -> Option<NodeId> {
+        self.dom_handle.as_ref().and_then(|h| h.value_picker_request.take())
+    }
+
     /// The `<select>` whose `showPicker()` the page called since the last call.
     pub fn take_select_picker_request(&self) -> Option<NodeId> {
         self.dom_handle.as_ref().and_then(|h| h.select_picker_request.take())

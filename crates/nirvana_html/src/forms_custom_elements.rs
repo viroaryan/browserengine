@@ -499,6 +499,71 @@ pub fn sanitize_input_value(input_type: InputType, raw: &str) -> String {
     }
 }
 
+/// The value an `<input>` shows to script and submits: the stored `raw` value run through
+/// its type's value sanitization, with a range clamped to `min`/`max` and aligned to `step`.
+pub fn sanitized_input_value(tree: &DomTree, input: NodeId, raw: &str) -> String {
+    let ty = InputType::from_attr(tree.get_attribute(input, "type"));
+    if ty == InputType::Range {
+        return DateTimeColorParser::sanitize_range_value(
+            raw,
+            tree.get_attribute(input, "min"),
+            tree.get_attribute(input, "max"),
+            tree.get_attribute(input, "step"),
+        );
+    }
+    sanitize_input_value(ty, raw)
+}
+
+/// Milliseconds from 1970-01-01 UTC to the Monday of `1970-W01` (1969-12-29): the offset
+/// between `week` values' internal step units and `valueAsNumber`.
+const WEEK_EPOCH_OFFSET_MS: i64 = 259_200_000;
+
+/// `valueAsNumber` of an `<input>` (WHATWG HTML §4.10.5.4): ms for `date`, `week`, `time` and
+/// `datetime-local`, months for `month`, the number for `number` and `range`. `None` (NaN)
+/// for an empty or invalid value or another type.
+pub fn input_value_as_number(ty: InputType, value: &str) -> Option<f64> {
+    let d = DateTimeColorParser::value_to_decimal(ty, value)?.to_f64();
+    Some(if ty == InputType::Week { d - WEEK_EPOCH_OFFSET_MS as f64 } else { d })
+}
+
+/// The value string for setting `valueAsNumber` to `n` on an input of type `ty`; `None`
+/// when `n` is not finite. Fractions of a day, month or minute are dropped as the type
+/// requires.
+pub fn input_value_from_number(ty: InputType, n: f64) -> Option<String> {
+    if !n.is_finite() {
+        return None;
+    }
+    let internal = if ty == InputType::Week { n + WEEK_EPOCH_OFFSET_MS as f64 } else { n };
+    let d = match ty {
+        InputType::Number | InputType::Range => ExactDecimal::parse_html(&format!("{internal}")).ok()?,
+        _ => ExactDecimal::from_i128(internal.floor() as i128),
+    };
+    DateTimeColorParser::decimal_to_value(ty, d)
+}
+
+/// Whether `valueAsNumber` applies to an input type (others throw InvalidStateError on set).
+pub fn input_type_has_value_as_number(ty: InputType) -> bool {
+    matches!(
+        ty,
+        InputType::Date
+            | InputType::Month
+            | InputType::Week
+            | InputType::Time
+            | InputType::DatetimeLocal
+            | InputType::Number
+            | InputType::Range
+    )
+}
+
+/// `stepUp(n)` (negative `n` steps down) on an input in `tree`, using its `min`, `max`,
+/// `step` and default value: the new value, or the error that `stepUp` throws.
+pub fn step_input_value(tree: &DomTree, input: NodeId, current: &str, n: i64) -> Result<String, StepError> {
+    let mut spec = InputConstraintSpec::from_dom(tree, input)
+        .ok_or_else(|| StepError::InvalidStateError("element is not an <input> control".into()))?;
+    spec.value = current.to_string();
+    spec.step_up(n)
+}
+
 /// Parses a WHATWG HTML floating-point number string (`-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?`),
 /// rejecting `NaN`, `Infinity`, leading `+`? Wait: WHATWG §2.4.4.3 rejects leading `+` and whitespace-padded
 /// strings unless trimmed prior to call, and requires finite `f64`.
