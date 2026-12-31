@@ -193,6 +193,38 @@ everything the list reads (images, form state, selection, element scroll).
 Results (warm, median of 7, Rust server for both): subresources news 29 -> 13 ms, shop
 35 -> 20 ms, feed 21 -> 10 ms; first paint of those three pages 192 -> 156 ms (-19%).
 
+## Round 8 (Dec 31): painting
+
+Measured with the new `examples/raster_bench.rs` (one loaded page, the whole 1080 x 2400
+viewport at 2.75x painted 40 times from a dropped framebuffer, `RAYON_NUM_THREADS=1`), and
+with callgrind on a debug-line build of `nirvana_gfx` to find the hot lines.
+
+- `draw_image`: the bilinear loop indexed bytes with bounds checks per channel and tested
+  rounded clips per pixel. It now runs over `[u8; 4]` slices, handles the pixels beside a
+  rounded clip's inside run separately, and blends each source row pair vertically once
+  per output row (the four-tap sum regrouped, so the same integers). 59% fewer
+  instructions. Test: `draw_image_matches_the_per_pixel_reference` (300 random cases
+  against the old code: scales, clips, rounded clips, translucent images and canvases).
+- `fill_row_span`: opaque spans are one `fill` of `[u8; 4]` (vectorised), not a copy per
+  pixel: fills went from 1.6B to 0.33B instructions on news.
+- `shadow::paint_rows`: rows of an outer shadow beside a box accumulated and tested every
+  column of the box although the covered middle is skipped; only the columns left and
+  right of it are worked out now (box-shadow 2.9B -> 1.4B instructions on news).
+- `draw_rounded_borders`: on rows clear of every corner arc the pixels inside the inner
+  box are skipped whatever the inner radii; before, the inner radius columns of every row
+  of a tall rounded card were tested pixel by pixel (feed: 59M coverage tests over 40
+  frames). Pinned by `rounded_borders_match_per_pixel_coverage`, which fails if the band
+  ignores the inner radii or the skipped columns reach past the inner edge.
+- Layer compositing and backdrop filters test rounded clips through `RoundedClipRows`
+  (each row's inside run, exact test only beside it) instead of per pixel.
+
+Results (one core, best of 40 frames): feed 56.8 -> 19.8 ms, news 29.9 -> 18.4 ms, shop
+9.2 -> 6.8 ms, docs 9.1 -> 7.2 ms, wiki 8.6 -> 5.5 ms.
+
+Measuring note: under callgrind a page load is slow enough that the 2.5 s subresource
+budget cuts images off, so compare whole-load callgrind runs only when the image count
+matches; `raster_bench` instruction counts are also only comparable at equal loads.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

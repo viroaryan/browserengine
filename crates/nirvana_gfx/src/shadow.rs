@@ -316,23 +316,33 @@ pub fn paint_rows(g: &ShadowGeometry, px0: i32, py0: i32, px1: i32, py1: i32, mu
         if active.is_empty() && !g.inset {
             continue;
         }
-        values.fill(0.0);
-        for &t in &active {
-            let w = weights[t];
-            for (v, h) in values.iter_mut().zip(&hx[t * cols..(t + 1) * cols]) {
-                *v += w * h;
-            }
-        }
-        for (i, &v) in values.iter().enumerate() {
-            let px = px0 + i as i32;
-            if px >= skip0 && px < skip1 {
+        // Only the columns left and right of the covered middle are worked out: across a
+        // wide box that middle is nearly the whole row.
+        let (mid0, mid1) = if skip0 < skip1 {
+            ((skip0.clamp(px0, px1) - px0) as usize, (skip1.clamp(px0, px1) - px0) as usize)
+        } else {
+            (cols, cols)
+        };
+        for range in [0..mid0, mid1.max(mid0)..cols] {
+            if range.is_empty() {
                 continue;
             }
-            let v = v.clamp(0.0, 1.0);
-            let cov = rounded_rect_coverage_radii(cx0, cy0, cx1, cy1, &g.clip_radii, px as f32 + 0.5, cy);
-            let a = if g.inset { cov * (1.0 - v) } else { (1.0 - cov) * v };
-            if a > 0.0 {
-                paint(px, py, a);
+            let values = &mut values[range.clone()];
+            values.fill(0.0);
+            for &t in &active {
+                let w = weights[t];
+                for (v, h) in values.iter_mut().zip(&hx[t * cols + range.start..t * cols + range.end]) {
+                    *v += w * h;
+                }
+            }
+            for (i, &v) in values.iter().enumerate() {
+                let px = px0 + (range.start + i) as i32;
+                let v = v.clamp(0.0, 1.0);
+                let cov = rounded_rect_coverage_radii(cx0, cy0, cx1, cy1, &g.clip_radii, px as f32 + 0.5, cy);
+                let a = if g.inset { cov * (1.0 - v) } else { (1.0 - cov) * v };
+                if a > 0.0 {
+                    paint(px, py, a);
+                }
             }
         }
     }
