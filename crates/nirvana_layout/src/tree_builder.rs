@@ -446,18 +446,18 @@ fn build_box(
                     let h = dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(150.0);
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w.max(0.0), h.max(0.0)));
                 } else if tag.eq_ignore_ascii_case("select") {
-                    let selected_label = find_selected_option_text(dom, node_id);
-                    let label = if selected_label.is_empty() {
-                        "Select...".to_string()
-                    } else if style.appearance_none {
-                        selected_label
-                    } else {
-                        format!("{selected_label} v")
-                    };
-                    let text_w = nirvana_font::measure_run(&style.font, &label, style.font_size, style.letter_spacing);
+                    // The box shows the selected option's label (empty when none is) and is
+                    // as wide as the widest option, plus room for the arrow, which the
+                    // painter draws (not a letter "v" in the text).
+                    let label = find_selected_option_text(dom, node_id);
+                    let widest = select_option_labels(dom, node_id)
+                        .iter()
+                        .map(|l| nirvana_font::measure_run(&style.font, l, style.font_size, style.letter_spacing))
+                        .fold(0.0_f32, f32::max);
+                    let arrow = if style.appearance_none { 0.0 } else { SELECT_ARROW_SPACE };
                     text_content = Some(label);
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(
-                        (text_w + 16.0).clamp(if style.appearance_none { 24.0 } else { 90.0 }, 220.0),
+                        (widest.ceil() + 8.0 + arrow).max(if style.appearance_none { 24.0 } else { 40.0 }),
                         26.0,
                     ));
                 }
@@ -956,10 +956,27 @@ fn append_display_contents_children(
     }
 }
 
+/// Width kept at the end of a `<select>` box for its drop-down arrow, CSS px.
+pub const SELECT_ARROW_SPACE: f32 = 20.0;
+
+/// An option's label (HTML §4.10.10): its `label` attribute when not empty, otherwise
+/// its text with whitespace collapsed.
+fn option_label(dom: &DomTree, opt: Id<Node>) -> String {
+    if let Some(l) = dom.get_attribute(opt, "label").filter(|l| !l.is_empty()) {
+        return l.to_string();
+    }
+    collect_descendant_text(dom, opt).split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The labels of a select's options, in tree order.
+fn select_option_labels(dom: &DomTree, select_id: Id<Node>) -> Vec<String> {
+    dom.select_options(select_id).into_iter().map(|o| option_label(dom, o)).collect()
+}
+
 fn find_selected_option_text(dom: &DomTree, select_id: Id<Node>) -> String {
     // The option the select shows now (script and the user can change it).
     if let Some(&shown) = dom.selected_options(select_id).first() {
-        return collect_descendant_text(dom, shown).trim().to_string();
+        return option_label(dom, shown);
     }
     let mut first_opt = None;
     let mut stack = dom.children(select_id);

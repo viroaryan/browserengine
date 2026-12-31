@@ -414,6 +414,27 @@ Tests: nirvana_android/tests/value_picker_test.rs (4).
   finger lifts; a vertical drag still scrolls.
 Tests: nirvana_android/tests/native_controls_test.rs (3).
 
+## Round 25 (Dec 31)
+- `<select>` drew a letter "v" after its label as the arrow, showed "Select..." when
+  empty, and was capped at 220px. Now the arrow is painted
+  (`native_controls::paint_select_arrow`, text clipped before it, RTL on the left), the
+  label is the option's `label` attribute or collapsed text, an empty select shows
+  nothing, and the box is as wide as its widest option plus
+  `tree_builder::SELECT_ARROW_SPACE`.
+- Canvas patterns were fake: every `createPattern()` fill painted flat grey (#808080),
+  the repetition argument was ignored and `CanvasPattern.setTransform()` was empty. Now
+  the style token `p:<repetition>:<matrix>:<image key>` is drawn with a tiny-skia
+  Pattern shader (`canvas2d::PatternFill`); `repeat-x`, `repeat-y` and `no-repeat` mask
+  the fill to their band; the pattern's own transform composes with the context's;
+  `createPattern` throws SyntaxError for an unknown repetition and returns null for an
+  image with no pixels.
+- Not done: pinch zoom. `compositor::PinchZoomController` is complete but the app has no
+  scale gesture and the renderer has no visual-viewport scale separate from layout
+  (`render_scale` drives layout width), so wiring it means renderer work; left for the
+  rendering thread.
+Tests: nirvana_android/tests/canvas_pattern_test.rs (4), native_controls_test.rs (+1),
+nirvana_layout/tests/input_layout_test.rs (+1, one updated).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

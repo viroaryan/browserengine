@@ -71,3 +71,18 @@ fn tapping_and_dragging_a_slider_moves_it() {
     // A vertical drag on the slider scrolls the page instead.
     assert_ne!(engine.drag_start(100.0, 10.0, 101.0, 60.0), 2);
 }
+
+#[test]
+fn select_draws_an_arrow_not_a_letter() {
+    let p = shot("<!doctype html><body style='margin:0'><select style='margin:0'><option>Apple</option><option>Banana split</option></select>");
+    // Dark pixels in the arrow strip at the box's end (the box is about 100px wide here).
+    let mut engine = NirvanaEngine::new(W, H);
+    engine.load_html("<!doctype html><body style='margin:0'><select id=s style='margin:0'><option>Apple</option><option>Banana split</option></select>", None);
+    engine.render();
+    let right = engine.evaluate_js("s.getBoundingClientRect().right").unwrap().parse::<f32>().unwrap() as u32;
+    let dark_in = |x0: u32, x1: u32| (0..26u32).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| {
+        let i = ((y * W + x) * 4) as usize;
+        p[i] < 90 && p[i + 1] < 90 && p[i + 2] < 90
+    }).count();
+    assert!(dark_in(right - 18, right - 3) > 6, "an arrow at the end of the box");
+}

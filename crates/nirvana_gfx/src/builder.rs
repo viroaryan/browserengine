@@ -1876,7 +1876,18 @@ fn paint_box_self(
             let is_submit_btn = is_button || (is_input && dom.get_attribute(id, "type").is_some_and(|t| {
                 t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")
             }));
-            let clip_rect = layout_box.dimensions.padding_box();
+            let mut clip_rect = layout_box.dimensions.padding_box();
+            // A select's text stops short of its arrow.
+            let select_arrow = is_select && !style.is_some_and(|s| s.appearance_none);
+            let select_rtl = style.is_some_and(|s| s.direction == nirvana_style::values::Direction::Rtl);
+            if select_arrow {
+                let space = nirvana_layout::tree_builder::SELECT_ARROW_SPACE.min(clip_rect.width());
+                clip_rect = if select_rtl {
+                    Rect::new(clip_rect.x() + space, clip_rect.y(), clip_rect.width() - space, clip_rect.height())
+                } else {
+                    Rect::new(clip_rect.x(), clip_rect.y(), clip_rect.width() - space, clip_rect.height())
+                };
+            }
             let text_indent = style
                 .map(|s| match s.text_indent {
                     nirvana_style::values::Length::Px(p) => p,
@@ -1927,6 +1938,9 @@ fn paint_box_self(
                 }
             }
             list.push(DisplayCommand::PopClip);
+            if select_arrow {
+                crate::native_controls::paint_select_arrow(list, layout_box.dimensions.border_box(), text_color, select_rtl);
+            }
 
             // The caret of a focused text control, in `caret-color` (the text colour for
             // `auto`); a transparent caret-color hides it. The focus ring is the

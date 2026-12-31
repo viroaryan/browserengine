@@ -10,8 +10,8 @@ use crate::svg::{parse_css_color, pixmap_to_decoded_image};
 use nirvana_core::color::Rgba;
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, GradientStop, IntSize, LineCap, LineJoin,
-    LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, PremultipliedColorU8,
-    RadialGradient, Shader, SpreadMode, Stroke, StrokeDash, Transform,
+    LinearGradient, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, PremultipliedColorU8,
+    RadialGradient, Rect, Shader, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 /// Largest canvas bitmap the engine allocates (16 MP); bigger canvases are scaled down.
@@ -94,17 +94,28 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
                     conic.fill(&mut pixmap, &path, rule, base, blend, clip.as_ref());
                     continue;
                 }
-                let Some(paint) = paint_for(token, alpha, blend) else { continue };
+                let pattern = PatternFill::parse(token, images);
+                let paint = match &pattern {
+                    Some(p) => p.paint(alpha, blend),
+                    None => paint_for(token, alpha, blend),
+                };
+                let Some(paint) = paint else { continue };
                 let rule = fill_rule(f.next());
                 let Some(path) = f.next().and_then(parse_path) else { continue };
-                pixmap.fill_path(&path, &paint, rule, base, clip.as_ref());
+                let band = pattern.as_ref().and_then(|p| p.band_mask(&pixmap, base, clip.as_ref()));
+                pixmap.fill_path(&path, &paint, rule, base, band.as_ref().or(clip.as_ref()));
             }
             Some("S") => {
                 let alpha = num(f.next());
                 let blend = blend_mode(f.next());
                 let token = f.next().unwrap_or("");
                 let conic = ConicSpec::parse(token, alpha);
-                let paint = if conic.is_some() { None } else { paint_for(token, alpha, blend) };
+                let pattern = if conic.is_some() { None } else { PatternFill::parse(token, images) };
+                let paint = match (&conic, &pattern) {
+                    (Some(_), _) => None,
+                    (None, Some(p)) => p.paint(alpha, blend),
+                    (None, None) => paint_for(token, alpha, blend),
+                };
                 if conic.is_none() && paint.is_none() {
                     continue;
                 }
@@ -144,7 +155,10 @@ fn rasterize_pixmap(width: u32, height: u32, ops: &str, images: &ImageMap) -> Op
                         let Some(outline) = dashed.and_then(|p| p.stroke(&stroke, res)) else { continue };
                         c.fill(&mut pixmap, &outline, FillRule::Winding, base, blend, clip.as_ref());
                     }
-                    (None, Some(p)) => pixmap.stroke_path(&path, p, &stroke, base, clip.as_ref()),
+                    (None, Some(p)) => {
+                        let band = pattern.as_ref().and_then(|pt| pt.band_mask(&pixmap, base, clip.as_ref()));
+                        pixmap.stroke_path(&path, p, &stroke, base, band.as_ref().or(clip.as_ref()))
+                    }
                     (None, None) => {}
                 }
             }
@@ -459,6 +473,63 @@ impl ConicSpec {
         }
         let paint = PixmapPaint { blend_mode: blend, ..PixmapPaint::default() };
         pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), Some(&mask));
+    }
+}
+
+/// A `createPattern()` style: `p:<repetition>:<matrix>:<image key>`, where the matrix
+/// maps pattern space (the image's pixels) to canvas user space, the current transform
+/// times the pattern's `setTransform()`.
+struct PatternFill {
+    tile: Pixmap,
+    /// `repeat`, `repeat-x`, `repeat-y` or `no-repeat`.
+    repeat_x: bool,
+    repeat_y: bool,
+    m: Transform,
+}
+
+impl PatternFill {
+    fn parse(token: &str, images: &ImageMap) -> Option<Self> {
+        let style = decode(token);
+        let rest = style.strip_prefix("p:")?;
+        let mut parts = rest.splitn(3, ':');
+        let rep = parts.next()?;
+        let m = matrix(parts.next()?)?;
+        let img = images.get(parts.next()?.trim())?;
+        let tile = straight_to_pixmap(img.width, img.height, &img.rgba_pixels)?;
+        let (repeat_x, repeat_y) = match rep {
+            "repeat-x" => (true, false),
+            "repeat-y" => (false, true),
+            "no-repeat" => (false, false),
+            _ => (true, true),
+        };
+        Some(Self { tile, repeat_x, repeat_y, m })
+    }
+
+    fn paint(&self, alpha: f32, blend: BlendMode) -> Option<Paint<'_>> {
+        let mut paint = Paint { anti_alias: true, blend_mode: blend, ..Paint::default() };
+        paint.shader = Pattern::new(self.tile.as_ref(), SpreadMode::Repeat, FilterQuality::Bilinear, alpha.clamp(0.0, 1.0), self.m);
+        Some(paint)
+    }
+
+    /// For a pattern that does not repeat both ways, a mask of the band (or the single
+    /// tile) it covers, combined with `clip`; None when it repeats both ways.
+    fn band_mask(&self, target: &Pixmap, base: Transform, clip: Option<&Mask>) -> Option<Mask> {
+        if self.repeat_x && self.repeat_y {
+            return None;
+        }
+        const FAR: f32 = 1.0e6;
+        let (w, h) = (self.tile.width() as f32, self.tile.height() as f32);
+        let (x, rw) = if self.repeat_x { (-FAR, 2.0 * FAR) } else { (0.0, w) };
+        let (y, rh) = if self.repeat_y { (-FAR, 2.0 * FAR) } else { (0.0, h) };
+        let mut mask = Mask::new(target.width(), target.height())?;
+        let rect = PathBuilder::from_rect(Rect::from_xywh(x, y, rw, rh)?);
+        mask.fill_path(&rect, FillRule::Winding, true, base.pre_concat(self.m));
+        if let Some(c) = clip {
+            for (d, s) in mask.data_mut().iter_mut().zip(c.data()) {
+                *d = ((*d as u16 * *s as u16 + 127) / 255) as u8;
+            }
+        }
+        Some(mask)
     }
 }
 

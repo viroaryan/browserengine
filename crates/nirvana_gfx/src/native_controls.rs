@@ -121,6 +121,42 @@ pub fn native_widget(dom: &DomTree, id: NodeId, style: &ComputedStyle) -> Option
     }
 }
 
+/// Draws a `<select>`'s drop-down arrow at the end of its border box `rect` in `color`.
+pub fn paint_select_arrow(list: &mut DisplayList, rect: Rect, color: nirvana_core::color::Rgba, rtl: bool) {
+    let space = nirvana_layout::tree_builder::SELECT_ARROW_SPACE;
+    let side = space.min(rect.height());
+    if side < 4.0 || rect.width() < space {
+        return;
+    }
+    let x = if rtl { rect.origin.x } else { rect.origin.x + rect.width() - space };
+    let at = Rect::new(x, rect.origin.y + (rect.height() - side) / 2.0, space, side);
+    let fg = to_rgba8(color);
+    let key = format!("arrow|{fg:?}|{}x{}", (space * SCALE) as u32, (side * SCALE) as u32);
+    let cached = CACHE.with(|c| c.borrow().get(&key).cloned());
+    let image = cached.unwrap_or_else(|| {
+        let (pw, ph) = ((space * SCALE).ceil() as u32, (side * SCALE).ceil() as u32);
+        let mut surface = PaintSurface::new(pw, ph);
+        let (cx, cy) = (pw as f32 / 2.0, ph as f32 / 2.0);
+        let half = 3.5 * SCALE;
+        let pts = [
+            crate::paint_controls_svg::Point2D::new(cx - half, cy - half * 0.5),
+            crate::paint_controls_svg::Point2D::new(cx, cy + half * 0.5),
+            crate::paint_controls_svg::Point2D::new(cx + half, cy - half * 0.5),
+        ];
+        surface.stroke_polyline_round_aa(&pts, 1.5 * SCALE, fg);
+        let img = Arc::new(DecodedImage::new(pw, ph, surface.pixels));
+        CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= CACHE_LIMIT {
+                c.clear();
+            }
+            c.insert(key, img.clone());
+        });
+        img
+    });
+    list.push(DisplayCommand::DrawImage { rect: at, image });
+}
+
 fn to_rgba8(c: nirvana_core::color::Rgba) -> Rgba8 {
     Rgba8::new(c.r, c.g, c.b, c.a)
 }

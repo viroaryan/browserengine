@@ -68,8 +68,20 @@
     if (!(offset >= 0 && offset <= 1)) throw new g.DOMException('Offset out of range', 'IndexSizeError');
     this._s.push([offset, String(color)]);
   };
-  function CanvasPattern(src) { this._src = src; this._tainted = !!(src && src.tainted); }
-  CanvasPattern.prototype.setTransform = function () {};
+  // A pattern keeps its image, its repetition and its own transform (setTransform), which
+  // applies in pattern space before the context's transform at the time of the fill.
+  function CanvasPattern(src, rep) {
+    this._src = src; this._rep = rep; this._m = [1, 0, 0, 1, 0, 0]; this._tainted = !!(src && src.tainted);
+  }
+  CanvasPattern.prototype.setTransform = function (t) {
+    var geom = g.__nirvanaGeometry, el;
+    if (geom) el = geom.matrix2DInit(t);
+    else {
+      t = t || {};
+      el = [t.a === undefined ? 1 : +t.a, t.b === undefined ? 0 : +t.b, 0, 0, t.c === undefined ? 0 : +t.c, t.d === undefined ? 1 : +t.d, 0, 0, 0, 0, 1, 0, t.e === undefined ? 0 : +t.e, t.f === undefined ? 0 : +t.f, 0, 1];
+    }
+    if (finite(el[0], el[1], el[4], el[5], el[12], el[13])) this._m = [el[0], el[1], el[4], el[5], el[12], el[13]];
+  };
   g.CanvasGradient = CanvasGradient;
   g.CanvasPattern = CanvasPattern;
 
@@ -79,7 +91,7 @@
       for (var i = 0; i < style._s.length; i++) parts.push(fmt(style._s[i][0]) + '|' + style._s[i][1]);
       return esc(parts.join(';'));
     }
-    if (style instanceof CanvasPattern) return esc('c:#808080');
+    if (style instanceof CanvasPattern) return esc('p:' + style._rep + ':' + mul(m, style._m).map(fmt).join(',') + ':' + style._src.key);
     return esc('c:' + style);
   }
 
@@ -465,7 +477,14 @@
   C.createLinearGradient = function (x0, y0, x1, y1) { return new CanvasGradient('l', [x0, y0, x1, y1].map(Number)); };
   C.createRadialGradient = function (x0, y0, r0, x1, y1, r1) { return new CanvasGradient('r', [x0, y0, r0, x1, y1, r1].map(Number)); };
   C.createConicGradient = function (a, x, y) { return new CanvasGradient('k', [a, x, y].map(Number)); };
-  C.createPattern = function (img) { return new CanvasPattern(imageSource(img)); };
+  C.createPattern = function (img, repetition) {
+    var rep = repetition === null || repetition === undefined || repetition === '' ? 'repeat' : String(repetition);
+    if (!/^(repeat|repeat-x|repeat-y|no-repeat)$/.test(rep)) throw new g.DOMException("Failed to execute 'createPattern' on 'CanvasRenderingContext2D': The provided type ('" + rep + "') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.", 'SyntaxError');
+    var src = imageSource(img);
+    // An image that has not loaded (or has no pixels) gives no pattern.
+    if (!src || !(src.w > 0 && src.h > 0)) return null;
+    return new CanvasPattern(src, rep);
+  };
   function ImageData(a, b, c) {
     var w, h, data;
     if (a instanceof Uint8ClampedArray) { data = a; w = b; h = c || (data.length / 4 / w); }
