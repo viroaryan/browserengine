@@ -36,6 +36,7 @@ import com.nirvana.browser.data.BrowserPrefs
 import com.nirvana.browser.data.BrowserStorage
 import com.nirvana.browser.data.BrowserTab
 import com.nirvana.browser.data.HistoryStep
+import com.nirvana.browser.data.NavigationPolicy
 import com.nirvana.browser.data.OmniboxRouter
 import com.nirvana.browser.data.SearchEngine
 import com.nirvana.browser.data.ShortcutItem
@@ -705,13 +706,15 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.onLinkClickListener = { rawUrl ->
             val clean = SmartSearchService.unwrapSearchUrl(rawUrl)
             runOnUiThread {
-                navigateTo(clean)
+                if (pageMayOpen(clean)) navigateTo(clean)
             }
         }
         nirvanaView.onNewTabListener = { url ->
             runOnUiThread {
-                createNewTab(currentTab().isIncognito)
-                navigateTo(url)
+                if (pageMayOpen(url)) {
+                    createNewTab(currentTab().isIncognito)
+                    navigateTo(url)
+                }
             }
         }
         nirvanaView.onEmbedClickListener = { watchUrl, _ ->
@@ -781,6 +784,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun looksLikeUrl(input: String): Boolean = OmniboxRouter.looksLikeUrl(input)
+
+    /** Page-initiated navigations (links, scripts, new windows) obey [NavigationPolicy]. */
+    private fun pageMayOpen(url: String): Boolean {
+        val allowed = NavigationPolicy.pageMayNavigate(currentTab().url, url)
+        if (!allowed) {
+            com.nirvana.browser.engine.DiagLog.i("NirvanaNav", "blocked page navigation to ${url.substringBefore(':')}: address")
+        }
+        return allowed
+    }
 
     private fun stopLoading() {
         navGeneration.incrementAndGet()

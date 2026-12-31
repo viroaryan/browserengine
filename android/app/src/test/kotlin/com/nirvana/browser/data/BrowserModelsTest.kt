@@ -202,4 +202,26 @@ class BrowserModelsTest {
         val lookalike = "https://duckduckgo.com.evil.example/l/?uddg=https%3A%2F%2Fexample.org%2F"
         assertEquals(lookalike, SmartSearchService.unwrapSearchUrl(lookalike))
     }
+
+    @Test
+    fun pagesMayOpenWebPagesButNotLocalFilesOrScriptAddresses() {
+        val web = "https://example.org/page"
+        assertTrue(NavigationPolicy.pageMayNavigate(web, "https://other.example/"))
+        assertTrue(NavigationPolicy.pageMayNavigate(web, "HTTP://plain.example/"))
+        for (target in listOf(
+            "file:///data/data/com.nirvana.browser/shared_prefs/x.xml",
+            "FILE:///sdcard/Download/a.html",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "content://com.android.providers/x",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "",
+            "relative/path"
+        )) {
+            assertFalse(target, NavigationPolicy.pageMayNavigate(web, target))
+        }
+        // A local page the user opened may link to other local files.
+        assertTrue(NavigationPolicy.pageMayNavigate("file:///sdcard/Download/a.html", "file:///sdcard/Download/b.html"))
+        assertTrue(NavigationPolicy.pageMayNavigate("file:///sdcard/a.html", "https://example.org/"))
+    }
 }

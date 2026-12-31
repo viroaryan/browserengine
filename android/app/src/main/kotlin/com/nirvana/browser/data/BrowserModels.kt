@@ -102,6 +102,30 @@ object OmniboxRouter {
     }
 }
 
+/**
+ * Where a page may send the whole tab (a tapped link, `location.href`, `window.open`).
+ * Typed addresses go through [OmniboxRouter] instead and may open anything it accepts.
+ */
+object NavigationPolicy {
+    private fun schemeOf(url: String): String =
+        url.trim().substringBefore(':', "").lowercase().takeIf { s ->
+            s.isNotEmpty() && s.first().isLetter() && s.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }
+        } ?: ""
+
+    /**
+     * Web pages may open web pages only. A `file:` page (one the user opened from the
+     * phone's storage) may also open other local files. Nothing else: a web page that
+     * could open `file:` addresses could load the app's own private files into a local
+     * document, and `data:`/`javascript:` top-level navigations are how phishing and
+     * script-injection pages get around the address bar.
+     */
+    fun pageMayNavigate(fromUrl: String, toUrl: String): Boolean = when (schemeOf(toUrl)) {
+        "http", "https" -> true
+        "file" -> schemeOf(fromUrl) == "file"
+        else -> false
+    }
+}
+
 data class HistoryStep(
     val url: String,
     val isSearchSerp: Boolean = false,
