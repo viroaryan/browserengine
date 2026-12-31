@@ -821,6 +821,17 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.onFullscreenListener = { on -> runOnUiThread { setPageFullscreen(on) } }
         // window.print() opens the same save-as-PDF sheet as the menu.
         nirvanaView.onPrintListener = { runOnUiThread { saveCurrentPageAsPdf() } }
+        // A single-page app's route change (pushState, #fragment) updates the tab and the
+        // address bar; nothing was loaded.
+        nirvanaView.onUrlChangeListener = { url ->
+            runOnUiThread {
+                val tab = currentTab()
+                if (!tab.isOnHome && url.isNotEmpty()) {
+                    tab.url = url
+                    if (!etUrl.hasFocus()) etUrl.setText(formatOmniboxDisplay(url))
+                }
+            }
+        }
         // window.close() closes a tab that a page opened; other tabs stay, as in browsers.
         nirvanaView.onWindowCloseListener = {
             runOnUiThread { if (currentTab().openedByScript) closeTabAt(activeTabIndex) }
@@ -1219,6 +1230,8 @@ class MainActivity : AppCompatActivity() {
             reloadCurrentTab()
             return
         }
+        // The page's own history entries (single-page app routes) come first.
+        if (!tab.isOnHome && nirvanaView.historyStep(-1)) return
         if (tab.backStack.isNotEmpty()) {
             val prev = tab.backStack.removeAt(tab.backStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {
@@ -1240,6 +1253,7 @@ class MainActivity : AppCompatActivity() {
     private fun navigateForward() {
         stopLoading()
         val tab = currentTab()
+        if (!tab.isOnHome && nirvanaView.historyStep(1)) return
         if (tab.forwardStack.isNotEmpty()) {
             val next = tab.forwardStack.removeAt(tab.forwardStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {

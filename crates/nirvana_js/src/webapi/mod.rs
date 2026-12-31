@@ -1326,7 +1326,7 @@ const WEBAPI_SHIM: &str = r#"
                     self._search = mo[3] && mo[3] !== '?' ? mo[3] : '';
                     self._hash = mo[4] && mo[4] !== '#' ? mo[4] : '';
                 }
-                self._params = new g.URLSearchParams(self._search);
+                self._params = null;
             }
             g.URL = function URL(input, base) {
                 var raw = String(input === undefined ? '' : input);
@@ -1353,10 +1353,10 @@ const WEBAPI_SHIM: &str = r#"
             };
             var UP = g.URL.prototype;
             Object.defineProperty(UP, 'href', {
+                // The query is kept as written ("?a" stays "?a"); only a change through
+                // searchParams re-serializes it (URL Standard §6.2 "update steps").
                 get: function() {
-                    var q = this._params ? this._params.toString() : '';
-                    var s = q ? ('?' + q) : this._search;
-                    return this._proto + (this._hasSlashes ? '//' + this._host : '') + this._path + s + this._hash;
+                    return this._proto + (this._hasSlashes ? '//' + this._host : '') + this._path + this._search + this._hash;
                 },
                 set: function(v) { parseUrlInto(this, String(v)); },
                 configurable: true, enumerable: true
@@ -1394,14 +1394,11 @@ const WEBAPI_SHIM: &str = r#"
                 configurable: true, enumerable: true
             });
             Object.defineProperty(UP, 'search', {
-                get: function() {
-                    var q = this._params ? this._params.toString() : '';
-                    return q ? ('?' + q) : this._search;
-                },
+                get: function() { return this._search; },
                 set: function(v) {
                     var s = String(v);
                     this._search = s && s !== '?' ? (s[0] === '?' ? s : '?' + s) : '';
-                    this._params = new g.URLSearchParams(this._search);
+                    this._params = null;
                 },
                 configurable: true, enumerable: true
             });
@@ -1411,7 +1408,25 @@ const WEBAPI_SHIM: &str = r#"
                 configurable: true, enumerable: true
             });
             Object.defineProperty(UP, 'searchParams', {
-                get: function() { return this._params; },
+                get: function() {
+                    if (this._params && this._paramsFor === this._search) return this._params;
+                    var url = this, params = new g.URLSearchParams(this._search);
+                    // Changing the params writes the query back to the URL.
+                    ['append', 'delete', 'set', 'sort'].forEach(function(m) {
+                        var orig = params[m];
+                        if (typeof orig !== 'function') return;
+                        params[m] = function() {
+                            var r = orig.apply(this, arguments);
+                            var q = params.toString();
+                            url._search = q ? '?' + q : '';
+                            url._paramsFor = url._search;
+                            return r;
+                        };
+                    });
+                    this._params = params;
+                    this._paramsFor = this._search;
+                    return params;
+                },
                 configurable: true, enumerable: true
             });
             UP.toString = function() { return this.href; };

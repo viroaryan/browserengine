@@ -209,6 +209,9 @@ class NirvanaView @JvmOverloads constructor(
     /** Called when the page calls `window.close()`. */
     var onWindowCloseListener: (() -> Unit)? = null
 
+    /** The page changed its URL in place (history.pushState, a #fragment): the new URL. */
+    var onUrlChangeListener: ((String) -> Unit)? = null
+
     /** Called when the page asks to print (`window.print()` after a tap). */
     var onPrintListener: (() -> Unit)? = null
 
@@ -220,6 +223,24 @@ class NirvanaView @JvmOverloads constructor(
         private set
 
     /** Leaves page fullscreen (for Back). Returns whether the page was fullscreen. */
+    /**
+     * Steps [delta] entries through the page's own history (a single-page app's routes);
+     * false when the page has no such entry.
+     */
+    fun historyStep(delta: Int): Boolean {
+        val moved = synchronized(engineLock) {
+            val eng = _engine ?: return false
+            val m = eng.historyStep(delta)
+            if (m) {
+                deliverPageHandoffs(eng)
+                drawFrameLocked(eng)
+            }
+            m
+        }
+        nudgeLoop()
+        return moved
+    }
+
     fun exitPageFullscreen(): Boolean {
         val left = synchronized(engineLock) {
             val eng = _engine ?: return false
@@ -247,6 +268,7 @@ class NirvanaView @JvmOverloads constructor(
             0 -> post { keepScreenOn = false }
         }
         if (eng.takeCloseRequest()) post { onWindowCloseListener?.invoke() }
+        eng.takeUrlChange()?.let { url -> post { onUrlChangeListener?.invoke(url) } }
         eng.takeClipboardWrite()?.let { text ->
             post {
                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager

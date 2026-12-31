@@ -8,7 +8,7 @@ use crate::dom::helpers::{collect_text_content, set_text_content};
 use crate::dom::selector::{collect_matching_descendants, find_descendant};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
-use crate::host::{arg, arg_num, arg_str, dom_exception, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
+use crate::host::{arg, arg_num, arg_str, call_global, dom_exception, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
 
 const PROXY_HELPERS: &str = r#"
     // Standard CSS property names, so `'opacity' in el.style` is true as in browsers.
@@ -663,26 +663,62 @@ fn build_location_object(vm: &mut Vm, handle: &DomHandle) -> ObjRef {
         }
         Ok(Value::Undefined)
     };
-    accessor(vm, l, handle, "href", move |_vm, h| Ok(js_str(&url_of(h))), Some(Box::new(navigate)));
+    // Setters go through the session history in the DOM prelude (`__nirvanaLocationSet`),
+    // which moves to a fragment in place and navigates for anything else.
+    let set_part = |prop: &'static str| -> Setter {
+        Box::new(move |vm, h, args| {
+            let value = arg_str(vm, args, 0)?;
+            match call_global(vm, "__nirvanaLocationSet", &[js_str(prop), js_str(&value)]) {
+                Some(r) => r.map(|_| Value::Undefined),
+                None => {
+                    if prop == "href" && !value.trim().is_empty() {
+                        *h.pending_navigation.borrow_mut() = Some(value);
+                    }
+                    Ok(Value::Undefined)
+                }
+            }
+        })
+    };
+    accessor(vm, l, handle, "href", move |_vm, h| Ok(js_str(&url_of(h))), Some(set_part("href")));
     accessor(vm, l, handle, "pathname", move |_vm, h| {
         let path = nirvana_url::Url::parse(&url_of(h)).map(|p| p.path().to_string()).unwrap_or_else(|_| "/".into());
         Ok(js_str(&path))
-    }, None);
-    for prop in ["host", "hostname"] {
-        accessor(vm, l, handle, prop, move |_vm, h| {
-            let host = nirvana_url::Url::parse(&url_of(h)).ok().and_then(|p| p.host().map(str::to_string)).unwrap_or_default();
-            Ok(js_str(&host))
-        }, None);
-    }
+    }, Some(set_part("pathname")));
+    accessor(vm, l, handle, "hostname", move |_vm, h| {
+        let host = nirvana_url::Url::parse(&url_of(h)).ok().and_then(|p| p.host().map(str::to_string)).unwrap_or_default();
+        Ok(js_str(&host))
+    }, Some(set_part("hostname")));
+    // `host` and `port` leave out the scheme's default port.
+    let explicit_port = |u: &str| -> Option<u16> {
+        let p = nirvana_url::Url::parse(u).ok()?;
+        let default = match p.scheme() {
+            "http" | "ws" => 80,
+            "https" | "wss" => 443,
+            "ftp" => 21,
+            _ => 0,
+        };
+        (p.port() != 0 && p.port() != default).then_some(p.port())
+    };
+    accessor(vm, l, handle, "host", move |_vm, h| {
+        let u = url_of(h);
+        let host = nirvana_url::Url::parse(&u).ok().and_then(|p| p.host().map(str::to_string)).unwrap_or_default();
+        Ok(js_str(&match explicit_port(&u) {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        }))
+    }, Some(set_part("host")));
+    accessor(vm, l, handle, "port", move |_vm, h| {
+        Ok(js_str(&explicit_port(&url_of(h)).map(|p| p.to_string()).unwrap_or_default()))
+    }, Some(set_part("port")));
     accessor(vm, l, handle, "hash", move |_vm, h| {
         let u = url_of(h);
-        Ok(js_str(&u.split_once('#').map(|(_, f)| format!("#{f}")).unwrap_or_default()))
-    }, None);
+        Ok(js_str(&u.split_once('#').map(|(_, f)| if f.is_empty() { String::new() } else { format!("#{f}") }).unwrap_or_default()))
+    }, Some(set_part("hash")));
     accessor(vm, l, handle, "search", move |_vm, h| {
         let u = url_of(h);
         let before_hash = u.split('#').next().unwrap_or(&u);
-        Ok(js_str(&before_hash.split_once('?').map(|(_, q)| format!("?{q}")).unwrap_or_default()))
-    }, None);
+        Ok(js_str(&before_hash.split_once('?').map(|(_, q)| if q.is_empty() { String::new() } else { format!("?{q}") }).unwrap_or_default()))
+    }, Some(set_part("search")));
     accessor(vm, l, handle, "origin", move |_vm, h| {
         let origin = nirvana_url::Url::parse(&url_of(h))
             .map(|p| nirvana_net::security::Origin::from_url(&p).storage_key())
@@ -692,9 +728,18 @@ fn build_location_object(vm: &mut Vm, handle: &DomHandle) -> ObjRef {
     accessor(vm, l, handle, "protocol", move |_vm, h| {
         let u = url_of(h);
         Ok(js_str(&u.split_once(':').map(|(s, _)| format!("{s}:")).unwrap_or_else(|| "https:".into())))
-    }, None);
-    method(vm, l, handle, "assign", 1, navigate);
-    method(vm, l, handle, "replace", 1, navigate);
+    }, Some(set_part("protocol")));
+    let via_history = |kind: &'static str| {
+        move |vm: &mut Vm, h: &DomHandle, args: &[Value]| -> Result<Value, Value> {
+            let value = arg_str(vm, args, 0)?;
+            match call_global(vm, "__nirvanaLocationSet", &[js_str(kind), js_str(&value)]) {
+                Some(r) => r.map(|_| Value::Undefined),
+                None => navigate(vm, h, args),
+            }
+        }
+    };
+    method(vm, l, handle, "assign", 1, via_history("assign"));
+    method(vm, l, handle, "replace", 1, via_history("replace"));
     method(vm, l, handle, "reload", 0, |_vm, h, _args| {
         let cur = h.current_url.borrow().clone();
         *h.pending_navigation.borrow_mut() = Some(cur);

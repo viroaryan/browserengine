@@ -30,7 +30,8 @@ fn test_modern_webapis_query_selector_all_classlist_and_shims() {
         const stillActive = cards[0].classList.contains('active');
         const isCard = cards[1].matches('div.card');
         const params = new URLSearchParams('?q=rust&page=2');
-        history.pushState({ p: 2 }, '', '/search');
+        // about:blank has an opaque origin, so only a state (no new path) can be pushed.
+        history.pushState({ p: 2 }, '');
         const ev = new CustomEvent('ready', { detail: 42 });
         [cards.length, hasHi, stillActive, isCard, params.get('q'), typeof fetch, ev.detail].join('|')
         "#,
