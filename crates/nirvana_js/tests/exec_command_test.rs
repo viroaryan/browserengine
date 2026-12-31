@@ -55,3 +55,39 @@ fn supported_commands_are_reported() {
     );
     assert_eq!(out, "true,true,true,true,true,false");
 }
+
+#[test]
+fn undo_and_redo_walk_the_edit_history() {
+    let out = run(
+        "<div id=ed contenteditable>hello world</div>",
+        &format!("{SELECT_WORLD} var types = []; ed.addEventListener('input', function (e) {{ types.push(e.inputType); }});
+          var r0 = [document.queryCommandSupported('undo'), document.queryCommandEnabled('undo')].join();
+          document.execCommand('bold');
+          var bolded = ed.innerHTML;
+          var t2 = ed.querySelector('b,strong').firstChild, r2 = document.createRange(); r2.setStart(t2, 0); r2.setEnd(t2, 5);
+          getSelection().removeAllRanges(); getSelection().addRange(r2);
+          document.execCommand('insertText', false, 'there');
+          var typed = ed.textContent;
+          var u1 = document.execCommand('undo'), after1 = ed.innerHTML === bolded;
+          var u2 = document.execCommand('undo'), after2 = ed.innerHTML;
+          var u3 = document.execCommand('undo');
+          var redoOn = document.queryCommandEnabled('redo');
+          document.execCommand('redo'); var again = ed.innerHTML === bolded;
+          document.execCommand('redo'); var final = ed.textContent;
+          [r0, typed, u1, after1, u2, after2, u3, redoOn, again, final, types.join(' ')].join('|')"),
+    );
+    assert_eq!(
+        out,
+        "true,false|hello there|true|true|true|hello world|false|true|true|hello there|formatBold insertText historyUndo historyUndo historyRedo historyRedo"
+    );
+}
+
+#[test]
+fn a_script_change_drops_the_history() {
+    let out = run(
+        "<div id=ed contenteditable>hello world</div>",
+        &format!("{SELECT_WORLD} document.execCommand('bold'); ed.textContent = 'replaced by script';
+          [document.execCommand('undo'), ed.textContent, document.queryCommandEnabled('undo')].join('|')"),
+    );
+    assert_eq!(out, "false|replaced by script|false");
+}

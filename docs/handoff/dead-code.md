@@ -266,6 +266,17 @@ Tests: nirvana_android/tests/select_picker_test.rs (2).
 - Removed the dead second `option.index` / `option.text` getters the round 14 ones hid.
 Tests: nirvana_js/tests/dialog_popover_test.rs (2), nirvana_android/tests/top_layer_test.rs (2).
 
+## Round 17 (Dec 31)
+- `execCommand('undo'/'redo')` always returned false. `nirvana_js/src/dom/editing.rs`
+  now keeps an edit history per document: each command that changes its editing host
+  saves the host's earlier children (detached copies); undo swaps them back and keeps
+  the current ones for redo, so nodes keep their identity. A script change to the host
+  in between drops the history (its markup no longer matches). `queryCommandEnabled`
+  reports whether undo/redo has something. 100 steps deep.
+- The `input` event after a command reported `insertText` for every command; it now
+  carries the Input Events type (`formatBold`, `historyUndo`, ...).
+Tests: exec_command_test.rs (+2).
+
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

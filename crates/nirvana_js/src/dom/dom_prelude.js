@@ -2366,13 +2366,26 @@
       while (n && !(n.nodeType === 1 && n.hasAttribute && n.hasAttribute('contenteditable'))) n = n.parentNode;
       return n;
     }
+    // The Input Events `inputType` each command reports.
+    var INPUT_TYPES = {
+      bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
+      superscript: 'formatSuperscript', subscript: 'formatSubscript', indent: 'formatIndent', outdent: 'formatOutdent',
+      justifyleft: 'formatJustifyLeft', justifycenter: 'formatJustifyCenter', justifyright: 'formatJustifyRight',
+      justifyfull: 'formatJustifyFull', removeformat: 'formatRemove', forecolor: 'formatFontColor',
+      backcolor: 'formatBackColor', hilitecolor: 'formatBackColor', fontname: 'formatFontName',
+      createlink: 'insertLink', insertorderedlist: 'insertOrderedList', insertunorderedlist: 'insertUnorderedList',
+      insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', delete: 'deleteContentBackward',
+      forwarddelete: 'deleteContentForward', inserthorizontalrule: 'insertHorizontalRule',
+      undo: 'historyUndo', redo: 'historyRedo'
+    };
+    function inputTypeFor(name) { return INPUT_TYPES[name.toLowerCase()] || 'insertText'; }
     dval('execCommand', function (name, showUI, value) {
       if (typeof g.__nirvanaExecCommand !== 'function') return false;
       var host = editHost();
       var ok = g.__nirvanaExecCommand(String(name), !!showUI, value === undefined ? null : String(value));
-      if (ok && host) {
+      if (ok && (host = host || editHost())) {
         var E = g.InputEvent || g.Event;
-        host.dispatchEvent(new E('input', { bubbles: true, inputType: 'insertText' }));
+        host.dispatchEvent(new E('input', { bubbles: true, inputType: inputTypeFor(String(name)) }));
       }
       return ok;
     });
