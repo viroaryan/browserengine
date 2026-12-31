@@ -1267,7 +1267,13 @@ fn collect_column_widths(dom: &DomTree, style_tree: &StyleTree, table: Id<Node>)
             (None, other) => *other,
         }
     };
-    let is_tag = |id: Id<Node>, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    // `<col>` / `<colgroup>`, or any element styled `display: table-column(-group)`.
+    let is_tag = |id: Id<Node>, t: &str| {
+        let kind = style_tree.get_style(id).map_or(0, |s| s.table_group);
+        dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t))
+            || (t == "col" && kind == 4)
+            || (t == "colgroup" && kind == 5)
+    };
     let mut out = Vec::new();
     for child in dom.children(table) {
         if is_tag(child, "colgroup") {

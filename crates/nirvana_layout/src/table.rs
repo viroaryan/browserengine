@@ -939,7 +939,23 @@ fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree
     }
     // Content that cannot be narrower than the table keeps its width (the table grows
     // past its container); what it would like beyond the table's width is cut to it.
-    let min_content = raw.min_content.max(0.0);
+    let mut min_content = raw.min_content.max(0.0);
+    // A cell's own `max-width` caps what its content asks for (its content overflows, or
+    // scrolls with `overflow: auto`).
+    if let Some(s) = cell.node_id().and_then(|id| style_tree.get_style(id))
+        && let Length::Px(m) = s.max_width
+    {
+        let chrome = if s.box_sizing_border_box {
+            0.0
+        } else {
+            resolve_px_nonneg(&s.padding_left, table_w)
+                + resolve_px_nonneg(&s.padding_right, table_w)
+                + s.border_left_width
+                + s.border_right_width
+        };
+        min_content = min_content.min(m.max(0.0) + chrome);
+        raw.max_content = raw.max_content.min(m.max(0.0) + chrome);
+    }
     IntrinsicWidth {
         min_content,
         max_content: css_clamp_size(raw.max_content, min_content, table_w.max(min_content)),
