@@ -11,7 +11,8 @@ fn position(decl: &str) -> BackgroundPosition {
     let sheet = parse_css(&format!("#t {{ background-position: 7px 9px; }} #t {{ {decl} }}"));
     let tree = compute_styles(&dom, &[&sheet]);
     let id = dom.nodes().find(|&n| dom.tag_name(n) == Some("div")).unwrap();
-    tree.get_style(id).unwrap().background_position
+    let style = tree.get_style(id).unwrap();
+    style.bg.as_ref().map(|b| b.positions[0]).unwrap_or_default()
 }
 
 /// (x, y) for a 200 x 100 box and a 20 x 10 image.

@@ -393,17 +393,20 @@ fn mask_shorthand_extracts_repeat_position_and_size() {
     let q = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("q")).unwrap();
     let qs = st.get_style(q).unwrap();
     assert_eq!(qs.mask_image_url.as_deref(), Some("/search.svg"));
-    assert_eq!(qs.mask_repeat, nirvana_style::values::BackgroundRepeat::NoRepeat);
-    assert_eq!(qs.mask_size, nirvana_style::values::BackgroundSize::Explicit(16.0, 16.0));
-    assert!((qs.mask_position.x.px - 12.0).abs() < 0.01);
-    assert!((qs.mask_position.y.pct - 0.5).abs() < 0.01);
+    use nirvana_style::background::{BgSize, RepeatAxis, SizeAxis};
+    let qm = &qs.mask.as_ref().unwrap().lists;
+    assert_eq!(qm.repeats[0], (RepeatAxis::NoRepeat, RepeatAxis::NoRepeat));
+    assert_eq!(qm.sizes[0], BgSize::Axes(SizeAxis::Px(16.0), SizeAxis::Px(16.0)));
+    assert!((qm.positions[0].x.px - 12.0).abs() < 0.01);
+    assert!((qm.positions[0].y.pct - 0.5).abs() < 0.01);
 
     let s = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("s")).unwrap();
     let ss = st.get_style(s).unwrap();
     assert_eq!(ss.mask_image_url.as_deref(), Some("/i.svg"));
-    assert_eq!(ss.mask_repeat, nirvana_style::values::BackgroundRepeat::NoRepeat);
-    assert_eq!(ss.mask_size, nirvana_style::values::BackgroundSize::Contain);
-    assert!((ss.mask_position.x.pct - 0.5).abs() < 0.01);
+    let sm = &ss.mask.as_ref().unwrap().lists;
+    assert_eq!(sm.repeats[0], (RepeatAxis::NoRepeat, RepeatAxis::NoRepeat));
+    assert_eq!(sm.sizes[0], BgSize::Contain);
+    assert!((sm.positions[0].x.pct - 0.5).abs() < 0.01);
 }
 
 #[test]

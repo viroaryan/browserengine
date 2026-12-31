@@ -515,22 +515,6 @@ impl RadiusLen {
     }
 }
 
-/// CSS `background-size` / `mask-size` sizing mode.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum BackgroundSize {
-    #[default]
-    Auto,
-    Cover,
-    Contain,
-    Explicit(f32, f32),
-    /// Single-axis explicit width with `auto` height (preserves image aspect ratio).
-    WidthAuto(f32),
-    /// Percentage width/height relative to the positioning area (`50%`, `100% 50%`).
-    Percent(f32, f32),
-    /// Single-axis percentage width with `auto` height.
-    PercentAuto(f32),
-}
-
 /// One axis of CSS `background-position` / `mask-position`: `pct * (box - img) + px`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PosCoord {
@@ -565,16 +549,6 @@ impl PosCoord {
 pub struct BackgroundPosition {
     pub x: PosCoord,
     pub y: PosCoord,
-}
-
-/// CSS `background-repeat` tiling mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackgroundRepeat {
-    #[default]
-    Repeat,
-    NoRepeat,
-    RepeatX,
-    RepeatY,
 }
 
 /// CSS Grid track sizing definition.
@@ -767,12 +741,6 @@ pub struct ComputedValues {
     /// `backdrop-filter` (Filter Effects 2 §3): the filter list run on what lies behind
     /// the box, clipped to its border box.
     pub backdrop_filters: Vec<crate::effects::FilterOp>,
-    /// `background-size` mode.
-    pub background_size: BackgroundSize,
-    /// `background-position` offset/alignment.
-    pub background_position: BackgroundPosition,
-    /// `background-repeat` mode.
-    pub background_repeat: BackgroundRepeat,
     /// Parsed background gradient, if any.
     pub background_image: Option<Gradient>,
     /// Unresolved background image URL, if any.
@@ -788,12 +756,6 @@ pub struct ComputedValues {
     pub mask_image_url: Option<String>,
     /// Every `mask-*` list (`None` = no mask layers at all).
     pub mask: Option<std::sync::Arc<crate::background::MaskLists>>,
-    /// `mask-size` / `-webkit-mask-size` mode.
-    pub mask_size: BackgroundSize,
-    /// `mask-position` / `-webkit-mask-position` alignment.
-    pub mask_position: BackgroundPosition,
-    /// `mask-repeat` / `-webkit-mask-repeat` tiling mode.
-    pub mask_repeat: BackgroundRepeat,
     /// Inherited CSS `color-scheme: dark` flag used to resolve `light-dark(l, d)`.
     pub color_scheme_dark: bool,
     /// First outer `box-shadow` layer as (x, y, blur, colour), kept for older callers.
@@ -934,7 +896,6 @@ pub struct ComputedValues {
     pub will_change_backdrop_root: bool,
     pub visibility_hidden: bool,
     pub offscreen_hidden: bool,
-    pub list_style_none: bool,
     /// `list-style-type`.
     pub list_style_type: ListStyleType,
     /// `list-style-position: inside`.
@@ -952,7 +913,6 @@ pub struct ComputedValues {
     /// `content: none` (as opposed to `normal`); both compute to [`ContentKind::None`]
     /// on `::before` and `::after`, but `none` suppresses a `::marker`.
     pub content_none: bool,
-    pub float_active: bool,
     pub float_mode: FloatMode,
     pub clear: ClearMode,
     pub vertical_align: VerticalAlign,
@@ -1363,9 +1323,6 @@ impl Default for ComputedValues {
             clip_path: None,
             backdrop_blur_radius: 0.0,
             backdrop_filters: Vec::new(),
-            background_size: BackgroundSize::Auto,
-            background_position: BackgroundPosition::default(),
-            background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
             bg: None,
@@ -1373,9 +1330,6 @@ impl Default for ComputedValues {
             background_clip_text: false,
             mask_image_url: None,
             mask: None,
-            mask_size: BackgroundSize::Auto,
-            mask_position: BackgroundPosition::default(),
-            mask_repeat: BackgroundRepeat::Repeat,
             color_scheme_dark: false,
             box_shadow: None,
             box_shadows: None,
@@ -1469,7 +1423,6 @@ impl Default for ComputedValues {
             will_change_backdrop_root: false,
             visibility_hidden: false,
             offscreen_hidden: false,
-            list_style_none: false,
             list_style_type: ListStyleType::default(),
             list_style_inside: false,
             list_style_image: None,
@@ -1478,7 +1431,6 @@ impl Default for ComputedValues {
             counter_set: None,
             quotes: Quotes::Auto,
             content_none: false,
-            float_active: false,
             float_mode: FloatMode::None,
             clear: ClearMode::None,
             vertical_align: VerticalAlign::Baseline,

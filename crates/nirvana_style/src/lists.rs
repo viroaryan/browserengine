@@ -741,7 +741,6 @@ pub fn apply_list_property(computed: &mut ComputedValues, prop: &str, text: &str
     match prop {
         "list-style" => {
             if let Some(ls) = parse_list_style(text) {
-                computed.list_style_none = ls.style_type == ListStyleType::None;
                 computed.list_style_type = ls.style_type;
                 computed.list_style_inside = ls.inside;
                 computed.list_style_image = ls.image;
@@ -749,7 +748,6 @@ pub fn apply_list_property(computed: &mut ComputedValues, prop: &str, text: &str
         }
         "list-style-type" => {
             if let Some(t) = parse_list_style_type(text) {
-                computed.list_style_none = t == ListStyleType::None;
                 computed.list_style_type = t;
             }
         }

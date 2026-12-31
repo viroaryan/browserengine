@@ -550,6 +550,20 @@ Tests: fullscreen_test.rs (+2).
   (no no-kern path in `nirvana_font` yet).
 - Tests: `nirvana_layout/tests/word_spacing_test.rs` (4),
   `nirvana_android/tests/canvas_word_spacing_test.rs` (3).
+
+## Round 33: write-only style fields removed (Dec 31)
+- A scan of `ComputedValues` for fields no code outside `nirvana_style` reads found eight
+  that were set on every element and never read: `background_size`, `background_position`,
+  `background_repeat`, `mask_size`, `mask_position`, `mask_repeat` (the per-layer lists
+  `bg` / `mask` replaced them), `list_style_none` and `float_active`. Removed, with the
+  `BackgroundSize` / `BackgroundRepeat` enums and their parsers. `ComputedValues` went
+  from 2416 to 2240 bytes per element.
+- Real bug found on the way: the restyle diff compared lists only as "none or not", so a
+  `<ul>` changing `list-style-type` from disc to decimal kept its old markers. The diff and
+  `inherited_properties_changed` now compare `list_style_type` (test in
+  `incremental_style_test.rs`).
+- Fields that look unused to a plain grep but are read through methods (for example
+  `text_fill_color`, `contain_size`, `border_spec_widths`) were checked and kept.
 ## Backlog (not live today)
 Wire (no live equivalent, matters for real pages):
 - Tables: border-collapse conflict resolution, caption-side

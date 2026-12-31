@@ -5,7 +5,7 @@ use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
     BORDER_MEDIUM_PX, BorderStyle, BoxShadowLayer,
-    AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
+    AlignSelf, BackgroundPosition, CalcLength, CalcOp, ClearMode,
     ComputedValues, ContainerKind, ContentVisibility, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
     ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
     QueryContainerLink, Transform2d, VerticalAlign, WhiteSpace, WordBreak,
@@ -2844,7 +2844,6 @@ fn apply_declaration(
                 if let Some(list) = crate::background::parse_list(&low, |e| crate::background::parse_size(e, &len)) {
                     computed.bg_mut().sizes = list;
                 }
-                computed.background_size = parse_background_size(&low, elem_fs);
             }
         }
         "background-position" => {
@@ -2852,9 +2851,8 @@ fn apply_declaration(
                 let low = k.to_ascii_lowercase();
                 // An invalid entry anywhere drops the whole declaration, as in browsers.
                 if let Some(list) = crate::background::parse_list(&low, |p| parse_bg_position(p, elem_fs))
-                    && let Some(first) = list.first()
+                    && !list.is_empty()
                 {
-                    computed.background_position = *first;
                     computed.bg_mut().positions = list;
                 }
             }
@@ -2865,7 +2863,6 @@ fn apply_declaration(
                 if let Some(list) = crate::background::parse_list(&low, crate::background::parse_repeat) {
                     computed.bg_mut().repeats = list;
                 }
-                computed.background_repeat = parse_background_repeat(&low);
             }
         }
         "background-attachment" => {
@@ -2889,7 +2886,6 @@ fn apply_declaration(
                 if let Some(list) = crate::background::parse_list(&low, |e| crate::background::parse_size(e, &len)) {
                     computed.mask_mut().lists.sizes = list;
                 }
-                computed.mask_size = parse_background_size(&low, elem_fs);
             }
         }
         "mask-position" | "-webkit-mask-position" => {
@@ -2898,7 +2894,6 @@ fn apply_declaration(
                 if let Some(list) = crate::background::parse_list(&low, |p| parse_bg_position(p, elem_fs)) {
                     computed.mask_mut().lists.positions = list;
                 }
-                computed.mask_position = parse_background_position(&low, elem_fs);
             }
         }
         "mask-repeat" | "-webkit-mask-repeat" => {
@@ -2907,7 +2902,6 @@ fn apply_declaration(
                 if let Some(list) = crate::background::parse_list(&low, crate::background::parse_repeat) {
                     computed.mask_mut().lists.repeats = list;
                 }
-                computed.mask_repeat = parse_background_repeat(&low);
             }
         }
         "mask-origin" | "-webkit-mask-origin" => {
@@ -4346,7 +4340,6 @@ fn apply_declaration(
                     "right" | "inline-end" => FloatMode::Right,
                     _ => FloatMode::None,
                 };
-                computed.float_active = computed.float_mode != FloatMode::None;
             }
         }
         "image-orientation" => {
@@ -4972,14 +4965,6 @@ fn parse_blur_px(low: &str, elem_fs: f32) -> f32 {
     0.0
 }
 
-fn parse_background_repeat(low: &str) -> BackgroundRepeat {
-    match low.trim() {
-        "no-repeat" => BackgroundRepeat::NoRepeat,
-        "repeat-x" => BackgroundRepeat::RepeatX,
-        "repeat-y" => BackgroundRepeat::RepeatY,
-        _ => BackgroundRepeat::Repeat,
-    }
-}
 
 /// Splits a value at top-level whitespace, keeping `calc(a + b)` and the like whole.
 fn split_top_level_ws(text: &str) -> Vec<&str> {
@@ -5190,55 +5175,6 @@ fn parse_bg_position(low: &str, elem_fs: f32) -> Option<BackgroundPosition> {
 
 fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
     parse_bg_position(low, elem_fs).unwrap_or_default()
-}
-
-fn parse_background_size(low: &str, elem_fs: f32) -> BackgroundSize {
-    let trimmed = low.trim();
-    if trimmed == "cover" {
-        return BackgroundSize::Cover;
-    }
-    if trimmed == "contain" {
-        return BackgroundSize::Contain;
-    }
-    if trimmed == "auto" || trimmed == "auto auto" {
-        return BackgroundSize::Auto;
-    }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let parse_pct = |s: &str| s.strip_suffix('%').and_then(|v| v.parse::<f32>().ok());
-    let parse_px = |s: &str| parse_css_len_str(s, elem_fs).filter(|&v| v > 0.5);
-    match parts.as_slice() {
-        [w_str] => {
-            if let Some(p) = parse_pct(w_str) {
-                BackgroundSize::PercentAuto(p.max(0.0))
-            } else if let Some(w) = parse_px(w_str) {
-                BackgroundSize::WidthAuto(w)
-            } else {
-                BackgroundSize::Auto
-            }
-        }
-        [w_str, h_str, ..] => {
-            if *h_str == "auto" {
-                if let Some(p) = parse_pct(w_str) {
-                    BackgroundSize::PercentAuto(p.max(0.0))
-                } else if let Some(w) = parse_px(w_str) {
-                    BackgroundSize::WidthAuto(w)
-                } else {
-                    BackgroundSize::Auto
-                }
-            } else if let (Some(pw), Some(ph)) = (parse_pct(w_str), parse_pct(h_str)) {
-                BackgroundSize::Percent(pw.max(0.0), ph.max(0.0))
-            } else if let (Some(w), Some(h)) = (parse_px(w_str), parse_px(h_str)) {
-                BackgroundSize::Explicit(w, h)
-            } else if let Some(p) = parse_pct(w_str) {
-                BackgroundSize::PercentAuto(p.max(0.0))
-            } else if let Some(w) = parse_px(w_str) {
-                BackgroundSize::WidthAuto(w)
-            } else {
-                BackgroundSize::Auto
-            }
-        }
-        _ => BackgroundSize::Auto,
-    }
 }
 
 fn parse_transform_2d(low: &str, elem_fs: f32) -> Transform2d {

@@ -892,3 +892,17 @@ fn test_noop_restyle_and_telemetry_accumulation() {
     assert_eq!(engine.stats().full_restyles, 1);
     assert_eq!(engine.stats().incremental_restyles, 2);
 }
+
+/// Changing `list-style-type` between two visible styles (disc to decimal) is an inherited
+/// change and needs a restyle. It used to be compared only as "none or not", so the list
+/// items under a `<ul>` kept their old markers.
+#[test]
+fn list_style_type_change_is_seen_by_the_diff() {
+    use nirvana_style::incremental::inherited_properties_changed;
+    use nirvana_style::values::ListStyleType;
+    let old = ComputedValues { list_style_type: ListStyleType::Named("disc".into()), ..ComputedValues::default() };
+    let new = ComputedValues { list_style_type: ListStyleType::Named("decimal".into()), ..ComputedValues::default() };
+    assert!(inherited_properties_changed(&old, &new));
+    assert_ne!(compute_style_diff(&old, &new), StyleDiff::None);
+    assert!(!inherited_properties_changed(&old, &old.clone()));
+}

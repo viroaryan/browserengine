@@ -2422,7 +2422,7 @@ pub fn inherited_properties_changed(old: &ComputedValues, new: &ComputedValues) 
         || opt_f32_ne(old.line_height_factor, new.line_height_factor)
         || old.visibility_hidden != new.visibility_hidden
         || old.pointer_events_none != new.pointer_events_none
-        || old.list_style_none != new.list_style_none
+        || old.list_style_type != new.list_style_type
         || old.overflow_wrap != new.overflow_wrap
         || old.word_break != new.word_break
         || old.direction != new.direction
@@ -2636,8 +2636,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         diff = diff.combine(StyleDiff::RelayoutRequired);
     }
 
-    if old.float_active != new.float_active
-        || old.float_mode != new.float_mode
+    if old.float_mode != new.float_mode
         || old.clear != new.clear
     {
         flags.insert(StyleDiffFlags::FLOAT_CLEAR);
@@ -2648,7 +2647,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || f32_ne(old.border_spacing_v, new.border_spacing_v)
         || old.border_collapse != new.border_collapse
         || old.table_layout_fixed != new.table_layout_fixed
-        || old.list_style_none != new.list_style_none
+        || old.list_style_type != new.list_style_type
     {
         flags.insert(StyleDiffFlags::TABLE_LAYOUT);
         diff = diff.combine(StyleDiff::RelayoutRequired);
@@ -2667,9 +2666,6 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
     }
 
     if old.background_color != new.background_color
-        || old.background_size != new.background_size
-        || old.background_position != new.background_position
-        || old.background_repeat != new.background_repeat
         || old.background_image != new.background_image
         || old.background_image_url != new.background_image_url
         || old.bg != new.bg
@@ -2727,9 +2723,6 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
     if old.mix_blend_mode != new.mix_blend_mode
         || old.mask_image_url != new.mask_image_url
         || old.mask != new.mask
-        || old.mask_size != new.mask_size
-        || old.mask_position != new.mask_position
-        || old.mask_repeat != new.mask_repeat
     {
         flags.insert(StyleDiffFlags::BLEND_AND_MASK);
         diff = diff.combine(StyleDiff::RepaintOnly);
@@ -4526,7 +4519,6 @@ fn apply_incremental_declaration(
                     "right" => FloatMode::Right,
                     _ => FloatMode::None,
                 };
-                computed.float_active = computed.float_mode != FloatMode::None;
             }
         }
         "clear" => {

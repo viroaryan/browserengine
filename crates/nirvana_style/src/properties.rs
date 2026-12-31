@@ -5,8 +5,8 @@
 //! instead of scattering one-off branches through `compute.rs`.
 
 use crate::values::{
-    AlignSelf, BackgroundRepeat, BackgroundSize, ClearMode, ComputedValues, ContentKind, Direction,
-    Display, FloatMode, Length, MixBlendMode, ObjectFit, OverflowWrap, Position, TextAlign,
+    AlignSelf, ClearMode, ComputedValues, ContentKind, Direction,
+    Display, Length, MixBlendMode, ObjectFit, OverflowWrap, Position, TextAlign,
     TextOverflow, TextTransform, Transform2d, VerticalAlign, WhiteSpace, WordBreak,
 };
 use nirvana_core::color::Rgba;
@@ -158,7 +158,6 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;
     computed.pointer_events_none = parent.pointer_events_none;
-    computed.list_style_none = parent.list_style_none;
     computed.list_style_type = parent.list_style_type.clone();
     computed.list_style_inside = parent.list_style_inside;
     computed.list_style_image = parent.list_style_image.clone();
@@ -251,17 +250,14 @@ pub fn apply_css_wide_keyword(
             computed.bg_mut().images = v;
         }
         "background-size" => {
-            computed.background_size = src.background_size;
             let v = src.bg.as_ref().map(|b| b.sizes.clone()).unwrap_or_else(|| crate::background::BgLists::default().sizes);
             computed.bg_mut().sizes = v;
         }
         "background-position" => {
-            computed.background_position = src.background_position;
             let v = src.bg.as_ref().map(|b| b.positions.clone()).unwrap_or_else(|| crate::background::BgLists::default().positions);
             computed.bg_mut().positions = v;
         }
         "background-repeat" => {
-            computed.background_repeat = src.background_repeat;
             let v = src.bg.as_ref().map(|b| b.repeats.clone()).unwrap_or_else(|| crate::background::BgLists::default().repeats);
             computed.bg_mut().repeats = v;
         }
@@ -281,17 +277,14 @@ pub fn apply_css_wide_keyword(
             }
         }
         "mask-size" | "-webkit-mask-size" => {
-            computed.mask_size = src.mask_size;
             let v = src.mask.as_ref().map(|m| m.lists.sizes.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.sizes);
             computed.mask_mut().lists.sizes = v;
         }
         "mask-position" | "-webkit-mask-position" => {
-            computed.mask_position = src.mask_position;
             let v = src.mask.as_ref().map(|m| m.lists.positions.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.positions);
             computed.mask_mut().lists.positions = v;
         }
         "mask-repeat" | "-webkit-mask-repeat" => {
-            computed.mask_repeat = src.mask_repeat;
             let v = src.mask.as_ref().map(|m| m.lists.repeats.clone()).unwrap_or_else(|| crate::background::MaskLists::default().lists.repeats);
             computed.mask_mut().lists.repeats = v;
         }
@@ -435,7 +428,6 @@ pub fn apply_css_wide_keyword(
         "object-position" => computed.object_position = src.object_position,
         "float" => {
             computed.float_mode = src.float_mode;
-            computed.float_active = src.float_mode != FloatMode::None;
         }
         "clear" => computed.clear = src.clear,
         "opacity" => computed.opacity = src.opacity,
@@ -479,13 +471,11 @@ pub fn apply_css_wide_keyword(
         "scale" => computed.indiv_scale = src.indiv_scale.clone(),
         "mix-blend-mode" => computed.mix_blend_mode = src.mix_blend_mode,
         "list-style" => {
-            computed.list_style_none = src.list_style_none;
             computed.list_style_type = src.list_style_type.clone();
             computed.list_style_inside = src.list_style_inside;
             computed.list_style_image = src.list_style_image.clone();
         }
         "list-style-type" => {
-            computed.list_style_none = src.list_style_none;
             computed.list_style_type = src.list_style_type.clone();
         }
         "list-style-position" => computed.list_style_inside = src.list_style_inside,
@@ -532,8 +522,6 @@ pub fn apply_css_wide_keyword(
             // Unlisted property with a CSS-wide keyword: consume cleanly as no-op
             let _ = (
                 AlignSelf::Auto,
-                BackgroundRepeat::Repeat,
-                BackgroundSize::Auto,
                 ClearMode::None,
                 ContentKind::None,
                 Direction::Ltr,
