@@ -1,3 +1,4 @@
+//! Forked from fontdue 0.9.5 (MIT, Copyright (c) 2019 Joe C; see LICENSE-MIT) and modified.
 #![allow(non_camel_case_types)]
 
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};

@@ -1,3 +1,5 @@
+//! Forked from fontdue 0.9.5 (MIT, Copyright (c) 2019 Joe C; see LICENSE-MIT) and modified.
+
 use crate::table::parse::*;
 use std::collections::HashMap;
 

@@ -1,6 +1,9 @@
 //! Signed-area accumulation rasterizer (fontdue's, after font-rs): each outline segment
 //! adds its covered area to the cells it crosses, and a running sum along each row turns
 //! the areas into coverage. Bounds are checked: a write outside the buffer is dropped.
+//!
+//! Forked from fontdue 0.9.5 (MIT, Copyright (c) 2019 Joe C; see LICENSE-MIT) and modified.
+
 
 use crate::math::Line;
 use crate::platform::{abs, as_i32, copysign, f32x4, fract};
