@@ -149,4 +149,33 @@ class BrowserModelsTest {
         assertTrue(SmartSearchService.isUnavailableSerpHtml("<section data-nirvana-unavailable=\"1\">"))
         assertFalse(SmartSearchService.isUnavailableSerpHtml("<article class=\"result-card\">ok</article>"))
     }
+
+    @Test
+    fun omniboxSearchesNumbersAbbreviationsAndOtherSchemes() {
+        // Numbers and abbreviations are searches, not https://3.14 or https://e.g.
+        assertFalse(OmniboxRouter.looksLikeUrl("3.14"))
+        assertFalse(OmniboxRouter.looksLikeUrl("e.g."))
+        assertFalse(OmniboxRouter.looksLikeUrl("a..b"))
+        assertFalse(OmniboxRouter.looksLikeUrl("v1.2"))
+        assertFalse(OmniboxRouter.looksLikeUrl("tab\tname.org"))
+        // Another scheme would become a broken https:// address, so it is searched.
+        assertFalse(OmniboxRouter.looksLikeUrl("mailto:someone@example.com"))
+        assertFalse(OmniboxRouter.looksLikeUrl("ftp://ftp.example.org/file"))
+        assertFalse(OmniboxRouter.looksLikeUrl("javascript:alert(document.domain)"))
+    }
+
+    @Test
+    fun omniboxStillLoadsAddressesHostsAndIps() {
+        for (url in listOf(
+            "example.com", "www.example.co.uk/path?q=1#top", "example.com:8080/x", "example.com.",
+            "sub-domain.my_site.org", "user@example.com/inbox", "192.168.1.1", "192.168.1.1:8080/admin",
+            "[::1]:8080", "xn--80ak6aa92e.com", "bücher.de", "localhost", "localhost:3000",
+            "HTTPS://Example.COM", "file:///sdcard/a.html", "data:text/html,hi"
+        )) {
+            assertTrue(url, OmniboxRouter.looksLikeUrl(url))
+        }
+        assertFalse(OmniboxRouter.looksLikeUrl("999.1.1.1"))
+        assertEquals("https://example.com:8080/x", OmniboxRouter.normalizeUrl("example.com:8080/x"))
+        assertEquals("https://192.168.1.1", OmniboxRouter.normalizeUrl("192.168.1.1"))
+    }
 }

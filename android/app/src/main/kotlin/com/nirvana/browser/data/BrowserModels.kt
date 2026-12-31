@@ -44,36 +44,61 @@ enum class SearchEngine(
  * Pure omnibox input classifier and URL formatter shared by UI and unit tests.
  */
 object OmniboxRouter {
+    /** Schemes the omnibox loads as typed; anything else with a scheme is searched. */
+    private val directSchemes = listOf("http://", "https://", "data:", "file://")
+
+    private fun hasDirectScheme(lower: String) = directSchemes.any { lower.startsWith(it) }
+
+    private fun isLocalhost(lower: String) =
+        lower == "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/")
+
     fun looksLikeUrl(input: String): Boolean {
         val trimmed = input.trim()
-        if (trimmed.isEmpty() || trimmed.contains(" ")) return false
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
         val lower = trimmed.lowercase()
-        if (lower.startsWith("http://") ||
-            lower.startsWith("https://") ||
-            lower.startsWith("data:") ||
-            lower.startsWith("file://")
-        ) {
-            return true
-        }
-        if (lower == "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/")) {
-            return true
-        }
-        val dotIdx = trimmed.indexOf('.')
-        return dotIdx > 0 && dotIdx < trimmed.length - 1
+        if (hasDirectScheme(lower) || isLocalhost(lower)) return true
+        // `mailto:a@b.com`, `ftp://x.org`, `javascript:...`: another scheme, which
+        // `normalizeUrl` would turn into a broken https:// address.
+        if (Regex("^[a-z][a-z0-9+.-]*:(//|[^0-9/])").containsMatchIn(lower)) return false
+        return isHostLike(hostOf(trimmed))
     }
 
     fun normalizeUrl(input: String): String {
         val trimmed = input.trim()
         val lower = trimmed.lowercase()
         return when {
-            lower.startsWith("http://") ||
-                lower.startsWith("https://") ||
-                lower.startsWith("data:") ||
-                lower.startsWith("file://") -> trimmed
-            lower == "localhost" || lower.startsWith("localhost:") || lower.startsWith("localhost/") ->
-                "http://$trimmed"
+            hasDirectScheme(lower) -> trimmed
+            isLocalhost(lower) -> "http://$trimmed"
             else -> "https://$trimmed"
         }
+    }
+
+    /** The host of a scheme-less address: before any path, query or fragment, without a port. */
+    private fun hostOf(address: String): String {
+        val end = address.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) address.length else it }
+        val authority = address.substring(0, end).substringAfterLast('@')
+        if (authority.startsWith("[")) return authority.substringBefore(']') + "]"
+        val colon = authority.lastIndexOf(':')
+        return if (colon >= 0 && authority.substring(colon + 1).all { it.isDigit() }) authority.substring(0, colon) else authority
+    }
+
+    /**
+     * A dotted name whose last label (the top-level domain) is two or more letters,
+     * an IPv4 address with four parts, or a bracketed IPv6 address. `3.14`, `e.g.`,
+     * `a..b` and `.hidden` are searches.
+     */
+    private fun isHostLike(host: String): Boolean {
+        if (host.startsWith("[") && host.endsWith("]") && host.length > 2) return true
+        val name = host.removeSuffix(".")
+        val labels = name.split('.')
+        if (labels.size < 2 || labels.any { it.isEmpty() }) return false
+        if (labels.all { l -> l.all { it.isDigit() } }) {
+            return labels.size == 4 && labels.all { it.length <= 3 && it.toInt() <= 255 }
+        }
+        val tld = labels.last()
+        val tldOk = (tld.length >= 2 && tld.all { it.isLetter() }) ||
+            (tld.startsWith("xn--") && tld.length > 4)
+        return tldOk && labels.all { l -> l.all { it.isLetterOrDigit() || it == '-' || it == '_' } }
     }
 }
 
