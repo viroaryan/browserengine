@@ -144,6 +144,9 @@ impl Font {
             collection_index,
             ..FontSettings::default()
         };
+        if !fontdue_name_is_safe(data, collection_index) {
+            return Err("malformed font name table");
+        }
         let inner = shared_inner(data, settings)?;
         let axes: Vec<Axis> = ttf_parser::Face::parse(data, collection_index)
             .map(|f| {
@@ -596,4 +599,24 @@ mod shared_parse_tests {
         assert!(a.has_glyph('A') && b.has_glyph('A'));
         assert_eq!(a.inner().units_per_em(), b.inner().units_per_em());
     }
+}
+
+/// `fontdue` decodes the face's first Unicode full-name record (name id 4) as UTF-16 with
+/// no checks: an odd-length record indexes past the end (a panic), and an unpaired
+/// surrogate builds an invalid `char` (undefined behaviour). A web font controls those
+/// bytes, so such a font is refused before it reaches `fontdue`. Found by `cargo fuzz`
+/// (`fuzz/fuzz_targets/font_parse.rs`).
+fn fontdue_name_is_safe(data: &[u8], collection_index: u32) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, collection_index) else {
+        return true; // fontdue fails to parse it too, before reading names
+    };
+    let Some(name) = face.names().into_iter().find(|n| n.name_id == 4 && n.is_unicode()) else {
+        return true;
+    };
+    let b = name.name;
+    if b.len() % 2 != 0 {
+        return false;
+    }
+    let units = b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]]));
+    char::decode_utf16(units).all(|r| r.is_ok())
 }

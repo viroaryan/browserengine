@@ -1,0 +1,23 @@
+//! Inputs that crashed an image decoder under `cargo fuzz` (see `fuzz/`). Each file in
+//! `tests/fixtures/fuzz/` must decode or fail cleanly, never panic.
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fuzz");
+
+#[test]
+fn fuzz_found_images_do_not_panic() {
+    let mut n = 0;
+    for entry in std::fs::read_dir(DIR).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = nirvana_gfx::image::decode_image_with_animation(&bytes);
+        n += 1;
+    }
+    assert!(n > 0);
+}
+
+#[test]
+fn png_with_bit_depth_zero_is_rejected() {
+    // An APNG-path decode of IHDR depth 0 indexed an empty row.
+    let bytes = std::fs::read(format!("{DIR}/png_depth0.png")).unwrap();
+    assert!(nirvana_gfx::image::decode_image_with_animation(&bytes).is_err());
+}

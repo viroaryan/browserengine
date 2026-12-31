@@ -13,6 +13,10 @@ nirvana_css = { path = "../crates/nirvana_css" }
 nirvana_gfx = { path = "../crates/nirvana_gfx" }
 nirvana_html = { path = "../crates/nirvana_html" }
 nirvana_url = { path = "../crates/nirvana_url" }
+nirvana_font = { path = "../crates/nirvana_font" }
+nirvana_media = { path = "../crates/nirvana_media" }
+nirvana_net = { path = "../crates/nirvana_net" }
+nirvana_adblock = { path = "../crates/nirvana_adblock" }
 priti12 = { path = "../crates/priti12" }
 
 [[bin]]
@@ -46,6 +50,62 @@ bench = false
 [[bin]]
 name = "image_decode"
 path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "js_parse"
+path = "fuzz_targets/js_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "regexp"
+path = "fuzz_targets/regexp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_parse"
+path = "fuzz_targets/font_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_containers"
+path = "fuzz_targets/media_containers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_text"
+path = "fuzz_targets/media_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_headers"
+path = "fuzz_targets/net_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_binary"
+path = "fuzz_targets/net_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "adblock_rules"
+path = "fuzz_targets/adblock_rules.rs"
 test = false
 doc = false
 bench = false

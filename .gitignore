@@ -49,3 +49,8 @@ crates/nirvana_html/tests/html5lib-tests/
 
 # Phone survey screenshots (Chrome is signed in on the test phone): keep only results
 harness/phone/*/*.png
+# cargo-fuzz working files (crashes worth keeping become tests under crates/*/tests/fixtures/fuzz)
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/

@@ -22,6 +22,16 @@ struct Header {
 }
 
 impl Header {
+    /// Whether the bit depth is one the colour type allows (PNG spec, IHDR table).
+    fn format_ok(&self) -> bool {
+        match self.color {
+            0 => matches!(self.depth, 1 | 2 | 4 | 8 | 16),
+            3 => matches!(self.depth, 1 | 2 | 4 | 8),
+            2 | 4 | 6 => matches!(self.depth, 8 | 16),
+            _ => false,
+        }
+    }
+
     fn channels(&self) -> usize {
         match self.color {
             0 | 3 => 1,
@@ -75,13 +85,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
                     color: body[9],
                     interlaced: body[12] == 1,
                 };
-                let ok_depth = match h.color {
-                    0 => matches!(h.depth, 1 | 2 | 4 | 8 | 16),
-                    3 => matches!(h.depth, 1 | 2 | 4 | 8),
-                    2 | 4 | 6 => matches!(h.depth, 8 | 16),
-                    _ => false,
-                };
-                if !ok_depth || body[10] != 0 || body[11] != 0 {
+                if !h.format_ok() || body[10] != 0 || body[11] != 0 {
                     return Err(CodecError::new("unsupported PNG format"));
                 }
                 if h.width == 0 || h.height == 0 || (h.width as usize).saturating_mul(h.height as usize) > max_pixels {
@@ -214,6 +218,11 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, C
                     return Err(CodecError::new("short IHDR"));
                 }
                 let h = Header { width: be32(body), height: be32(&body[4..]), depth: body[8], color: body[9], interlaced: body[12] == 1 };
+                // Same checks as a still PNG: a bit depth the colour type doesn't allow
+                // (0, for one) gives zero-byte rows that the row writer can't index.
+                if !h.format_ok() || body[10] != 0 || body[11] != 0 {
+                    return Err(CodecError::new("unsupported PNG format"));
+                }
                 if h.width == 0 || h.height == 0 || (h.width as usize).saturating_mul(h.height as usize) > max_pixels {
                     return Err(CodecError::new("PNG dimensions out of range"));
                 }
