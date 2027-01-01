@@ -163,9 +163,26 @@ behind its `asm` feature, which the engine had off.
 - Speed on ARM64: 1,767 -> 1,260 ms in qemu, which emulates NEON slowly, so this
   understates a phone. Needs a check on a real phone.
 
-Next in this area: AVIF's own YUV to RGB conversion in `codec/avif.rs` (float per pixel,
-sampled through closures) is now about 20% of an AVIF decode; an integer path for the
-common 8-bit SDR case. Then JPEG and PNG, about 2x slower than the `image` crate.
+AVIF colour conversion (same round): `decode_av01` converted every pixel in `f32`
+through closures (bounds-checked sampling, bilinear chroma per pixel). The usual web
+AVIF (8-bit, SDR, a YCbCr matrix, 4:2:0 / 4:2:2 / 4:4:4) now takes an integer path
+(`yuv8_to_rgb`: 16.16 fixed point, separable bilinear chroma with the same centred
+taps). HDR, 10/12-bit, identity/YCgCo and grey keep the float path. Tests: the taps
+equal the float path's for every size 1 to 39; every sampled (Y, Cb, Cr) for BT.709,
+BT.601 and BT.2020 in both ranges is within one level of the float formula; on the 15
+files above at most one level differs (0 to 0.45% of channels).
+
+A 1920x1080 4:2:0 AVIF photo (Pillow/libavif, quality 60, 515 KB), best of 5:
+
+| Build | before | after |
+|---|---|---|
+| x86-64, no assembly | 152 ms | 59 ms |
+| ARM64 in qemu (assembly + integer path vs neither) | 1,190 ms | 188 ms |
+
+(The 1080p file in the first table was RGB-coded, identity matrix, so it keeps the float
+path; real web AVIFs are 4:2:0 like this one.)
+
+Next in this area: JPEG and PNG, about 2x slower than the `image` crate.
 
 ## Next candidates
 

@@ -411,6 +411,16 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
     let (up, vp) = (pic.plane(PlanarImageComponent::U), pic.plane(PlanarImageComponent::V));
     // Chroma is upsampled bilinearly with centred sample positions (as libavif does).
     let (cw, chh) = ((w_us + ssx) >> ssx, (h_us + ssy) >> ssy);
+    // The usual web AVIF (8-bit, SDR, a YCbCr matrix) goes through an integer path with
+    // the same centred bilinear chroma upsampling; results match the float path below
+    // within one level per channel.
+    if !hbd && layout != 0 && transfer != 16 && transfer != 18 && !matches!(matrix, 0 | 8) {
+        let coeffs = Yuv8Coeffs::new(kr, kb, full);
+        let planes = Yuv8Planes { y: yp, ys, u: up, v: vp, cs, cw, ch: chh };
+        if let Some(px) = yuv8_to_rgb(&planes, w_us, h_us, ssx, ssy, &coeffs) {
+            return Ok(Plane { w, h: hh, px });
+        }
+    }
     let chroma = |plane: &[u8], x: usize, y: usize| -> f32 {
         if ssx == 0 && ssy == 0 {
             return sample(plane, cs, x, y);
@@ -520,6 +530,107 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
         }
     }
     Ok(Plane { w, h: hh, px })
+}
+
+/// 8-bit planes of one decoded picture (chroma `cw` x `ch` with stride `cs`).
+struct Yuv8Planes<'a> {
+    y: &'a [u8],
+    ys: usize,
+    u: &'a [u8],
+    v: &'a [u8],
+    cs: usize,
+    cw: usize,
+    ch: usize,
+}
+
+/// YCbCr to RGB as 16.16 fixed point, scaled so a luma sample and a chroma sum with
+/// weight 16 (the bilinear taps) give 8-bit output after `>> 16`, rounding included.
+struct Yuv8Coeffs {
+    ky: i32,
+    oy: i32,
+    rv: i32,
+    gu: i32,
+    gv: i32,
+    bu: i32,
+}
+
+impl Yuv8Coeffs {
+    fn new(kr: f32, kb: f32, full: bool) -> Self {
+        let (kr, kb) = (f64::from(kr), f64::from(kb));
+        let kg = 1.0 - kr - kb;
+        // Luma and chroma to the 0..255 scale: full range as is, limited range from 16..235
+        // and 16..240 (chroma centred on 128).
+        let (sy, oy, sc) = if full { (1.0, 0.0, 1.0) } else { (255.0 / 219.0, -16.0 * 255.0 / 219.0, 255.0 / 224.0) };
+        let one = 65536.0;
+        // Chroma arrives as a sum with weight 16, centred on 128 * 16.
+        let c = sc / 16.0 * one;
+        let fx = |v: f64| v.round() as i32;
+        Self {
+            ky: fx(sy * one),
+            oy: fx((oy + 0.5) * one),
+            rv: fx(2.0 * (1.0 - kr) * c),
+            gu: fx(2.0 * kb * (1.0 - kb) / kg * c),
+            gv: fx(2.0 * kr * (1.0 - kr) / kg * c),
+            bu: fx(2.0 * (1.0 - kb) * c),
+        }
+    }
+}
+
+/// One output position's chroma taps: two source indices and the weight (in sixteenths)
+/// of the second, for centred bilinear upsampling like the float path's.
+fn chroma_taps(n_out: usize, n_in: usize, sub: usize) -> Vec<(usize, usize, i32)> {
+    (0..n_out)
+        .map(|i| {
+            if sub == 0 {
+                return (i.min(n_in - 1), i.min(n_in - 1), 0);
+            }
+            // Sample position (i - 0.5) / 2 in chroma units, in quarters: 2i - 1.
+            let q = 2 * i as isize - 1;
+            let i0 = q.div_euclid(4);
+            let frac = q.rem_euclid(4) as i32; // quarters past i0
+            let clamp = |v: isize| v.clamp(0, n_in as isize - 1) as usize;
+            (clamp(i0), clamp(i0 + 1), frac * 4)
+        })
+        .collect()
+}
+
+/// 8-bit YCbCr (4:2:0, 4:2:2 or 4:4:4) to packed RGB. `None` when a plane is shorter
+/// than its stride and size say, so the caller's checked path handles it.
+fn yuv8_to_rgb(p: &Yuv8Planes, w: usize, h: usize, ssx: usize, ssy: usize, k: &Yuv8Coeffs) -> Option<Vec<u8>> {
+    if p.cw == 0 || p.ch == 0 {
+        return None;
+    }
+    let y_need = (h - 1).checked_mul(p.ys)?.checked_add(w)?;
+    let c_need = (p.ch - 1).checked_mul(p.cs)?.checked_add(p.cw)?;
+    if p.y.len() < y_need || p.u.len() < c_need || p.v.len() < c_need {
+        return None;
+    }
+    let xt = chroma_taps(w, p.cw, ssx);
+    let yt = chroma_taps(h, p.ch, ssy);
+    let mut out = vec![0u8; w * h * 3];
+    let mut row_u = vec![0i32; p.cw];
+    let mut row_v = vec![0i32; p.cw];
+    let clamp8 = |v: i32| (v >> 16).clamp(0, 255) as u8;
+    for (y, (out_row, &(ya, yb, wy))) in out.chunks_exact_mut(w * 3).zip(yt.iter()).enumerate() {
+        // Vertical pass into one row (weight 16 on each entry), then the horizontal taps.
+        let (ua, ub) = (&p.u[ya * p.cs..ya * p.cs + p.cw], &p.u[yb * p.cs..yb * p.cs + p.cw]);
+        let (va, vb) = (&p.v[ya * p.cs..ya * p.cs + p.cw], &p.v[yb * p.cs..yb * p.cs + p.cw]);
+        for i in 0..p.cw {
+            row_u[i] = i32::from(ua[i]) * (16 - wy) + i32::from(ub[i]) * wy;
+            row_v[i] = i32::from(va[i]) * (16 - wy) + i32::from(vb[i]) * wy;
+        }
+        let luma = &p.y[y * p.ys..y * p.ys + w];
+        for ((px, &yv), &(xa, xb, wx)) in out_row.as_chunks_mut::<3>().0.iter_mut().zip(luma.iter()).zip(xt.iter()) {
+            // Both passes weigh by sixteenths: the sum carries 256, back to 16 here.
+            let u = ((row_u[xa] * (16 - wx) + row_u[xb] * wx + 8) >> 4) - 128 * 16;
+            let v = ((row_v[xa] * (16 - wx) + row_v[xb] * wx + 8) >> 4) - 128 * 16;
+            let yy = i32::from(yv) * k.ky + k.oy;
+            px[0] = clamp8(yy + v * k.rv);
+            px[1] = clamp8(yy - u * k.gu - v * k.gv);
+            px[2] = clamp8(yy + u * k.bu);
+        }
+    }
+    Some(out)
 }
 
 fn av1_decode(data: Vec<u8>, threads: u32) -> Result<rav1d::Picture, CodecError> {
@@ -711,5 +822,77 @@ fn mirror(img: &mut Rgba8Image, axis: u8) {
             let (a, b) = img.pixels.split_at_mut((h - 1 - y) * w * 4);
             a[y * w * 4..(y + 1) * w * 4].swap_with_slice(&mut b[..w * 4]);
         }
+    }
+}
+
+#[cfg(test)]
+mod yuv8_tests {
+    use super::*;
+
+    /// The float path's tap and weight for output `i`, as `decode_av01` computes them.
+    fn float_tap(i: usize, n_in: usize, sub: usize) -> (usize, usize, f32) {
+        if sub == 0 {
+            return (i.min(n_in - 1), i.min(n_in - 1), 0.0);
+        }
+        let f = (i as f32 - 0.5) * 0.5;
+        let x0 = f.floor();
+        let cl = |v: f32| (v.max(0.0) as usize).min(n_in - 1);
+        (cl(x0), cl(x0 + 1.0), f - x0)
+    }
+
+    #[test]
+    fn chroma_taps_match_the_float_path() {
+        for n_out in 1..40 {
+            for sub in [0, 1] {
+                let n_in = (n_out + sub) >> sub;
+                for (i, &(a, b, w)) in chroma_taps(n_out, n_in, sub).iter().enumerate() {
+                    let (fa, fb, fw) = float_tap(i, n_in, sub);
+                    assert_eq!((a, b), (fa, fb), "n_out {n_out} sub {sub} i {i}");
+                    assert_eq!(w as f32 / 16.0, fw, "n_out {n_out} sub {sub} i {i}");
+                }
+            }
+        }
+    }
+
+    /// Every 8-bit (Y, Cb, Cr) in 4:4:4 against the float formula, for the usual matrices
+    /// and both ranges: at most one level apart.
+    #[test]
+    fn integer_conversion_is_within_one_level_of_float() {
+        for (kr, kb) in [(0.2126f32, 0.0722f32), (0.299, 0.114), (0.2627, 0.0593)] {
+            for full in [false, true] {
+                let k = Yuv8Coeffs::new(kr, kb, full);
+                let kg = 1.0 - kr - kb;
+                let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                for y in (0..=255u8).step_by(3) {
+                    for u in (0..=255u8).step_by(5) {
+                        for v in (0..=255u8).step_by(5) {
+                            let planes = Yuv8Planes { y: &[y], ys: 1, u: &[u], v: &[v], cs: 1, cw: 1, ch: 1 };
+                            let got = yuv8_to_rgb(&planes, 1, 1, 0, 0, &k).unwrap();
+                            let (yf, uf, vf) = (f32::from(y), f32::from(u), f32::from(v));
+                            let yy = if full { yf / 255.0 } else { (yf - 16.0) / 219.0 };
+                            let (uu, vv) = if full {
+                                ((uf - 128.0) / 255.0, (vf - 128.0) / 255.0)
+                            } else {
+                                ((uf - 128.0) / 224.0, (vf - 128.0) / 224.0)
+                            };
+                            let r = yy + 2.0 * (1.0 - kr) * vv;
+                            let b = yy + 2.0 * (1.0 - kb) * uu;
+                            let g = (yy - kr * r - kb * b) / kg;
+                            let want = [to8(r), to8(g), to8(b)];
+                            for c in 0..3 {
+                                assert!(got[c].abs_diff(want[c]) <= 1, "{y} {u} {v} full {full}: {got:?} vs {want:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_planes_fall_back_to_the_checked_path() {
+        let k = Yuv8Coeffs::new(0.299, 0.114, false);
+        let planes = Yuv8Planes { y: &[0; 3], ys: 2, u: &[0; 1], v: &[0; 1], cs: 1, cw: 1, ch: 1 };
+        assert!(yuv8_to_rgb(&planes, 2, 2, 1, 1, &k).is_none());
     }
 }
