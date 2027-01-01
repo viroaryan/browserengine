@@ -195,6 +195,13 @@ class NirvanaView @JvmOverloads constructor(
     var onNewTabListener: ((String) -> Unit)? = null
 
     /**
+     * A file the page asked to save (`<a download>`, an Export button): the offer's JSON,
+     * the file's bytes for a `blob:`/`data:` file (else null: download the address), and
+     * the page's cookies for the address.
+     */
+    var onDownloadListener: ((String, ByteArray?, String?) -> Unit)? = null
+
+    /**
      * Pull-to-refresh: how far the page has been pulled down past its top, in view pixels
      * (with resistance applied). `done` is true once, when the finger lifts (distance is 0
      * when the gesture was cancelled). Called on the UI thread.
@@ -415,6 +422,13 @@ class NirvanaView @JvmOverloads constructor(
                         }
                         for (url in eng.takeNewTabRequests()) {
                             post { onNewTabListener?.invoke(url) }
+                        }
+                        while (true) {
+                            val offer = eng.takeScriptDownload() ?: break
+                            val bytes = eng.takeScriptDownloadBytes()
+                            val url = runCatching { org.json.JSONObject(offer).optString("url") }.getOrDefault("")
+                            val cookie = if (bytes == null && url.isNotEmpty()) eng.cookieHeader(url) else null
+                            post { onDownloadListener?.invoke(offer, bytes, cookie) }
                         }
                         deliverPageHandoffs(eng)
                         // GIFs / APNGs / animated WebPs on the page advance on their own clock;

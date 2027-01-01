@@ -1,10 +1,14 @@
 package com.nirvana.browser.engine
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+import java.io.IOException
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -48,5 +52,67 @@ object Downloads {
         } catch (_: SecurityException) {
             null
         }
+    }
+
+    /**
+     * Writes a file the page made itself (a web app's Export button, a `blob:` or `data:`
+     * link) to Downloads, under the name the page gave. Returns the name it was saved
+     * under, or null. Runs on a background thread: the file can be large.
+     */
+    fun save(context: Context, offerJson: String, bytes: ByteArray): String? {
+        val offer = try {
+            JSONObject(offerJson)
+        } catch (_: JSONException) {
+            return null
+        }
+        val name = offer.optString("filename").ifEmpty { "download" }
+        val mime = offer.optString("mime").ifEmpty { "application/octet-stream" }
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+                val written = resolver.openOutputStream(uri)?.use { it.write(bytes); true } ?: false
+                if (!written) {
+                    resolver.delete(uri, null, null)
+                    return null
+                }
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                name
+            } else {
+                // Before Android 10 the shared folder needs a storage permission.
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return null
+                dir.mkdirs()
+                var n = 0
+                var file = File(dir, name)
+                while (file.exists() && n < 1000) {
+                    n += 1
+                    file = File(dir, numberedName(name, n))
+                }
+                file.writeBytes(bytes)
+                file.name
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
+    /** `report.csv` → `report (2).csv`: the name of the [n]th file saved under one name. */
+    fun numberedName(name: String, n: Int): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0) "${name.substring(0, dot)} ($n)${name.substring(dot)}" else "$name ($n)"
     }
 }

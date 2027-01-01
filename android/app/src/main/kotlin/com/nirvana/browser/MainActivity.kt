@@ -1039,6 +1039,21 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (currentTab().openedByScript) closeTabAt(activeTabIndex) }
         }
         nirvanaView.onOrientationLockListener = { o -> runOnUiThread { lockPageOrientation(o) } }
+        nirvanaView.onDownloadListener = { offer, bytes, cookie ->
+            runOnUiThread {
+                if (bytes == null) {
+                    val name = com.nirvana.browser.engine.Downloads.start(this, offer, cookie)
+                    notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
+                } else {
+                    Thread {
+                        val name = com.nirvana.browser.engine.Downloads.save(applicationContext, offer, bytes)
+                        runOnUiThread {
+                            notice(if (name != null) "Saved $name to Downloads" else "Couldn't save the file", long = name == null)
+                        }
+                    }.start()
+                }
+            }
+        }
         nirvanaView.onNewTabListener = { url ->
             runOnUiThread {
                 if (pageMayOpen(url)) {

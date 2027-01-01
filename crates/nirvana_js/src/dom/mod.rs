@@ -148,6 +148,17 @@ pub fn is_script_image_key(key: &str) -> bool {
     key.starts_with("nirvana-canvas:") || key.starts_with("nirvana-bitmap:")
 }
 
+/// A file a link with a `download` attribute asked to save (`<a download>`, including the
+/// `a.click()` a web app's Export button makes): the address, the name the page gave,
+/// and for a `blob:` or `data:` address its bytes and type, read at once because the
+/// page usually revokes the blob right after.
+#[derive(Clone, Debug)]
+pub struct ScriptDownload {
+    pub url: String,
+    pub name: String,
+    pub data: Option<(Vec<u8>, String)>,
+}
+
 /// A script-submitted POST form: absolute action URL, `enctype`, and the entry list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FormPost {
@@ -177,6 +188,8 @@ pub struct DomHandle {
     /// A form that script submitted with `method=post`: (absolute URL, enctype, entries).
     /// `pending_navigation` holds the same URL; the engine sends these as the body.
     pub pending_form_post: Rc<RefCell<Option<FormPost>>>,
+    /// Files links with a `download` attribute asked to save, for the embedder to take.
+    pub pending_downloads: Rc<RefCell<Vec<ScriptDownload>>>,
     /// Set by the embedder; without it canvas read-back gives transparent pixels.
     pub canvas_backend: Rc<RefCell<Option<Rc<CanvasBackend>>>>,
     /// When the engine last delivered a user tap (transient activation), and whether any came.
@@ -284,6 +297,7 @@ impl DomHandle {
             natives: Rc::new(RefCell::new(None)),
             pending_navigation: Rc::new(RefCell::new(None)),
             pending_form_post: Rc::new(RefCell::new(None)),
+            pending_downloads: Rc::new(RefCell::new(Vec::new())),
             canvas_backend: Rc::new(RefCell::new(None)),
             dialog_handler: Rc::new(RefCell::new(None)),
             user_activation: Rc::new(Cell::new(None)),

@@ -889,6 +889,41 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeD
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// A file the page asked to save (`<a download>`), once, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, NirvanaEngine::take_script_download).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The bytes of the `blob:`/`data:` file `nativeTakeScriptDownload` returned last, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownloadBytes(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jbyteArray {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(bytes) = with_engine_mut(engine_ptr, NirvanaEngine::take_script_download_bytes).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.byte_array_from_slice(&bytes).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// The caret's position in the focused field, in characters, or -1.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusedCaret(

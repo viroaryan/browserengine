@@ -222,6 +222,50 @@ pub fn download_offer(
     ))
 }
 
+/// A file a `download` link asked to save: the offer as JSON,
+/// `{"url","filename","mime","size","inline"}`. The name is the one the page gave, else
+/// the address's (or "download" for a `blob:`/`data:` file), with an extension for its
+/// type when it has none. `data` is a `blob:`/`data:` file's bytes and type
+/// (`inline` true); other addresses must be http(s) and are fetched by the app.
+pub fn link_download_offer(url: &Url, name: &str, data: Option<&(Vec<u8>, String)>) -> Option<String> {
+    let inline = data.is_some();
+    if !inline && !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut filename = safe_file_name(name);
+    if filename.is_empty() && !inline {
+        filename = safe_file_name(&file_name(url));
+    }
+    if filename.is_empty() {
+        filename = "download".to_string();
+    }
+    let mut mime = data
+        .map(|(_, m)| m.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if mime.is_empty() {
+        mime = filename
+            .rsplit_once('.')
+            .and_then(|(_, ext)| nirvana_ipc::downloads::extension_to_mime(ext))
+            .unwrap_or("application/octet-stream")
+            .to_string();
+    }
+    if !filename.contains('.')
+        && let Some(ext) = nirvana_ipc::downloads::mime_to_extension(&mime).filter(|e| *e != "bin")
+    {
+        filename = format!("{filename}.{ext}");
+    }
+    let size = data.map_or(-1, |(b, _)| i64::try_from(b.len()).unwrap_or(-1));
+    let esc = crate::sandbox::json_escape;
+    // A blob: or data: address means nothing outside the page; the app saves the bytes.
+    let shown_url = if inline { String::new() } else { url.as_str().to_string() };
+    Some(format!(
+        r#"{{"url":"{}","filename":"{}","mime":"{}","size":{size},"inline":{inline}}}"#,
+        esc(&shown_url),
+        esc(&filename),
+        esc(&mime)
+    ))
+}
+
 /// The file name a `Content-Disposition` header gives: `filename*=` (RFC 8187,
 /// percent-encoded UTF-8) before `filename=`.
 pub fn disposition_filename(header: &str) -> Option<String> {
