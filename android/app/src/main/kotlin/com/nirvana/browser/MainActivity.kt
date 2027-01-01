@@ -808,7 +808,16 @@ class MainActivity : AppCompatActivity() {
 
         btnBack.setColorFilter(primaryText)
         btnForward.setColorFilter(primaryText)
-        btnHome.setColorFilter(primaryText)
+        // On the start page the home button shows where you are: accent ink on a soft pill.
+        if (tab.isOnHome) {
+            btnHome.setColorFilter(pal.accentColor)
+            btnHome.background = Ui.ripple(pal, Ui.rounded(pal.accentSoftBg, r(18)).let {
+                android.graphics.drawable.InsetDrawable(it, Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9))
+            }, r(18))
+        } else {
+            btnHome.setColorFilter(primaryText)
+            btnHome.background = Ui.ripple(pal, null, r(22))
+        }
         btnRefresh.setColorFilter(primaryText)
         btnMenu.setColorFilter(primaryText)
         btnClearUrl.setColorFilter(secondaryText)
