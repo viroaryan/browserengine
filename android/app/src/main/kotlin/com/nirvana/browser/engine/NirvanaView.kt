@@ -188,6 +188,9 @@ class NirvanaView @JvmOverloads constructor(
 
     var onLinkClickListener: ((String) -> Unit)? = null
 
+    /** A tapped link for another app (`tel:`, `mailto:`, `intent:`...); see [AppLinks]. */
+    var onAppLinkListener: ((String) -> Unit)? = null
+
     /** A URL the page opened with `window.open` during a tap: the app opens it in a new tab. */
     var onNewTabListener: ((String) -> Unit)? = null
 
@@ -936,6 +939,11 @@ class NirvanaView @JvmOverloads constructor(
                 }
                 if (hit != null && !hit.href.isNullOrEmpty()) {
                     val resolved = resolveUrl(baseHref, hit.href)
+                    // A call, mail, message, map or app link opens its app.
+                    if (AppLinks.isAppLink(resolved)) {
+                        onAppLinkListener?.invoke(resolved)
+                        return true
+                    }
                     val listener = onLinkClickListener
                     if (listener != null) {
                         listener.invoke(resolved)

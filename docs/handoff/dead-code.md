@@ -1001,3 +1001,19 @@ What was fake or unused, and what it is now:
   Android popup, not engine-painted.
 - Tests: `nirvana_android/tests/datalist_suggestions_test.rs` (2). Suite 4048 pass, 1
   known; Kotlin compile/tests/lint and aarch64 clippy pass on CI (wip/deadcode-round-47).
+
+## Round 48: call, mail, WhatsApp, map and intent links open their app (Jan 1)
+- **Tapping a `tel:`, `mailto:`, `sms:`, `geo:`, `whatsapp:`, `upi:` or `intent:` link did
+  nothing.** The engine reported the href, but `NavigationPolicy.pageMayNavigate`
+  (correctly) refuses non-web schemes for page navigation and the app only logged it.
+  Business sites' "Call", "Email us", "Chat on WhatsApp", "Directions" and UPI "Pay"
+  buttons were dead.
+- Kotlin `engine/AppLinks.kt`: any scheme the browser does not load itself is an app
+  link; `open` starts `ACTION_VIEW` with `CATEGORY_BROWSABLE` (the dialer with the number,
+  not a call). An `intent:` link is parsed with `Intent.parseUri`, limited to view, with
+  its component and selector removed; when no app takes it, its
+  `S.browser_fallback_url` (http/https only) loads instead, otherwise a notice says no
+  app can open it. Only a tap (`NirvanaView.onAppLinkListener`, from the tap path)
+  opens an app; script navigations to these schemes stay refused. No manifest change
+  (`startActivity` needs no `<queries>`).
+- Tests: Kotlin `AppLinksTest` (3). CI: Kotlin compile/tests/lint pass (wip/deadcode-round-48).
