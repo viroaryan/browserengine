@@ -14,7 +14,11 @@ mkdir -p "$OUT"
 LOG="$OUT/steps.log"
 : > "$LOG"
 
-log() { echo "$*" | tee -a "$LOG"; }
+log() {
+    echo "$*" | tee -a "$LOG"
+    # Steps that didn't happen show as warnings on the CI run.
+    case "$*" in MISSING*|*failed*) [ -n "${GITHUB_ACTIONS:-}" ] && echo "::warning::$*" ;; esac
+}
 
 shot() {
     sleep "${2:-2}"

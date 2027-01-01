@@ -61,7 +61,12 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease -PnirvanaEngine=prebuilt --no-daemon
+          # Kotlin and Gradle errors also become annotations on the run, readable from the API.
+          set -o pipefail
+          ./gradlew :app:assembleRelease :app:testReleaseUnitTest -PnirvanaEngine=prebuilt --no-daemon 2>&1 | tee ../gradle.log || {
+            grep -E '^e: |What went wrong|^> ' ../gradle.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk "../out/nirvana-$(git rev-parse --short HEAD).apk"
           ls -la ../out
@@ -111,7 +116,11 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease -PnirvanaAbis=x86_64 -PnirvanaEngine=prebuilt --no-daemon
+          set -o pipefail
+          ./gradlew :app:assembleRelease -PnirvanaAbis=x86_64 -PnirvanaEngine=prebuilt --no-daemon 2>&1 | tee ../gradle.log || {
+            grep -E '^e: |What went wrong|^> ' ../gradle.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
 
       - name: Enable KVM
         run: |
