@@ -31,3 +31,15 @@ class RecentPagesTest {
         assertEquals(listOf("https://en.wikipedia.org/wiki/Taj_Mahal", "https://github.com/"), r.map { it.url })
     }
 }
+
+class HistorySearchTest {
+    @Test
+    fun everyWordMustMatchTitleOrAddress() {
+        val item = com.nirvana.browser.data.HistoryItem("Taj Mahal - Wikipedia", "https://en.wikipedia.org/wiki/Taj_Mahal", 1)
+        val s = com.nirvana.browser.ui.sheets.BrowserListsSheet
+        org.junit.Assert.assertTrue(s.matchesHistory(item, ""))
+        org.junit.Assert.assertTrue(s.matchesHistory(item, "taj wikipedia"))
+        org.junit.Assert.assertTrue(s.matchesHistory(item, "  MAHAL  "))
+        org.junit.Assert.assertFalse(s.matchesHistory(item, "taj github"))
+    }
+}

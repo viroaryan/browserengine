@@ -139,9 +139,47 @@ object BrowserListsSheet {
         onDeleteItem: (HistoryItem) -> Unit
     ) {
         val f = frame(activity, palette, "History", fullHeight = history.size > 6)
+        var query = ""
 
-        fun render() {
-            f.body.removeAllViews()
+        // A search box over the list (for longer histories): matches titles and addresses.
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var render: () -> Unit
+        if (history.size > 5) {
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = Ui.rounded(palette.controlBg, Ui.dp(activity, 22).toFloat())
+                setPadding(Ui.dp(activity, 14), 0, Ui.dp(activity, 10), 0)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 44)).apply {
+                    setMargins(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 6))
+                }
+            }
+            box.addView(Ui.icon(activity, R.drawable.ic_search, 18, palette.secondaryText))
+            box.addView(android.widget.EditText(activity).apply {
+                hint = "Search history"
+                background = null
+                setSingleLine()
+                setTextColor(palette.primaryText)
+                setHintTextColor(palette.secondaryText)
+                com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+                setPadding(Ui.dp(activity, 10), 0, 0, 0)
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        query = s?.toString()?.trim().orEmpty()
+                        render()
+                    }
+                })
+            })
+            f.body.addView(box)
+        }
+        f.body.addView(list)
+
+        render = render@{
+            list.removeAllViews()
             f.action.visibility = if (history.isEmpty()) View.GONE else View.VISIBLE
             f.action.text = activity.getString(R.string.clear_all)
             f.action.setTextColor(palette.dangerColor)
@@ -151,20 +189,26 @@ object BrowserListsSheet {
                 render()
             }
             if (history.isEmpty()) {
-                f.body.addView(empty(activity, palette, R.drawable.ic_history,
+                list.addView(empty(activity, palette, R.drawable.ic_history,
                     "No history", "Pages you visit in normal tabs show up here."))
-                return
+                return@render
+            }
+            val shown = history.toList().filter { matchesHistory(it, query) }
+            if (shown.isEmpty()) {
+                list.addView(empty(activity, palette, R.drawable.ic_search,
+                    "Nothing found", "No page in your history matches \"$query\"."))
+                return@render
             }
             var lastDay = ""
-            for (item in history.toList()) {
+            for (item in shown) {
                 val day = dayLabel(item.visitedAt)
                 if (day != lastDay) {
-                    f.body.addView(Ui.text(activity, TextRole.LABEL, palette.secondaryText, day).apply {
+                    list.addView(Ui.text(activity, TextRole.LABEL, palette.secondaryText, day).apply {
                         setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), 0, Ui.dp(activity, 4))
                     })
                     lastDay = day
                 }
-                f.body.addView(linkRow(activity, palette, item.title, item.url, timeLabel(item.visitedAt),
+                list.addView(linkRow(activity, palette, item.title, item.url, timeLabel(item.visitedAt),
                     fetchIcon = false,
                     onOpen = {
                         f.dialog.dismiss()
@@ -179,6 +223,13 @@ object BrowserListsSheet {
         }
         render()
         f.dialog.show()
+    }
+
+    /** Whether a history entry matches a search: every word in its title or address. */
+    fun matchesHistory(item: HistoryItem, query: String): Boolean {
+        if (query.isBlank()) return true
+        val hay = (item.title + " " + item.url).lowercase()
+        return query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.all { it in hay }
     }
 
     fun showSearchEngines(
