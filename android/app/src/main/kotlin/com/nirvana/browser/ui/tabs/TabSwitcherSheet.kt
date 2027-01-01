@@ -159,6 +159,14 @@ object TabSwitcherSheet {
                 }
                 grid.addView(row)
             }
+            // The cards rise in row by row.
+            for (i in 0 until grid.childCount) {
+                val v = grid.getChildAt(i)
+                v.alpha = 0f
+                v.translationY = dp(14).toFloat()
+                v.animate().alpha(1f).translationY(0f).setStartDelay(40L * i.coerceAtMost(8)).setDuration(280)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+            }
         }
         render()
         f.dialog.show()
