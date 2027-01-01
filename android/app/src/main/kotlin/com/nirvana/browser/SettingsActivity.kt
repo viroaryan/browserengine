@@ -182,13 +182,16 @@ class SettingsActivity : AppCompatActivity() {
             val pad = Ui.dp(this@SettingsActivity, 12)
             setPadding(pad, pad, pad, pad)
             layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 48), Ui.dp(this@SettingsActivity, 48))
-            background = Ui.ripple(pal, null, Ui.dp(this@SettingsActivity, 24).toFloat())
+            background = Ui.ripple(pal, Ui.oval(pal.surfaceBg), Ui.dp(this@SettingsActivity, 24).toFloat())
             contentDescription = "Back"
             setOnClickListener { finishWithResult() }
         }
         addView(back)
         addView(Ui.text(this@SettingsActivity, TextRole.TITLE, pal.primaryText, "Settings").apply {
-            setPadding(Ui.dp(this@SettingsActivity, 4), 0, 0, 0)
+            setPadding(Ui.dp(this@SettingsActivity, 12), 0, 0, 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            typeface = com.nirvana.browser.ui.theme.Type.face(this@SettingsActivity, 700)
+            letterSpacing = -0.02f
         })
     }
 
@@ -196,7 +199,7 @@ class SettingsActivity : AppCompatActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Ui.rounded(pal.surfaceBg, Ui.dp(this@SettingsActivity, 24).toFloat())
+            background = Ui.rounded(pal.surfaceBg, Ui.dp(this@SettingsActivity, 24).toFloat(), pal.borderColor, maxOf(1, Ui.dp(this@SettingsActivity, 0.7f)))
             setPadding(Ui.dp(this@SettingsActivity, 16), 0, Ui.dp(this@SettingsActivity, 8), 0)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@SettingsActivity, 48)).apply {
                 setMargins(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 6), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 10))
