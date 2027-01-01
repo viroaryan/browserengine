@@ -98,6 +98,8 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 32. Undo a closed tab: `MainActivity.closedTabs` (10, normal tabs only, with back history),
     `NoticePill.show(actionLabel, onAction)`, Reopen closed tab row in `TabSwitcherSheet`.
 33. Download pills get a View action that opens the Downloads sheet.
+34. Long-press Back: `BrowserListsSheet.showBackHistory` + `MainActivity.jumpBack` (passed-over
+    pages go to the forward stack in order).
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
