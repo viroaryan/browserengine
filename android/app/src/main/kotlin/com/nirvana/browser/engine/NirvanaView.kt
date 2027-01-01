@@ -222,7 +222,6 @@ class NirvanaView @JvmOverloads constructor(
 
     /** Where the page is scrolled now (kept in the tab history so back returns there). */
     val pageScrollX: Float get() = cachedScrollX
-    val pageScrollY: Float get() = cachedScrollY
 
     /** Back or forward: the next page that loads opens at this place. */
     fun restoreScrollOnNextLoad(x: Float, y: Float) {
