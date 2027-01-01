@@ -1091,3 +1091,23 @@ What was fake or unused, and what it is now:
   known; Kotlin CI and aarch64 clippy pass (wip/deadcode-round-51).
 - Left: `window.open(blobUrl)` / `location = blobUrl` for binary blobs, and
   `showSaveFilePicker`, are not saved.
+
+## Round 52: the keyboard's Next key in forms (Jan 1)
+- **Missing:** the keyboard's action key was always Go (or the page's `enterkeyhint`)
+  in a form, so on a sign-up form tapping it after the first field submitted the half-
+  filled form; `enterkeyhint="next"`/`"previous"` were ignored, and nothing moved focus.
+- Engine: `adjacent_text_field(forward)`: the form's text fields in document order
+  (form owner from the `form` attribute or the enclosing form; textareas and text-like
+  inputs that are shown, enabled, not read-only, not `tabindex=-1`);
+  `focus_adjacent_field(forward)` focuses it with the caret at the end (page gets
+  change/blur/focus as for a tap) and scrolls it into the upper half of the screen,
+  above the keyboard. `focused_input_info` adds `has_next`/`has_previous`. JNI
+  `nativeFocusAdjacentField`.
+- Kotlin: `KeyboardSpec.of(..., hasNext, hasPrevious)`: a form field with another after
+  it shows Next (Go on the last), `enterkeyhint` next/previous honoured, and the
+  NAVIGATE_NEXT/PREVIOUS flags for keyboards with arrow keys. `NirvanaView` handles
+  IME_ACTION_NEXT/PREVIOUS by moving focus and restarting input (the next field may
+  want an email, number or password keyboard).
+- Tests: `next_field_test.rs` (2), `KeyboardSpecTest` (+1); `typing_events_test` expects
+  the new info fields. Suite 4087 pass, 1 known; Kotlin CI and aarch64 clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round52-keyboard-next.png.

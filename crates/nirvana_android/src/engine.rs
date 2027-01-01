@@ -5106,14 +5106,16 @@ impl NirvanaEngine {
         in_form |= !attr("form").is_empty();
         let esc = crate::sandbox::json_escape;
         Some(format!(
-            r#"{{"tag":"{}","type":"{}","inputmode":"{}","enterkeyhint":"{}","autocomplete":"{}","multiline":{},"in_form":{}}}"#,
+            r#"{{"tag":"{}","type":"{}","inputmode":"{}","enterkeyhint":"{}","autocomplete":"{}","multiline":{},"in_form":{},"has_next":{},"has_previous":{}}}"#,
             esc(&tag),
             esc(&kind),
             esc(&attr("inputmode")),
             esc(&attr("enterkeyhint")),
             esc(&attr("autocomplete")),
             tag == "textarea",
-            in_form
+            in_form,
+            self.adjacent_text_field(true).is_some(),
+            self.adjacent_text_field(false).is_some()
         ))
     }
 
@@ -5142,6 +5144,102 @@ impl NirvanaEngine {
     /// Returns the NodeId of the currently focused element, if any.
     pub fn focused_element(&self) -> Option<NodeId> {
         self.focused_element
+    }
+
+    /// The form a control belongs to: its `form` attribute's form, else the form around it.
+    fn form_owner(&self, node: NodeId) -> Option<NodeId> {
+        let dom = self.dom.as_ref()?;
+        if let Some(id) = dom.get_attribute(node, "form").map(str::trim).filter(|v| !v.is_empty()) {
+            let mut stack = vec![dom.root_id()];
+            while let Some(n) = stack.pop() {
+                if dom.get_attribute(n, "id") == Some(id) {
+                    return dom.tag_name(n).filter(|t| t.eq_ignore_ascii_case("form")).map(|_| n);
+                }
+                stack.extend(dom.children(n).into_iter().rev());
+            }
+            return None;
+        }
+        let mut cur = dom.parent(node);
+        while let Some(p) = cur {
+            if dom.tag_name(p).is_some_and(|t| t.eq_ignore_ascii_case("form")) {
+                return Some(p);
+            }
+            cur = dom.parent(p);
+        }
+        None
+    }
+
+    /// Whether the keyboard types into this control: a textarea or a text-like input that
+    /// is shown, enabled and not read-only.
+    fn is_keyboard_field(&self, node: NodeId) -> bool {
+        let Some(dom) = self.dom.as_ref() else { return false };
+        let Some(tag) = dom.tag_name(node) else { return false };
+        let textual = if tag.eq_ignore_ascii_case("textarea") {
+            true
+        } else if tag.eq_ignore_ascii_case("input") {
+            let itype = dom.get_attribute(node, "type").unwrap_or("text").trim().to_ascii_lowercase();
+            !matches!(
+                itype.as_str(),
+                "checkbox" | "radio" | "submit" | "button" | "reset" | "hidden" | "file" | "color" | "range"
+                    | "image" | "date" | "time" | "datetime-local" | "month" | "week"
+            )
+        } else {
+            false
+        };
+        textual
+            && dom.get_attribute(node, "disabled").is_none()
+            && dom.get_attribute(node, "readonly").is_none()
+            && dom.get_attribute(node, "tabindex").is_none_or(|t| t.trim().parse::<i32>().is_ok_and(|n| n >= 0))
+            && self.layout_root.as_ref().and_then(|r| find_box_for_node(r, node)).is_some_and(|b| {
+                let bb = b.dimensions.border_box();
+                bb.width() > 0.0 && bb.height() > 0.0
+            })
+    }
+
+    /// The text field after (or before) the focused one in the same form, in document
+    /// order: where the keyboard's Next (or Previous) key goes.
+    pub fn adjacent_text_field(&self, forward: bool) -> Option<NodeId> {
+        let focused = self.focused_element?;
+        let dom = self.dom.as_ref()?;
+        let owner = self.form_owner(focused);
+        let mut fields = Vec::new();
+        let mut stack = vec![dom.root_id()];
+        while let Some(n) = stack.pop() {
+            if n == focused || (self.is_keyboard_field(n) && self.form_owner(n) == owner) {
+                fields.push(n);
+            }
+            stack.extend(dom.children(n).into_iter().rev());
+        }
+        let at = fields.iter().position(|&n| n == focused)?;
+        if forward { fields.get(at + 1).copied() } else { at.checked_sub(1).and_then(|i| fields.get(i).copied()) }
+    }
+
+    /// The keyboard's Next (or Previous) key: focuses the adjacent field of the form with
+    /// the caret at its end and scrolls it into the part of the screen the keyboard leaves
+    /// free. `false` when there is none.
+    pub fn focus_adjacent_field(&mut self, forward: bool) -> bool {
+        let Some(node) = self.adjacent_text_field(forward) else { return false };
+        let len = self.get_input_state(node).0.chars().count();
+        self.focus(node, len);
+        if self.focused_element != Some(node) {
+            return true;
+        }
+        let bounds = self
+            .layout_root
+            .as_ref()
+            .and_then(|r| find_box_for_node(r, node))
+            .map(|b| b.dimensions.border_box());
+        if let Some(bb) = bounds {
+            let (_, vh) = self.css_viewport();
+            // The keyboard covers about the lower half of the screen.
+            let visible_top = self.scroll_y;
+            let visible_bottom = self.scroll_y + vh * 0.5;
+            if bb.y() < visible_top || bb.y() + bb.height() > visible_bottom {
+                let y = (bb.y() - vh * 0.2).max(0.0);
+                self.scroll_to(self.scroll_x, y);
+            }
+        }
+        true
     }
 
     /// Returns the text content of the currently focused form element.

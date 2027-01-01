@@ -128,7 +128,7 @@ fn the_keyboard_is_told_what_the_field_wants() {
     tap(&mut e, "p");
     assert_eq!(
         e.focused_input_info().as_deref(),
-        Some(r#"{"tag":"input","type":"password","inputmode":"","enterkeyhint":"","autocomplete":"","multiline":false,"in_form":true}"#)
+        Some(r#"{"tag":"input","type":"password","inputmode":"","enterkeyhint":"","autocomplete":"","multiline":false,"in_form":true,"has_next":true,"has_previous":false}"#)
     );
     tap(&mut e, "n");
     let info = e.focused_input_info().unwrap();

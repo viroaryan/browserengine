@@ -423,6 +423,16 @@ class NirvanaEngine internal constructor(
         return nativePressEnter(nativePtr)
     }
 
+    /**
+     * The keyboard's Next ([forward]) or Previous key: focuses the form's adjacent text
+     * field and scrolls it above the keyboard. False when there is none.
+     */
+    @Synchronized
+    fun focusAdjacentField(forward: Boolean): Boolean {
+        checkOpen()
+        return nativeFocusAdjacentField(nativePtr, forward)
+    }
+
     /** Removes focus from any focused element. */
     @Synchronized
     fun blur() {
@@ -927,6 +937,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeGetFocusedBounds(enginePtr: Long): FloatArray?
     private external fun nativeFocusedInputInfo(enginePtr: Long): String?
     private external fun nativePressEnter(enginePtr: Long): Boolean
+    private external fun nativeFocusAdjacentField(enginePtr: Long, forward: Boolean): Boolean
     private external fun nativeBlur(enginePtr: Long)
     private external fun nativeNavigate(enginePtr: Long, url: String): Boolean
     private external fun nativeGetCurrentUrl(enginePtr: Long): String?
