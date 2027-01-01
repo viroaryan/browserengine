@@ -50,6 +50,7 @@ import com.nirvana.browser.notify.SiteRequestPresenter
 import com.nirvana.browser.ui.chrome.DrawableFactory
 import com.nirvana.browser.ui.chrome.ToolbarScrollBehavior
 import com.nirvana.browser.ui.home.HomeController
+import com.nirvana.browser.ui.pages.ErrorPageCopy
 import com.nirvana.browser.ui.icons.SiteIcons
 import com.nirvana.browser.ui.kit.Ui
 import com.nirvana.browser.ui.theme.TextRole
@@ -609,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         )
         Ui.tintShadow(bottomNavBar, pal)
 
-        omniboxContainer.background = Ui.rounded(pal.omniboxBg, r(23))
+        styleOmnibox(pal, etUrl.hasFocus())
         btnOmniboxBadge.background = Ui.ripple(pal, null, r(19))
         btnClearUrl.background = Ui.ripple(pal, null, r(17))
         layoutShield.foreground = Ui.ripple(pal, null, r(21))
@@ -627,7 +628,9 @@ class MainActivity : AppCompatActivity() {
             r(48)
         )
         btnHomeEngine.background = Ui.ripple(pal, null, r(21))
-        suggestionsScroll.background = Ui.rounded(pal.surfaceBg, r(20), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f)))
+        suggestionsScroll.background = Ui.rounded(pal.surfaceBg, r(24), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f)))
+        suggestionsScroll.clipToOutline = true
+        Ui.tintShadow(suggestionsScroll, pal)
         cardShieldStatus.background = Ui.ripple(
             pal,
             Ui.rounded(pal.surfaceBg, r(22), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f))),
@@ -700,6 +703,19 @@ class MainActivity : AppCompatActivity() {
         ivShield.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
         ivShield.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
         progressBar.setGradient(pal.accentColor, Ui.accentEnd(pal))
+    }
+
+    /**
+     * The address field's pill. While typing it gets an accent ring and lifts to the surface
+     * colour, so it is obvious where the keyboard is writing.
+     */
+    private fun styleOmnibox(pal: BrowserPalette, focused: Boolean) {
+        val r = Ui.dp(this, 23).toFloat()
+        omniboxContainer.background = if (focused) {
+            Ui.rounded(pal.surfaceBg, r, pal.accentColor, Ui.dp(this, 1.6f))
+        } else {
+            Ui.rounded(pal.omniboxBg, r)
+        }
     }
 
     /** The start page wordmark in an indigo → violet gradient (solid text in private tabs). */
@@ -798,6 +814,7 @@ class MainActivity : AppCompatActivity() {
 
         etUrl.setOnFocusChangeListener { _, hasFocus ->
             val tab = currentTab()
+            styleOmnibox(currentPalette(), hasFocus)
             if (hasFocus) {
                 if (!tab.isOnHome && !tab.isSearchSerp && tab.url.isNotEmpty()) {
                     etUrl.setText(tab.url)
@@ -1563,16 +1580,21 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = Ui.dp(this@MainActivity, 52)
-            setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 8))
+            setPadding(Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 6))
             background = Ui.ripple(pal)
             isClickable = true
             setOnClickListener { onClick() }
         }
         val siteIcon = subtitle?.let { SiteIcons.cached(this, it) }
-        val iv = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 20)).apply {
-                marginEnd = Ui.dp(this@MainActivity, 16)
+        // Each suggestion's icon sits in a soft round well.
+        val well = FrameLayout(this).apply {
+            background = Ui.oval(pal.controlBg)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 36), Ui.dp(this@MainActivity, 36)).apply {
+                marginEnd = Ui.dp(this@MainActivity, 14)
             }
+        }
+        val iv = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(Ui.dp(this@MainActivity, 18), Ui.dp(this@MainActivity, 18), Gravity.CENTER)
             if (siteIcon != null) {
                 setImageDrawable(siteIcon)
             } else {
@@ -1590,7 +1612,8 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, Ui.dp(this@MainActivity, 2), 0, 0)
             })
         }
-        row.addView(iv)
+        well.addView(iv)
+        row.addView(well)
         row.addView(textCol)
         // Copy the suggestion into the address field to keep editing it, as other browsers do.
         val fillText = subtitle ?: title.takeUnless { it.startsWith("Search \"") || it.startsWith("Open ") }
@@ -2002,20 +2025,61 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * The page shown when a site can't be loaded: a card in the app's own theme with an
+     * illustration, a plain-words reason picked from the error, the address and a Try again
+     * button. The raw error stays available under "Details".
+     */
     private fun buildErrorPageHtml(url: String, errorMsg: String): String {
-        val safeUrl = url.replace("<", "&lt;").replace(">", "&gt;")
-        val safeErr = errorMsg.replace("<", "&lt;").replace(">", "&gt;")
+        fun esc(v: String) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        fun hex(c: Int) = String.format(java.util.Locale.ROOT, "#%06X", c and 0xFFFFFF)
+        val p = currentPalette()
+        val (title, advice) = ErrorPageCopy.describe(errorMsg)
+        val host = SiteIcons.hostOf(url) ?: url
+        val bg = hex(p.backdropBase)
+        val card = hex(p.surfaceBg)
+        val text = hex(p.primaryText)
+        val sub = hex(p.secondaryText)
+        val line = hex(p.borderColor)
+        val accent = hex(p.accentColor)
+        val accent2 = hex(Ui.accentEnd(p))
+        val soft = hex(p.accentSoftBg)
+        val onAccent = hex(p.onAccent)
         return """
             <!DOCTYPE html>
             <html>
-            <head><title>Unable to load page</title></head>
-            <body style="background-color:#FFFFFF; padding:24px; color:#18223A; font-family:sans-serif;">
-                <h2 style="color:#C8413A; font-size:21px; margin-bottom:8px;">Unable to load page</h2>
-                <p style="color:#5E6B82; font-size:14px;">$safeUrl</p>
-                <div style="background-color:#FFFFFF; border:1px solid #E3E8F0; padding:14px; border-radius:16px; margin-top:14px;">
-                    <b>Detail:</b> $safeErr
-                </div>
-                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#4F46E5; font-weight:bold;">Try again</a></p>
+            <head>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${esc(title)}</title>
+            <style>
+              body { margin:0; background:$bg; color:$text; font-family:sans-serif; }
+              .wrap { padding:56px 22px 40px; }
+              .art { width:112px; height:112px; margin:0 auto 22px; border-radius:56px; background:$soft; display:flex; align-items:center; justify-content:center; }
+              h1 { font-size:24px; line-height:30px; margin:0 0 10px; text-align:center; font-weight:700; }
+              .advice { font-size:15px; line-height:22px; color:$sub; text-align:center; margin:0 0 24px; }
+              .card { background:$card; border:1px solid $line; border-radius:20px; padding:16px 18px; }
+              .host { font-size:15px; font-weight:600; margin:0 0 4px; }
+              .url { font-size:13px; color:$sub; word-break:break-all; margin:0; }
+              .btn { display:block; margin:22px 0 0; padding:15px 0; border-radius:26px; text-align:center; font-size:16px; font-weight:600; color:$onAccent; text-decoration:none; background:linear-gradient(90deg, $accent, $accent2); }
+              .detail { font-size:12px; color:$sub; margin:18px 4px 0; line-height:18px; }
+            </style>
+            </head>
+            <body>
+            <div class="wrap">
+              <div class="art">
+                <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="$accent" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 8.8a15 15 0 0 1 20 0"/><path d="M5 12.6a10 10 0 0 1 14 0"/><path d="M8.5 16.4a5 5 0 0 1 7 0"/><circle cx="12" cy="20" r="0.9" fill="$accent"/><path d="M3 3l18 18"/>
+                </svg>
+              </div>
+              <h1>${esc(title)}</h1>
+              <p class="advice">${esc(advice)}</p>
+              <div class="card">
+                <p class="host">${esc(host)}</p>
+                <p class="url">${esc(url)}</p>
+              </div>
+              <a class="btn" href="${esc(url)}">Try again</a>
+              <p class="detail">Details: ${esc(errorMsg)}</p>
+            </div>
             </body>
             </html>
         """.trimIndent()
