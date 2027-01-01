@@ -245,7 +245,10 @@ object BrowserListsSheet {
             setHintTextColor(palette.secondaryText)
             com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
             setPadding(Ui.dp(activity, 10), 0, 0, 0)
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            // Autofill exists from Android 8; older versions have nothing to turn off.
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}

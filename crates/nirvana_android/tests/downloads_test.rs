@@ -7,7 +7,10 @@ use nirvana_url::Url;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-fn serve(pages: Vec<(&'static str, Vec<(&'static str, &'static str)>, Vec<u8>)>) -> String {
+/// A path, its response headers and its body.
+type Page = (&'static str, Vec<(&'static str, &'static str)>, Vec<u8>);
+
+fn serve(pages: Vec<Page>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
