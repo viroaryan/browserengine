@@ -1,7 +1,7 @@
 //! Production text shaping (`rustybuzz` OpenType GSUB/GPOS), Unicode BiDi (UAX #9),
 //! UAX #14 line breaking, and per-script font fallback run segmentation.
 
-use crate::registry::{FontFace, ResolvedFont, registry};
+use crate::registry::{FontFace, FontRegistry, ResolvedFont, registry};
 
 use std::sync::Arc;
 use unicode_bidi::{BidiInfo, Level};
@@ -156,6 +156,29 @@ fn build_visual_bidi_runs(text: &str, base_rtl: bool) -> Vec<(String, bool)> {
     out
 }
 
+/// In bold or italic text, draws the spans that fell back to another font with that
+/// font's bold or italic face, when its family has one that draws them.
+fn restyle_fallbacks(reg: &FontRegistry, resolved: &ResolvedFont, spans: &mut [(Arc<FontFace>, String)]) {
+    let weight = resolved.effective_weight();
+    let italic = resolved.face.italic || resolved.synthetic_italic;
+    if weight < 600 && !italic {
+        return;
+    }
+    for (face, text) in spans.iter_mut() {
+        if Arc::ptr_eq(face, &resolved.face) || face.font.has_color() {
+            continue;
+        }
+        let styled = reg.styled_fallback(face, weight, italic);
+        if !Arc::ptr_eq(&styled, face)
+            && text
+                .chars()
+                .all(|c| c == ' ' || c == '\u{200C}' || c == '\u{200D}' || styled.font.has_glyph(c))
+        {
+            *face = styled;
+        }
+    }
+}
+
 /// Splits a directional run into maximal contiguous spans sharing the same resolved `FontFace`.
 fn segment_by_face<'a>(
     primary: &'a Arc<FontFace>,
@@ -268,6 +291,7 @@ pub fn measure_run_directed(
 
     for (run_text, is_rtl) in visual_runs {
         let mut segments = segment_by_face(&resolved.face, &siblings, fallback, &run_text);
+        restyle_fallbacks(&reg, resolved, &mut segments);
         if is_rtl {
             segments.reverse();
         }
@@ -400,6 +424,7 @@ fn place_run(
 
     for (run_text, is_rtl) in visual_runs {
         let mut segments = segment_by_face(&resolved.face, &siblings, fallback, &run_text);
+        restyle_fallbacks(&reg, resolved, &mut segments);
         if is_rtl {
             segments.reverse();
         }
@@ -532,7 +557,9 @@ pub fn text_path(resolved: &ResolvedFont, text: &str, font_size: f32, letter_spa
         reg.ensure_script_fallbacks(text);
         let fallback = reg.glyph_fallback_chain();
         let siblings = reg.extra_faces(resolved, text);
-        segment_by_face(&resolved.face, &siblings, fallback, text)
+        let mut spans = segment_by_face(&resolved.face, &siblings, fallback, text);
+        restyle_fallbacks(&reg, resolved, &mut spans);
+        spans
     };
     for (face, span) in &spans {
         let font = &face.font;

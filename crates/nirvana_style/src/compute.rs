@@ -1667,6 +1667,16 @@ fn compute_single_element_style<'r, 'a>(
     let mut record_var = |decl: &Declaration| {
         if decl.name.starts_with("--") {
             let key = decl.name.to_ascii_lowercase();
+            // CSS Variables 1 §2.4 / Cascade 4 §7.3: `inherit`, `unset` and `revert` on a
+            // custom property take the parent's value (custom properties inherit), so the
+            // element's own earlier value is dropped. `initial` stays as the
+            // guaranteed-invalid value, which `var()` treats as missing.
+            if let PropertyValue::Keyword(k) = &decl.value
+                && matches!(k.trim().to_ascii_lowercase().as_str(), "inherit" | "unset" | "revert" | "revert-layer")
+            {
+                local_vars.remove(&key);
+                return;
+            }
             local_vars.insert(key, decl.value.clone());
         }
     };
@@ -2103,7 +2113,13 @@ fn resolve_var_value(
         if !var_name.starts_with("--") {
             return None;
         }
-        if let Some(next_val) = local_vars.get(&var_name).or_else(|| root_vars.get(&var_name)) {
+        // `--x: initial` is the guaranteed-invalid value: `var(--x, fallback)` uses the
+        // fallback, as for a property that was never set.
+        if let Some(next_val) = local_vars
+            .get(&var_name)
+            .or_else(|| root_vars.get(&var_name))
+            .filter(|v| !matches!(v, PropertyValue::Keyword(k) if k.trim().eq_ignore_ascii_case("initial")))
+        {
             cur = next_val.clone();
             continue;
         }

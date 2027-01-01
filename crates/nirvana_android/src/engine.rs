@@ -237,6 +237,9 @@ pub struct NirvanaEngine {
     external_stylesheet_sources: Vec<String>,
     /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
     external_stylesheet_urls: Vec<String>,
+    /// The URL the document's `<link>` hrefs resolve against while a navigation is being
+    /// committed (before `current_url` is set), to put sheets in document order.
+    sheet_base_url: Option<String>,
     /// Absolute URLs of every stylesheet link already requested, blocked or refused, so
     /// later script waves only fetch links that scripts really added.
     attempted_stylesheet_urls: std::collections::HashSet<String>,
@@ -628,6 +631,7 @@ impl NirvanaEngine {
             script_used_boxes: Default::default(),
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
+            sheet_base_url: None,
             attempted_stylesheet_urls: std::collections::HashSet::new(),
             author_css: None,
             author_css_source: None,
@@ -2858,6 +2862,7 @@ impl NirvanaEngine {
         self.external_stylesheets = nav.external_stylesheets;
         self.external_stylesheet_sources = nav.external_stylesheet_sources;
         self.external_stylesheet_urls = nav.external_stylesheet_urls;
+        self.sheet_base_url = Some(nav.final_url.as_str().to_string());
         self.attempted_stylesheet_urls = discover_linked_stylesheets(&nav.dom)
             .into_iter()
             .filter_map(|href| nav.final_url.join(&href).ok().map(|u| u.as_str().to_string()))
@@ -6333,10 +6338,34 @@ impl NirvanaEngine {
         };
         self.budget.reset_stylesheet_usage(sheets.len());
         let prefix = sheets.len();
+        // Document-order keys of the external sheets: the place of the `<link>` each came
+        // from, matched by URL in order.
+        let mut order_keys: Vec<usize> = {
+            let base = self.current_url.as_deref().or(self.sheet_base_url.as_deref()).and_then(|u| Url::parse(u).ok());
+            let links = stylesheet_link_order(dom, base.as_ref());
+            let mut used = vec![false; links.len()];
+            let mut last = 0usize;
+            let kept_urls: Vec<&String> = if disabled.is_empty() {
+                self.external_stylesheet_urls.iter().collect()
+            } else {
+                self.external_stylesheet_urls.iter().filter(|u| !disabled.contains(*u)).collect()
+            };
+            (0..prefix)
+                .map(|i| {
+                    if let Some(url) = kept_urls.get(i)
+                        && let Some(j) = (0..links.len()).find(|&j| !used[j] && &links[j].0 == *url)
+                    {
+                        used[j] = true;
+                        last = links[j].1;
+                    }
+                    last
+                })
+                .collect()
+        };
         let mut inline_texts = Vec::new();
         let mut inline_rebuildable = self.csp_policy.is_none();
         let mut refused_budget = 0usize;
-        for (css_text, nonce, owner) in discover_inline_stylesheets(dom) {
+        for (css_text, nonce, owner, order) in discover_inline_stylesheets_ordered(dom) {
             if let Some(ref gate) = gate
                 && self.csp_policy.is_some()
                 && !gate.allows_inline(RequestKind::Stylesheet, nonce.as_deref())
@@ -6364,6 +6393,14 @@ impl NirvanaEngine {
             let mut sheet = sheet;
             sheet.implicit_scope_root = owner;
             sheets.push(sheet);
+            order_keys.push(order);
+        }
+        // A `<style>` before a `<link>` comes first in the cascade, as the page wrote them
+        // (YouTube resets its colour tokens in a `<style>` and sets them in a later `<link>`).
+        // The quick path that swaps in only the `<style>` sheets expects them after the
+        // links, so it stays off when the order had to change.
+        if order_author_sheets(&mut sheets, &order_keys) {
+            inline_rebuildable = false;
         }
         if refused_budget > 0 {
             inline_rebuildable = false;
@@ -8838,9 +8875,17 @@ fn shadow_host_tag(dom: &DomTree, node_id: NodeId) -> Option<String> {
 /// One `<style>` element's CSS, its `nonce`, and the raw id of the element it sits in
 /// (the implicit `@scope` root).
 pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>, Option<u32>)> {
+    discover_inline_stylesheets_ordered(dom).into_iter().map(|(t, n, o, _)| (t, n, o)).collect()
+}
+
+/// [`discover_inline_stylesheets`], with each `<style>` element's place in document order
+/// (its index in a pre-order walk of the tree).
+pub(crate) fn discover_inline_stylesheets_ordered(dom: &DomTree) -> Vec<(String, Option<String>, Option<u32>, usize)> {
     let mut sheets = Vec::new();
     let mut stack = vec![dom.root_id()];
+    let mut order = 0usize;
     while let Some(node_id) = stack.pop() {
+        order += 1;
         if should_skip_subtree(dom, node_id) {
             continue;
         }
@@ -8871,7 +8916,7 @@ pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<
                 }
                 let nonce = dom.get_attribute(node_id, "nonce").map(|s| s.to_string());
                 let owner = dom.get_node(node_id).and_then(|n| n.parent).map(|p| p.raw());
-                sheets.push((css_text, nonce, owner));
+                sheets.push((css_text, nonce, owner, order));
             }
         }
         for child in dom.children(node_id).into_iter().rev() {
@@ -8879,6 +8924,47 @@ pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<
         }
     }
     sheets
+}
+
+/// Where each `<link rel="stylesheet">` stands in document order (the same pre-order walk as
+/// [`discover_inline_stylesheets_ordered`]), by its absolute `href`.
+fn stylesheet_link_order(dom: &DomTree, base: Option<&Url>) -> Vec<(String, usize)> {
+    let mut links = Vec::new();
+    let mut stack = vec![dom.root_id()];
+    let mut order = 0usize;
+    while let Some(node_id) = stack.pop() {
+        order += 1;
+        if should_skip_subtree(dom, node_id) {
+            continue;
+        }
+        if dom.node_type(node_id) == Some(NodeType::Element)
+            && dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("link"))
+            && dom
+                .get_attribute(node_id, "rel")
+                .is_some_and(|r| r.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("stylesheet")))
+            && let Some(href) = dom.get_attribute(node_id, "href")
+        {
+            let abs = base.and_then(|b| b.join(href.trim()).ok()).map_or_else(|| href.trim().to_string(), |u| u.as_str().to_string());
+            links.push((abs, order));
+        }
+        for child in dom.children(node_id).into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    links
+}
+
+/// Puts author sheets in document order (CSS Cascade 4 §6.5: later declarations win): each
+/// sheet is keyed by its element's place, and a sheet whose `<link>` was not found keeps
+/// the place of the sheet before it. Returns whether any sheet moved.
+fn order_author_sheets(sheets: &mut Vec<StyleSheet>, keys: &[usize]) -> bool {
+    if keys.windows(2).all(|w| w[0] <= w[1]) {
+        return false;
+    }
+    let mut paired: Vec<(usize, StyleSheet)> = keys.iter().copied().zip(sheets.drain(..)).collect();
+    paired.sort_by_key(|(k, _)| *k);
+    sheets.extend(paired.into_iter().map(|(_, s)| s));
+    true
 }
 
 /// Largest single script or module the engine downloads and runs. Real sites ship

@@ -7,7 +7,8 @@
 //!
 //! Output, one block per site: `site <url> load_ms=.. errors=N`, then one `  error ...` line
 //! per distinct uncaught error or console.error message (first 200 characters).
-//! NIRVANA_PROBE_WAIT_MS (default 3000) is how long timers run after the load.
+//! NIRVANA_PROBE_WAIT_MS (default 3000) is how long timers run after the load;
+//! NIRVANA_PROBE_JS is a script to run then, whose result is printed.
 
 use nirvana_engine::engine::NirvanaEngine;
 use std::collections::BTreeSet;
@@ -53,6 +54,14 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let load_ms = t0.elapsed().as_millis();
+        // NIRVANA_PROBE_JS: a script run after the wait, its result printed (to look at
+        // the page's DOM and computed styles).
+        if let Ok(js) = std::env::var("NIRVANA_PROBE_JS") {
+            match engine.evaluate_js(&js) {
+                Ok(v) => println!("  js {v}"),
+                Err(e) => println!("  js_error {e}"),
+            }
+        }
         engine.render();
         let png = format!("{out_dir}/site{n:02}.png");
         let _ = engine.save_png(&png);

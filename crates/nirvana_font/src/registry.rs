@@ -115,6 +115,8 @@ pub struct FontRegistry {
     implicit_loaded: usize,
     /// Named instances of variable fonts made on demand, by (face pointer, weight).
     instances: Mutex<HashMap<(usize, u16), Arc<FontFace>>>,
+    /// Bold or italic faces of fallback families, by (regular face pointer, weight, italic).
+    styled: Mutex<HashMap<(usize, u16, bool), Arc<FontFace>>>,
     /// Bit per [`SCRIPT_FALLBACKS`] entry whose font has been looked up already.
     scripts_tried: u32,
     /// BMP characters already run through [`FontRegistry::ensure_script_fallbacks`]. The
@@ -363,6 +365,7 @@ impl FontRegistry {
             implicit_pending: std::collections::VecDeque::new(),
             implicit_loaded: 0,
             instances: Mutex::new(HashMap::new()),
+            styled: Mutex::new(HashMap::new()),
             scripts_tried: 0,
             fallbacks_done: Box::new([0; 1024]),
             default: OnceLock::new(),
@@ -766,6 +769,30 @@ impl FontRegistry {
     }
 
     /// Returns faces used for per-character fallback when the primary face lacks a glyph.
+    /// The face of `face`'s family closest to `weight` and `italic`, so glyphs that fall back
+    /// to another font (Devanagari in a Latin bold run) are drawn bold or italic as well
+    /// (CSS Fonts 4 §5: fallback faces are matched by the same style). `face` itself when
+    /// the family has nothing closer.
+    pub fn styled_fallback(&self, face: &Arc<FontFace>, weight: u16, italic: bool) -> Arc<FontFace> {
+        let bucket = if weight >= 600 { 700 } else { 400 };
+        if (face.weight >= 600) == (bucket >= 600) && face.italic == italic {
+            return face.clone();
+        }
+        let key = (Arc::as_ptr(face) as usize, weight, italic);
+        if let Some(f) = self.styled.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return f;
+        }
+        let family = normalize_family(&face.family);
+        let styled = self
+            .resolve_in_family(&family, weight, italic)
+            .filter(|r| !r.synthetic_bold || bucket < 600)
+            .map_or_else(|| face.clone(), |r| r.face);
+        if let Ok(mut m) = self.styled.lock() {
+            m.insert(key, styled.clone());
+        }
+        styled
+    }
+
     pub fn glyph_fallback_chain(&self) -> &[Arc<FontFace>] {
         &self.fallback
     }

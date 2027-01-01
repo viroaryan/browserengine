@@ -149,3 +149,15 @@ fn abspos_child_finds_a_named_grid_area() {
     // The main area runs from x 150 to 800 and y 50 to 150.
     assert_eq!((x, y), (465.0, 90.0));
 }
+
+#[test]
+fn percentage_width_inside_a_shrinking_flex_item_does_not_take_the_row() {
+    // YouTube's channel row: the avatar grows, the buttons keep their size, and the
+    // subscribe button inside them is `width: 100%` of the buttons.
+    let (dom, root) = layout(
+        r#"<body style="margin:0"><div style="display:flex;width:400px"><div id=head style="flex-grow:1;min-width:0;height:20px"></div><div id=btns style="display:flex;flex-shrink:0"><div style="width:100%"><div style="width:90px;height:20px"></div></div></div></div>"#,
+    );
+    let head = find(&dom, &root, "head").expect("head").dimensions.border_box();
+    let btns = find(&dom, &root, "btns").expect("btns").dimensions.border_box();
+    assert_eq!((head.width(), btns.x(), btns.width()), (310.0, 310.0, 90.0));
+}

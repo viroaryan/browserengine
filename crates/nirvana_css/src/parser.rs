@@ -4283,6 +4283,15 @@ fn media_term(tokens: &[Token], i: usize, vp_w: f32, vp_h: f32) -> Option<(bool,
 
 /// One `(name: value)` feature, or a bare `(name)` boolean feature.
 fn media_feature(inner: &[Token], vp_w: f32, vp_h: f32) -> bool {
+    // Features only old IE / Edge (`-ms-high-contrast`) or Firefox (`-moz-*`) knew are
+    // unknown here, as in Chrome, so they never match (Media Queries 4 §3.2). Matching
+    // them applied the high-contrast rules on YouTube: a grey ring on every icon button.
+    if let Some(Token::Ident(name)) = inner.first() {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("-ms-") || lower.starts_with("-moz-") {
+            return false;
+        }
+    }
     if let (Some(Token::Ident(name)), Some(Token::Colon), Some(Token::Ident(v))) = (inner.first(), inner.get(1), inner.get(2)) {
         let v = v.to_ascii_lowercase();
         match name.to_ascii_lowercase().as_str() {
