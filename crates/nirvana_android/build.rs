@@ -48,6 +48,14 @@ fn main() {
     );
     println!("cargo:rustc-env=NIRVANA_ENGINE_BUILT={built}");
 
+    // Bind the library's own symbols inside it. The AV1 decoder's ARM64 assembly reads
+    // rav1d's tables (Rust `#[no_mangle]` statics, so exported) PC-relative, which the
+    // linker only allows in a shared library when those symbols cannot be replaced from
+    // outside (docs/handoff/languages.md, round 8).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
+    }
+
     // Run again whenever the checked-out commit changes.
     println!("cargo:rerun-if-changed=build.rs");
     if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
