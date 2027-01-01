@@ -495,6 +495,41 @@ are recognised by family name.
 Tests: `text_in_an_icon_font_still_loading_takes_its_space_but_is_not_drawn`,
 `a_font_that_never_arrives_shows_its_fallback_text_when_downloads_end`.
 
+## Round 24 (Jan 1): streaming players (Shaka Player, dash.js) and YouTube checks
+
+**YouTube live, from this machine:** with the engine going through the session proxy
+(9f741d8), `https://www.youtube.com/embed/<id>` loads the real player (base.js) but
+reports `embedder.identity.missing.referrer` (YouTube wants a Referer for embeds; the
+app opens an embed's watch page instead, so phones do not hit this), and
+`m.youtube.com/watch` answers this datacenter address with Google's `/sorry` page (429)
+or the player's "Sign in to confirm you're not a bot". So YouTube playback itself can't
+be checked here; a phone on a home connection does not get these checks.
+
+**The same streaming chain, with real players:** Shaka Player 4.12.6, hls.js 1.5.18
+and dash.js 4.7.4 (npm) on streams made with ffmpeg the way YouTube serves them
+(separate video and audio, VP9 + Opus WebM and H.264 + AAC fragmented MP4, DASH and
+HLS), served locally. Before: Shaka loaded nothing, dash.js failed on the manifest.
+After: all three fetch every segment and buffer 0-12 s.
+
+- `media_prelude.js`: `load()` runs resource selection: the `src` attribute, else the
+  first `<source>` child's; a `blob:` MediaSource found there is attached. Shaka's
+  `MediaSourceEngine.createMediaSource` attaches only this way. `currentSrc` follows.
+- `dom_prelude.js` `DOMParser` for XML types: a real XML parse (`parseXmlRoot`) in
+  place of `innerHTML` on an HTML div, which upper-cased names and put everything in
+  the XHTML namespace. Names keep their case, elements get the namespaces their
+  `xmlns` attributes give, entities and CDATA are read, malformed XML gives
+  `<parsererror>`. The detached XML document's `getElementsByTagName` matches exactly;
+  `getElementsByTagNameNS` added (document and `Element.prototype`); `XMLSerializer`
+  keeps XML names' case.
+- Live runs here go through the session proxy with the proxy support that landed on
+  main at the same time (9f741d8, "Pages open through a network proxy").
+
+Tests: `crates/nirvana_android/tests/streaming_players_test.rs`.
+
+Not yet: `video.currentTime` moves only with the app's ExoPlayer, so playback past the
+buffer, quality switches and seeking need the phone. EME (`requestMediaKeySystemAccess`)
+does not exist, so DRM players check their own polyfills (Shaka's `installAll`).
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

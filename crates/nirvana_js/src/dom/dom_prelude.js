@@ -3233,6 +3233,115 @@
   });
 
   // A document-like object over a detached <html> tree (createHTMLDocument, DOMParser).
+  var XML_ENT = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+  function xmlText(t) {
+    return t.indexOf('&') < 0 ? t : t.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z]+);/g, function (m, e) {
+      if (e[0] === '#') {
+        var cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return cp > 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : m;
+      }
+      return XML_ENT[e] !== undefined ? XML_ENT[e] : m;
+    });
+  }
+  // A small non-validating XML 1.0 parser: elements, attributes, namespaces, text,
+  // CDATA and comments; the prolog, doctype and processing instructions are skipped.
+  function parseXmlRoot(src) {
+    var i = 0, n = src.length, stack = [], scopes = [{ '': null, xml: 'http://www.w3.org/XML/1998/namespace' }], root = null;
+    function fail(why) {
+      var e = doc.createElementNS('http://www.w3.org/1999/xhtml', 'parsererror');
+      e.textContent = 'XML parse error: ' + why;
+      return e;
+    }
+    var nameRe = /[^\s\/>=]+/y, attrRe = /\s*([^\s\/>=]+)\s*=\s*("([^"]*)"|'([^']*)')/y, wsRe = /\s*/y;
+    while (i < n) {
+      var lt = src.indexOf('<', i);
+      if (lt < 0) lt = n;
+      if (lt > i) {
+        var text = src.slice(i, lt);
+        if (stack.length) stack[stack.length - 1].appendChild(doc.createTextNode(xmlText(text)));
+        else if (/\S/.test(text)) return fail('text outside the root element');
+        i = lt;
+        continue;
+      }
+      if (src.startsWith('<!--', i)) {
+        var ce = src.indexOf('-->', i + 4);
+        if (ce < 0) return fail('unclosed comment');
+        if (stack.length) stack[stack.length - 1].appendChild(doc.createComment(src.slice(i + 4, ce)));
+        i = ce + 3;
+      } else if (src.startsWith('<![CDATA[', i)) {
+        var de = src.indexOf(']]>', i + 9);
+        if (de < 0) return fail('unclosed CDATA section');
+        if (!stack.length) return fail('CDATA outside the root element');
+        var data = src.slice(i + 9, de), top = stack[stack.length - 1];
+        top.appendChild(typeof g.__nirvanaCreateCDataChecked === 'function' ? g.__nirvanaCreateCDataChecked(data) : doc.createTextNode(data));
+        i = de + 3;
+      } else if (src.startsWith('<?', i)) {
+        var pe = src.indexOf('?>', i + 2);
+        if (pe < 0) return fail('unclosed processing instruction');
+        i = pe + 2;
+      } else if (src.startsWith('<!', i)) {
+        // DOCTYPE, with an internal subset in brackets.
+        var depth = 0, j = i + 2;
+        for (; j < n; j++) {
+          var ch = src[j];
+          if (ch === '[') depth++;
+          else if (ch === ']') depth--;
+          else if (ch === '>' && depth <= 0) break;
+        }
+        i = j + 1;
+      } else if (src[i + 1] === '/') {
+        var ge = src.indexOf('>', i + 2);
+        if (ge < 0) return fail('unclosed end tag');
+        var endName = src.slice(i + 2, ge).trim(), open = stack.pop();
+        scopes.pop();
+        if (!open || open.tagName !== endName) return fail('end tag </' + endName + '> does not match');
+        i = ge + 1;
+      } else {
+        nameRe.lastIndex = i + 1;
+        var m = nameRe.exec(src);
+        if (!m) return fail('bad start tag');
+        var qname = m[0], attrs = [];
+        i = nameRe.lastIndex;
+        for (;;) {
+          attrRe.lastIndex = i;
+          var a = attrRe.exec(src);
+          if (!a) break;
+          attrs.push([a[1], xmlText(a[3] !== undefined ? a[3] : a[4])]);
+          i = attrRe.lastIndex;
+        }
+        wsRe.lastIndex = i; wsRe.exec(src); i = wsRe.lastIndex;
+        var selfClose = src[i] === '/';
+        if (selfClose) i++;
+        if (src[i] !== '>') return fail('bad attribute in <' + qname + '>');
+        i++;
+        var scope = Object.create(scopes[scopes.length - 1]);
+        attrs.forEach(function (at) {
+          if (at[0] === 'xmlns') scope[''] = at[1] || null;
+          else if (at[0].indexOf('xmlns:') === 0) scope[at[0].slice(6)] = at[1];
+        });
+        var colon = qname.indexOf(':'), prefix = colon > 0 ? qname.slice(0, colon) : '';
+        var ns = scope[prefix];
+        if (prefix && ns === undefined) return fail('unbound prefix ' + prefix);
+        var el = doc.createElementNS(ns || null, qname);
+        attrs.forEach(function (at) {
+          var an = at[0], ac = an.indexOf(':');
+          if (an === 'xmlns' || an.indexOf('xmlns:') === 0) {
+            if (el.setAttributeNS) { try { el.setAttributeNS('http://www.w3.org/2000/xmlns/', an, at[1]); return; } catch (e) {} }
+          } else if (ac > 0 && el.setAttributeNS && scope[an.slice(0, ac)]) {
+            try { el.setAttributeNS(scope[an.slice(0, ac)], an, at[1]); return; } catch (e) {}
+          }
+          el.setAttribute(an, at[1]);
+        });
+        if (stack.length) stack[stack.length - 1].appendChild(el);
+        else if (root) return fail('more than one root element');
+        else root = el;
+        if (!selfClose) { stack.push(el); scopes.push(scope); }
+      }
+    }
+    if (stack.length) return fail('unclosed <' + stack[stack.length - 1].tagName + '>');
+    return root || fail('no root element');
+  }
+
   function detachedDocument(markup, title, contentType, xmlDocument) {
     var ct = String(contentType || 'text/html');
     var isXml = !!xmlDocument || (/(xml|svg)/i.test(ct) && !/html/i.test(ct));
@@ -3241,10 +3350,10 @@
       // An empty XML document: no element until a script appends one.
       root = null;
     } else if (isXml && markup) {
-      var wrap = doc.createElement('div');
-      wrap.innerHTML = String(markup).replace(/<\?xml[\s\S]*?\?>/gi, '').replace(/<!doctype[\s\S]*?>/gi, '');
-      root = wrap.firstElementChild || doc.createElement('parsererror');
-      if (root.parentNode) root.parentNode.removeChild(root);
+      // XML keeps names as written and puts elements in the namespaces their xmlns
+      // attributes give (a DASH manifest's <Period> in urn:mpeg:dash:schema:mpd:2011),
+      // which dash.js and other XML readers go by. Malformed XML gives <parsererror>.
+      root = parseXmlRoot(String(markup));
       body = root;
     } else {
       root = doc.createElement('html');
@@ -3287,7 +3396,29 @@
         return list;
       },
       getElementById: function (id) { return d.querySelector('#' + (g.CSS && CSS.escape ? CSS.escape(id) : id)); },
-      getElementsByTagName: function (t) { return d.querySelectorAll(t); },
+      getElementsByTagName: function (t) {
+        if (!isXml || !root) return d.querySelectorAll(t);
+        var out = [];
+        var lower = String(t).toLowerCase(), XH = 'http://www.w3.org/1999/xhtml';
+        (function walk(n) {
+          if (n.nodeType === 1) {
+            // XML names match exactly; an HTML element (a parsererror) ignores case.
+            if (t === '*' || n.tagName === t || (n.namespaceURI === XH && n.tagName.toLowerCase() === lower)) out.push(n);
+            for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+          }
+        })(root);
+        return out;
+      },
+      getElementsByTagNameNS: function (ns, local) {
+        var out = [];
+        if (root) (function walk(n) {
+          if (n.nodeType === 1) {
+            if ((ns === '*' || (n.namespaceURI || null) === (ns || null)) && (local === '*' || n.localName === local)) out.push(n);
+            for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+          }
+        })(root);
+        return out;
+      },
       getElementsByClassName: function (c) {
         var sel = String(c).trim().split(/\s+/).filter(Boolean).map(function (x) { return '.' + (g.CSS && CSS.escape ? CSS.escape(x) : x); }).join('');
         return sel ? d.querySelectorAll(sel) : [];
@@ -3586,7 +3717,41 @@
     };
   }
   if (typeof g.XMLSerializer === 'undefined') {
-    g.XMLSerializer = class XMLSerializer { serializeToString(n) { return n && n.outerHTML !== undefined ? n.outerHTML : String(n && n.textContent || ''); } };
+    var xmlEsc = function (t, attr) {
+      t = String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return attr ? t.replace(/"/g, '&quot;') : t;
+    };
+    var xmlSer = function (n) {
+      if (!n) return '';
+      if (n.nodeType === 9) { var r = ''; for (var c = n.firstChild || n.documentElement; c; c = c.nextSibling) r += xmlSer(c); return r; }
+      if (n.nodeType === 3) return xmlEsc(n.data !== undefined ? n.data : n.textContent);
+      if (n.nodeType === 4) return '<![CDATA[' + n.data + ']]>';
+      if (n.nodeType === 8) return '<!--' + n.data + '-->';
+      if (n.nodeType !== 1) return String(n.textContent || '');
+      // HTML elements serialize as the page does; XML ones keep their names' case.
+      if (n.namespaceURI === 'http://www.w3.org/1999/xhtml' && n.outerHTML !== undefined) return n.outerHTML;
+      var out = '<' + n.tagName, at = n.attributes || [];
+      for (var i = 0; i < at.length; i++) out += ' ' + at[i].name + '="' + xmlEsc(at[i].value, true) + '"';
+      if (!n.firstChild) return out + '/>';
+      out += '>';
+      for (var k = n.firstChild; k; k = k.nextSibling) out += xmlSer(k);
+      return out + '</' + n.tagName + '>';
+    };
+    g.XMLSerializer = class XMLSerializer { serializeToString(n) { return xmlSer(n); } };
+  }
+  if (g.Element && g.Element.prototype && typeof g.Element.prototype.getElementsByTagNameNS !== 'function') {
+    Object.defineProperty(g.Element.prototype, 'getElementsByTagNameNS', {
+      configurable: true, writable: true,
+      value: function (ns, local) {
+        var out = [];
+        for (var c = this.firstChild; c; c = c.nextSibling) (function walk(n) {
+          if (n.nodeType !== 1) return;
+          if ((ns === '*' || (n.namespaceURI || null) === (ns || null)) && (local === '*' || n.localName === local)) out.push(n);
+          for (var k = n.firstChild; k; k = k.nextSibling) walk(k);
+        })(c);
+        return out;
+      }
+    });
   }
   if (typeof g.CSS === 'undefined') g.CSS = {};
   if (typeof g.CSS.supports !== 'function') {

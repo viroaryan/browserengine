@@ -381,7 +381,7 @@
   acc(MP, 'readyState', function () { return st(this).ready; });
   acc(MP, 'networkState', function () { return st(this).ms || this.getAttribute('src') ? 2 : 0; });
   acc(MP, 'error', function () { return st(this).error; });
-  acc(MP, 'currentSrc', function () { return this.getAttribute('src') || ''; });
+  acc(MP, 'currentSrc', function () { return resourceUrl(this); });
   acc(MP, 'duration', function () {
     var s = st(this);
     if (s.ms) {
@@ -485,12 +485,26 @@
     s.userPaused = true;
     if (!s.paused) { s.paused = true; later(function () { fire(el, 'timeupdate'); fire(el, 'pause'); }); }
   });
+  // The media resource: the `src` attribute, else the first `<source>` child with one
+  // (HTML's resource selection). Shaka Player and others attach a MediaSource this way:
+  // `<source src="blob:...">` and `load()`, never through `video.src`.
+  function resourceUrl(el) {
+    var v = el.getAttribute('src');
+    if (v != null) return v;
+    var kids = el.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (k.tagName === 'SOURCE' && k.getAttribute('src')) return k.getAttribute('src');
+    }
+    return '';
+  }
   def(MP, 'load', function () {
     var s = st(this);
     detach(this);
     s.t = 0; s.paused = true; s.ended = false; s.ready = 0;
-    var el = this;
-    later(function () { fire(el, 'emptied'); if (el.getAttribute('src')) fire(el, 'loadstart'); });
+    var el = this, url = resourceUrl(this), target = url ? blobs.get(url) : null;
+    if (target instanceof MediaSource) attach(this, target);
+    later(function () { fire(el, 'emptied'); if (url && !(target instanceof MediaSource)) fire(el, 'loadstart'); });
   });
   var VP = g.HTMLVideoElement && g.HTMLVideoElement.prototype;
   if (VP) {
