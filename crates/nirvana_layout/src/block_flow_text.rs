@@ -244,11 +244,15 @@ pub(crate) fn flow_text_node(
         let words =
             segment_breakable_tokens(segment, preserve, style.word_break == WordBreak::BreakAll);
 
-        // CSS Text 3: even when `white-space: nowrap`, if this segment won't fit on the remaining
-        // part of the current line (and we're not already at line start), break onto a new line first.
+        // A `nowrap` run that won't fit on the rest of the line starts the next one, but
+        // only at a soft wrap opportunity: a space before it, in its own text or at the end
+        // of what the line already holds (`text <span nowrap>keep together</span>`). With no
+        // space there, CSS Text 3 §5.1 gives no place to break, so the run overflows, as
+        // KaTeX's formulas rely on (`b<span>²</span>−4ac` inside `nowrap`).
         if !can_wrap
             && style.white_space == nirvana_style::values::WhiteSpace::Nowrap
             && cursor.cursor_x > cursor.origin_x
+            && (leading_space || cursor.after_space)
         {
             let collapsed = if preserve {
                 segment.clone()
@@ -442,6 +446,9 @@ pub(crate) fn flow_text_node(
             if cursor.cursor_x + sp_w <= cursor.max_right {
                 cursor.cursor_x += sp_w;
             }
+        }
+        if emitted_word || trailing_space {
+            cursor.after_space = trailing_space;
         }
 
         if seg_idx < last_segment {

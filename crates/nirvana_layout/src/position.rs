@@ -223,8 +223,28 @@ pub(crate) fn layout_out_of_flow_child(
                 max_avail,
             );
             let min_w = resolve_optional_length(&child_style.min_width, cb_w).unwrap_or(0.0);
-            let max_w = resolve_optional_length(&child_style.max_width, cb_w).unwrap_or(max_avail);
-            pref_w.clamp(min_w, max_w.min(cb_w).max(min_w))
+            let max_w = resolve_optional_length(&child_style.max_width, cb_w).unwrap_or(f32::INFINITY);
+            // Shrink-to-fit never goes below the min-content width, even when the containing
+            // block is narrower (Leaflet's popups sit in a 0-wide map pane: they were 0 wide,
+            // so their text wrapped a word to a line and the bubble vanished).
+            let px = |l: &Length| match l {
+                Length::Auto => 0.0,
+                l => resolve_optional_length(l, cb_w).unwrap_or(0.0).max(0.0),
+            };
+            let chrome = px(&child_style.padding_left)
+                + px(&child_style.padding_right)
+                + child_style.border_left_width.max(0.0)
+                + child_style.border_right_width.max(0.0)
+                + px(&child_style.margin_left)
+                + px(&child_style.margin_right);
+            // Only when the preferred width was cut to the space: otherwise it already fits.
+            let fit = if pref_w + 0.5 < max_avail {
+                pref_w
+            } else {
+                let min_content = crate::flex::estimate_grid_min_content_width(child, &child_style, style_tree) + chrome;
+                pref_w.max(min_content.min(max_w.max(min_w)))
+            };
+            fit.clamp(min_w, max_w.max(min_w))
         }
     } else {
         cb_w

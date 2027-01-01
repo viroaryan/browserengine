@@ -1549,8 +1549,21 @@ pub(crate) fn estimate_flex_item_natural_width(
                 }
                 continue;
             }
+            // A text run's own edge spaces (`<svg/> Leaflet`) take room between the items
+            // of a line; the padded estimate below leaves them out, so count them here.
+            let (lead_sp, trail_sp) = match &c.text_content {
+                Some(t) if c.children.is_empty() && !EXACT_TEXT_ESTIMATE.with(|e| e.get()) => {
+                    let cs = c.node_id().and_then(|id| style_tree.get_style(id)).unwrap_or(style);
+                    let sp = nirvana_font::measure_run(&cs.font, " ", cs.font_size, cs.letter_spacing);
+                    (if t.starts_with(is_css_space) { sp } else { 0.0 }, if t.ends_with(is_css_space) { sp } else { 0.0 })
+                }
+                _ => (0.0, 0.0),
+            };
+            if line_started && lead_sp > pending_space {
+                pending_space = lead_sp;
+            }
             line_sum += pending_space + estimate_flex_item_natural_width(c, style, style_tree, inner_max);
-            pending_space = 0.0;
+            pending_space = trail_sp;
             line_started = true;
         }
         max_line.max(line_sum)
@@ -1732,6 +1745,16 @@ fn estimate_min_word_width_inner(
         };
         if let Length::Px(mxw) = cstyle.max_width {
             cw = cw.min(mxw.max(0.0));
+        }
+        // A min-content contribution is the child's margin box (CSS Sizing 3 §5.1): fixed
+        // margins beside a fixed-width child widen its parent's minimum too.
+        // Internal table boxes have no margins (CSS 2.1 §17.2).
+        if honor_px_width
+            && !(child.text_content.is_some() && child.children.is_empty())
+            && !matches!(child.display_mode, Display::TableRowGroup | Display::TableRow | Display::TableCell)
+        {
+            let m = |l: &Length| if let Length::Px(v) = l { v.max(0.0) } else { 0.0 };
+            cw += m(&cstyle.margin_left) + m(&cstyle.margin_right);
         }
         if nowrap && child.is_inline_level() {
             nowrap_line += cw;

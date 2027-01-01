@@ -8,7 +8,7 @@ use crate::flex::estimate_flex_item_natural_width;
 use crate::length::{length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg};
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
-use nirvana_style::values::{ComputedValues, Display, Length, TextAlign};
+use nirvana_style::values::{ComputedValues, Display, Length, TextAlign, VerticalAlign};
 
 pub(crate) struct InlineFlowCursor {
     /// Start of the current line: the container's left edge, or further right beside a
@@ -39,6 +39,9 @@ pub(crate) struct InlineFlowCursor {
     pub(crate) ellipsis_line: Option<f32>,
     /// Font, size and letter spacing of the clipping block: the "…" is drawn in them.
     pub(crate) ellipsis_font: Option<(nirvana_font::ResolvedFont, f32, f32)>,
+    /// The line's content so far ends in a collapsible space, a soft wrap opportunity
+    /// that a following `nowrap` box may break at.
+    pub(crate) after_space: bool,
 }
 
 impl InlineFlowCursor {
@@ -60,6 +63,7 @@ impl InlineFlowCursor {
             ellipsis: false,
             ellipsis_line: None,
             ellipsis_font: None,
+            after_space: false,
         };
         c.refresh_band(0.0);
         c
@@ -390,6 +394,7 @@ pub(crate) fn flow_inline_box(
 
         lbox.dimensions.content = Rect::new(x, y, width, height);
         cursor.cursor_x += total_w;
+        cursor.after_space = false;
         cursor.line_height = cursor.line_height.max(total_h);
         return;
     }
@@ -531,6 +536,7 @@ pub(crate) fn flow_inline_box(
         lbox.shift_by(target_x, target_y);
 
         cursor.cursor_x += total_w;
+        cursor.after_space = false;
         cursor.line_height = cursor.line_height.max(total_h);
         return;
     }
@@ -986,7 +992,7 @@ fn atom_ascent(b: &LayoutBox, style_tree: &StyleTree, strut: &(f32, f32)) -> f32
     }
     // An inline table: the baseline of its first row (CSS 2.1 §17.5.4 / §10.8.1).
     if style.is_some_and(|s| s.inline_table)
-        && let Some(base) = first_row_baseline(b)
+        && let Some(base) = first_row_baseline(b, style_tree)
     {
         return base - mb.y();
     }
@@ -997,9 +1003,12 @@ fn atom_ascent(b: &LayoutBox, style_tree: &StyleTree, strut: &(f32, f32)) -> f32
     }
 }
 
-/// The baseline (absolute y) of a table's first row: the first text line in it, or
-/// failing that the bottom of its first cell's content box.
-fn first_row_baseline(b: &LayoutBox) -> Option<f32> {
+/// The baseline (absolute y) of a table's first row (CSS 2.1 §17.5.3): the lowest first-line
+/// baseline of its baseline-aligned cells (a cell with no line takes its content box's
+/// bottom), or, when no cell is baseline-aligned, the bottom of the lowest cell's content
+/// box. KaTeX's stacks are inline tables of bottom-aligned cells, so their baseline is
+/// their bottom: superscripts sit raised and fractions straddle the text's baseline.
+fn first_row_baseline(b: &LayoutBox, style_tree: &StyleTree) -> Option<f32> {
     fn find_row(b: &LayoutBox, depth: usize) -> Option<&LayoutBox> {
         if depth > 8 {
             return None;
@@ -1010,11 +1019,19 @@ fn first_row_baseline(b: &LayoutBox) -> Option<f32> {
         b.children.iter().find_map(|c| find_row(c, depth + 1))
     }
     let row = find_row(b, 0)?;
-    if let Some(y) = line_baseline(row, true) {
-        return Some(y);
+    let bottom = |c: &LayoutBox| c.dimensions.content.y() + c.dimensions.content.height();
+    let mut aligned: Option<f32> = None;
+    let mut lowest: Option<f32> = None;
+    for cell in row.children.iter().filter(|c| !c.is_out_of_flow()) {
+        lowest = Some(lowest.map_or(bottom(cell), |l: f32| l.max(bottom(cell))));
+        let valign = cell.effective_style(style_tree).map(|s| s.vertical_align);
+        if matches!(valign, Some(VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom)) {
+            continue;
+        }
+        let base = line_baseline(cell, true).unwrap_or_else(|| bottom(cell));
+        aligned = Some(aligned.map_or(base, |a: f32| a.max(base)));
     }
-    let cell = row.children.first()?;
-    Some(cell.dimensions.content.y() + cell.dimensions.content.height())
+    aligned.or(lowest)
 }
 
 /// The baseline (absolute y) of the first or last text line inside `b`, skipping floats
