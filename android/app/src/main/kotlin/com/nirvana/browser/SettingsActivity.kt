@@ -169,6 +169,7 @@ class SettingsActivity : AppCompatActivity() {
         root.addView(scroll)
 
         column.addView(heroCard())
+        if (!isDefaultBrowser()) column.addView(defaultBrowserCard())
         searchSection()
         appearanceSection()
         privacySection()
@@ -688,6 +689,94 @@ class SettingsActivity : AppCompatActivity() {
      * The card at the top of Settings: the app in an accent-to-violet gradient, with the
      * engine it carries and whether ad blocking is on.
      */
+    private val defaultRoleRequest = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { rebuild() }
+
+    private var wasDefault: Boolean? = null
+
+    override fun onResume() {
+        super.onResume()
+        // Coming back from the system's default apps screen: drop the card once it's done.
+        val now = isDefaultBrowser()
+        if (wasDefault != null && wasDefault != now) rebuild()
+        wasDefault = now
+    }
+
+    /** True when links from other apps open in Nirvana. */
+    private fun isDefaultBrowser(): Boolean {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = getSystemService(android.app.role.RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)) {
+                return rm.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)
+            }
+        }
+        val probe = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+        @Suppress("DEPRECATION")
+        val info = packageManager.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        return info?.activityInfo?.packageName == packageName
+    }
+
+    private fun askToBeDefault() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = getSystemService(android.app.role.RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)) {
+                try {
+                    defaultRoleRequest.launch(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER))
+                    return
+                } catch (_: android.content.ActivityNotFoundException) {
+                }
+            }
+        }
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        } catch (_: android.content.ActivityNotFoundException) {
+            notice("Open your phone's Settings, Apps, Default apps to choose Nirvana")
+        }
+    }
+
+    /** "Open links in Nirvana": shown until Nirvana is the phone's default browser. */
+    private fun defaultBrowserCard(): View {
+        fun dp(v: Int) = Ui.dp(this, v)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val r = dp(20).toFloat()
+            background = Ui.ripple(pal, Ui.rounded(pal.surfaceBg, r, pal.borderColor, dp(1)), r)
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(2)
+            }
+            isClickable = true
+            contentDescription = "Make Nirvana your default browser"
+            setOnClickListener { askToBeDefault() }
+        }
+        card.addView(FrameLayout(this).apply {
+            background = Ui.rounded(Ui.Wells.GREEN, dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
+            addView(ImageView(this@SettingsActivity).apply {
+                setImageResource(R.drawable.ic_globe)
+                setColorFilter(android.graphics.Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+            })
+        })
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(Ui.text(this, TextRole.BODY_STRONG, pal.primaryText, "Make Nirvana your default browser"))
+        col.addView(Ui.text(this, TextRole.SUPPORTING, pal.secondaryText, "Links from other apps open here, with the shield on.").apply {
+            setPadding(0, dp(2), 0, 0)
+        })
+        card.addView(col)
+        card.addView(Ui.text(this, TextRole.LABEL, pal.accentColor, "Set", 1).apply {
+            setPadding(dp(12), dp(8), dp(6), dp(8))
+        })
+        Ui.pressScale(card, 0.98f)
+        return card
+    }
+
     private fun heroCard(): View {
         fun dp(v: Int) = Ui.dp(this, v)
         val white = android.graphics.Color.WHITE
