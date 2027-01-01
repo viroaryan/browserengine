@@ -17,6 +17,21 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 62 (Jan 1 2027): stopped at Aryan's request, no code changed
+
+Investigation only, nothing to merge. Next step for whoever picks this up:
+- YouTube watch page logs "Class extends value undefined" from module `m=ERsVff`
+  (line 1085: `class extends _.JU`). Logged script insertions show YouTube's loader
+  inserts `ERsVff` (async=false) right after `OtKSJe,FHiRVe`, and our engine fired
+  `load` for `ERsVff` before `OtKSJe,FHiRVe`, which defines `_.JU`. Chrome runs
+  async=false scripts in insertion order. A local two-script test (slow first, fast
+  second) kept the order, so the break is likely across insertions that land in
+  different tasks, or between a script still being fetched and one answered from the
+  cache. The loader later loads `ERsVff` again and that run works, so the page mostly
+  recovers. Look at how the ordered-script list handles this.
+- Checked and working, live: the YouTube watch page's like and comments entries are
+  present. Taps on them were not tried yet.
+
 ## Round 61 (Jan 1 2027): a real `performance`, `hidden` as a UA rule
 
 - New `nirvana_js/src/dom/performance_prelude.js` (after the SVG prelude): `performance`
