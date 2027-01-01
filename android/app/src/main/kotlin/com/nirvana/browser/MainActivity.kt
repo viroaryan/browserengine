@@ -1005,6 +1005,16 @@ class MainActivity : AppCompatActivity() {
                 if (pageMayOpen(clean)) navigateTo(clean)
             }
         }
+        // Call, mail, message, map, WhatsApp, UPI and intent: links open their app; an
+        // intent: link whose app is missing loads its web fallback.
+        nirvanaView.onAppLinkListener = { url ->
+            runOnUiThread {
+                if (!com.nirvana.browser.engine.AppLinks.open(this, url)) {
+                    val fallback = com.nirvana.browser.engine.AppLinks.intentFallbackUrl(url)
+                    if (fallback != null) navigateTo(fallback) else notice("No app on this phone can open this link")
+                }
+            }
+        }
         nirvanaView.onFileChooserListener = { json -> runOnUiThread { openFileChooser(json) } }
         nirvanaView.onFullscreenListener = { on -> runOnUiThread { setPageFullscreen(on) } }
         // window.print() opens the same save-as-PDF sheet as the menu.
