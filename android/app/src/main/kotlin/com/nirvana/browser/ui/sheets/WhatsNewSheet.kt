@@ -31,6 +31,8 @@ object WhatsNewSheet {
             "Settings, Appearance: six accent colours. Bars, buttons, dialogs and the start page follow it."),
         Item(R.drawable.ic_download, Ui.Wells.TEAL, "Downloads in the menu",
             "Every file you saved, with live progress, ready to open with a tap."),
+        Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
+            "Deep in a long page, scroll up a little and a round button glides you to the top."),
         Item(R.drawable.ic_home, Ui.Wells.INDIGO, "A new start page",
             "Soft moving colours, a greeting, raised shortcuts and Jump back in to your recent pages."),
         Item(R.drawable.ic_refresh, Ui.Wells.GREEN, "Pull down to reload",

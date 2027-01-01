@@ -1276,6 +1276,34 @@ class NirvanaView @JvmOverloads constructor(
         this.onLinkClickListener = if (listener != null) { { url: String -> listener.onLinkClick(url) } } else null
     }
 
+    /** The page's vertical scroll (CSS pixels) as of the last frame drawn. */
+    val pageScrollY: Float get() = cachedScrollY
+
+    private var scrollTopAnimator: android.animation.ValueAnimator? = null
+
+    /** Glides the page back to its top with an ease-out; a touch on the page stops it. */
+    fun smoothScrollToTop() {
+        scrollTopAnimator?.cancel()
+        scroller.abortAnimation()
+        val startX = cachedScrollX
+        val startY = cachedScrollY
+        if (startY <= 0.5f) return
+        scrollTopAnimator = android.animation.ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = (260 + startY / 50f).toLong().coerceAtMost(560L)
+            interpolator = android.view.animation.DecelerateInterpolator(2.2f)
+            addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                synchronized(scrollTargetLock) {
+                    pendingAbsScrollX = startX
+                    pendingAbsScrollY = startY * f
+                    hasPendingAbsScroll = true
+                }
+                scheduleScrollRender()
+            }
+            start()
+        }
+    }
+
     fun requestRender() {
         post {
             synchronized(engineLock) {
@@ -1386,6 +1414,7 @@ class NirvanaView @JvmOverloads constructor(
     // performClick() runs from the gesture detector's onSingleTapUp, which lint can't follow.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) scrollTopAnimator?.cancel()
         val handled = gestureDetector.onTouchEvent(event)
         val action = event.actionMasked
         if (pullPx > 0f && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {

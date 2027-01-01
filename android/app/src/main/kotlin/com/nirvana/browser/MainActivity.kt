@@ -474,7 +474,10 @@ class MainActivity : AppCompatActivity() {
 
         toolbarScrollBehavior = ToolbarScrollBehavior(this, bottomNavBar)
         toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
-        nirvanaView.onScrollDeltaListener = { dy -> toolbarScrollBehavior.onScrollDelta(dy) }
+        nirvanaView.onScrollDeltaListener = { dy ->
+            toolbarScrollBehavior.onScrollDelta(dy)
+            backToTop.onScrollDelta(dy)
+        }
         siteRequests = SiteRequestPresenter(this) { block -> nirvanaView.runOnEngine(block) }
         nirvanaView.onSiteRequestsListener = { tabId, json -> siteRequests.handle(tabId, json) }
         // Muted autoplay videos play in place, on a layer just above the page.
@@ -493,7 +496,10 @@ class MainActivity : AppCompatActivity() {
             inlineVideos.update(json)
         }
         // Players move with the page on every scrolled frame, not only on the next list.
-        nirvanaView.onPageScrolledListener = { sx, sy -> inlineVideos.onPageScrolled(sx, sy) }
+        nirvanaView.onPageScrolledListener = { sx, sy ->
+            inlineVideos.onPageScrolled(sx, sy)
+            backToTop.onPageScrolled(sy, nirvanaView.height / resources.displayMetrics.density)
+        }
         setupPullToRefresh()
     }
 
@@ -685,6 +691,9 @@ class MainActivity : AppCompatActivity() {
     private fun applyThemeStyling() {
         val tab = currentTab()
         val pal = currentPalette()
+        backToTop.setPalette(pal)
+        backToTop.setBottomMargin(if (prefs.showBottomBar) 88 else 24)
+        backToTop.enabled = !tab.isOnHome
         val barColor = pal.barBg
         val primaryText = pal.primaryText
         val secondaryText = pal.secondaryText
@@ -1616,6 +1625,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateTabUiState() {
         val tab = currentTab()
         val pal = currentPalette()
+        backToTop.enabled = !tab.isOnHome
         syncOmniboxVisibility()
         if (tab.isOnHome) {
             homeContainer.animate().cancel()
@@ -2268,11 +2278,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val backToTop by lazy {
+        com.nirvana.browser.ui.chrome.BackToTopButton(this, nirvanaView.parent as FrameLayout) {
+            nirvanaView.smoothScrollToTop()
+            toolbarScrollBehavior.resetVisible()
+        }
+    }
+
     private val notices by lazy {
         com.nirvana.browser.ui.chrome.NoticePill(this, nirvanaView.parent as FrameLayout)
     }
 
-    /** A short confirmation in a pill above the bottom bar (instead of a system toast). */
     /** Notes a download for the Downloads sheet (private tabs keep no record). */
     private fun logDownload(offerJson: String, incognito: Boolean, managerId: Long = -1L, contentUri: String = "", size: Long = -1L) {
         if (incognito) return
@@ -2300,6 +2316,7 @@ class MainActivity : AppCompatActivity() {
         ) { notice(it) }
     }
 
+    /** A short confirmation in a pill above the bottom bar (instead of a system toast). */
     private fun notice(text: CharSequence, long: Boolean = false) {
         // Something that didn't happen gets an info mark instead of a tick.
         val t = text.toString()

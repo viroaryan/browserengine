@@ -118,6 +118,17 @@ adb shell am start -W -a android.intent.action.VIEW -d "https://en.wikipedia.org
 shot 03_page_wikipedia 25
 adb shell input swipe 540 1700 540 700 400
 shot 04_page_scrolled 3
+# Far down the page, a small scroll back up brings the Back to top button.
+for _ in 1 2 3 4; do adb shell input swipe 540 1700 540 500 250; sleep 0.5; done
+sleep 1
+adb shell input swipe 540 900 540 1250 400
+sleep 1
+if dump | find_node text "Back to top" >/dev/null; then
+    shot 04a_back_to_top 1
+    tap text "Back to top" && shot 04a2_back_at_top 2
+else
+    log "MISSING text=Back to top"
+fi
 adb shell input swipe 540 700 540 1900 300
 sleep 2
 
