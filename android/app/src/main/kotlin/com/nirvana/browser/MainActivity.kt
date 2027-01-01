@@ -2735,8 +2735,43 @@ class MainActivity : AppCompatActivity() {
         com.nirvana.browser.ui.sheets.ShareSheet.show(
             this, currentPalette(), if (tab.isSearchSerp) tab.searchQuery else tab.title, tab.url,
             onCopy = { copyToClipboard("Link", tab.url, "Link copied") },
-            onShareToApps = { shareCurrentUrl() }
+            onShareToApps = { shareCurrentUrl() },
+            onAddToHomeScreen = if (androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
+                { pinPageToLauncher(tab.title, tab.url) }
+            } else null
         )
+    }
+
+    /** Asks the launcher to pin an icon that opens [url] here; the launcher shows its own confirm. */
+    private fun pinPageToLauncher(title: String, url: String) {
+        val label = title.ifBlank { SiteIcons.hostOf(url) ?: "Page" }.take(24)
+        val size = Ui.dp(this, 48).coerceAtLeast(96)
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        val icon = SiteIcons.cached(this, url)
+            ?: androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_globe)?.mutate()?.apply { setTint(currentPalette().accentColor) }
+        icon?.let {
+            val pad = size / 4
+            it.setBounds(pad, pad, size - pad, size - pad)
+            it.draw(canvas)
+        }
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).setClass(this, MainActivity::class.java)
+        val info = androidx.core.content.pm.ShortcutInfoCompat.Builder(this, "page-" + url.hashCode())
+            .setShortLabel(label)
+            .setLongLabel(title.ifBlank { url }.take(60))
+            .setIcon(androidx.core.graphics.drawable.IconCompat.createWithBitmap(bmp))
+            .setIntent(intent)
+            .build()
+        val asked = try {
+            androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this, info, null)
+        } catch (_: IllegalStateException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        if (!asked) notice("Couldn't add it to the home screen")
     }
 
     private fun shareCurrentUrl() {

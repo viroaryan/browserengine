@@ -51,7 +51,8 @@ object ShareSheet {
         title: String,
         url: String,
         onCopy: () -> Unit,
-        onShareToApps: () -> Unit
+        onShareToApps: () -> Unit,
+        onAddToHomeScreen: (() -> Unit)? = null
     ) {
         fun dp(v: Int) = Ui.dp(activity, v)
         val f = BrowserListsSheet.frame(activity, p, "Share")
@@ -133,6 +134,15 @@ object ShareSheet {
         buttons.addView(button(R.drawable.ic_copy, "Copy link", false, onCopy))
         buttons.addView(button(R.drawable.ic_share, "Share to apps", true, onShareToApps))
         f.body.addView(buttons)
+        if (onAddToHomeScreen != null) {
+            val row = Ui.row(activity, p, R.drawable.ic_home, "Add to phone's home screen",
+                "An icon that opens this page in Nirvana", iconWell = Ui.Wells.GREEN) {
+                f.dialog.dismiss()
+                onAddToHomeScreen()
+            }
+            row.setPadding(dp(20), row.paddingTop, dp(20), row.paddingBottom)
+            f.body.addView(row)
+        }
         f.dialog.show()
     }
 }
