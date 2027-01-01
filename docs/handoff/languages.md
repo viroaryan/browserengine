@@ -160,6 +160,13 @@ behind its `asm` feature, which the engine had off.
 - Same pixels: 14 AVIF files (the five test fixtures plus 4:2:0, 4:2:2, 4:4:4, 10-bit,
   grey, alpha, PIL-encoded and the 1080p photo) decode byte-identical on ARM64 with and
   without the assembly, and identical to x86 (ARM64 run in qemu-user).
+- Link fix (Jan 1): the first try broke the release APK. The assembly addresses rav1d's
+  tables (`#[no_mangle]` statics, exported from the `.so`) PC-relative, and lld refuses
+  that for symbols that can be replaced from outside a shared library (`R_AARCH64_ADR_PREL_PG_HI21
+  ... recompile with -fPIC`; PIC=1 does not help, ARM64's PIC `movrel` is the same
+  `adrp`). `crates/nirvana_android/build.rs` now links the Android library with
+  `-Wl,-Bsymbolic`, so its symbols bind inside it. Reproduced with an aarch64 shared
+  library here, and the APK workflow passed on a branch before it went back on main.
 - Speed on ARM64: 1,767 -> 1,260 ms in qemu, which emulates NEON slowly, so this
   understates a phone. Needs a check on a real phone.
 
