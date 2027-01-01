@@ -684,7 +684,7 @@ Audit of the code behind `platform_services_hub.rs` (real logic unless noted):
   redirect surrogates, DNR evaluate, MV3 manifest parser. CNAME uncloaking only has in-memory
   resolvers (use net `doh.rs`). No extension JS runtime. `cosmetic_rules.rs`
   `ExtendedAdBlockEngine` duplicates removeparam/CNAME and is also unused.
-- pdf `pdf_reader_renderer`: real parser/xref/filters/text. FAKES: DCTDecode passed raw and
+- pdf `pdf_reader_renderer`: real parser/xref/filters/text, live in the PDF viewer since round 43 (DCTDecode and inline-image filters fixed there). Was: DCTDecode passed raw and
   drawn as pixels (~:1905, :6781); text drawn with a 5x7 bitmap font (~:5327).
 - net `webrtc_transport`: STUN/ICE/SDP/SRTP/SCTP real; FAKE DTLS (premaster sent in clear
   ~:5242, unencrypted app data ~:4902, XorShift RNG ~:112). Not shippable until DTLS is real.
@@ -857,3 +857,50 @@ What was fake or unused, and what it is now:
 - Left: full UTS 46 (NFC, mapping tables, the disallowed list) and `xn--` label
   validation; URLSearchParams is still its own JS implementation (correct for the
   common cases).
+
+## Round 43: pictures, text files and PDFs open in the browser (Jan 1)
+- **Every response was parsed as HTML.** Opening a picture's address, a `.txt`/`.json`
+  file or a PDF showed its raw bytes as a wall of garbage text (see
+  `browserengine-shots/round43-document-viewers-before-after.png`).
+- New `nirvana_android/src/document_viewer.rs`: `classify(content_type, body)` (type
+  first; a missing or `octet-stream` type is sniffed for PDF/PNG/JPEG/GIF/WebP/BMP/ICO
+  signatures), and three documents the engine lays out like any page:
+  - image document: dark backdrop, picture centred and fitted to the width, title
+    `name (W×H)`. The navigation's own bytes are decoded and placed in the image cache,
+    so the picture is not downloaded twice;
+  - text document: the text in a wrapped `<pre>` (never parsed), JSON pretty-printed by
+    a small validating printer (`pretty_json`, depth-bounded);
+  - PDF viewer: `nirvana_pdf` rasterizes each page's graphics (first 16 pages, 2x) and
+    the page's upright text is laid over the bitmap as positioned `<span>`s in the
+    engine's own fonts (family/bold/italic mapped from the PDF font name, colour from
+    the fill colour), so PDF text is sharp, selectable and reachable by Find in page.
+    Link annotations become links (web/mail only; internal ones jump to `#page-N`). The
+    title is the PDF's `/Title` or the file name. An unreadable file gets "This PDF
+    could not be opened". Page bitmaps go straight into the image cache (not subject to
+    data saver's image deferral).
+- Hooked in `fetch_navigation_offline_safe` (the one navigation path): no meta-refresh
+  and no XHTML parse for viewer documents; a 4xx/5xx keeps the old error page.
+- `nirvana_pdf`: `ExtractedTextSpan` gained `color`, `invisible` (render mode 3) and
+  `upright`; `RenderOptions::text_layer` leaves upright text out of the raster.
+  **Fakes fixed:** a `DCTDecode` (JPEG) image was "decoded" by passing the compressed
+  bytes through and painting them as pixels; it is now decoded with the engine's image
+  codecs (soft mask applied, scaled to the decoded size). Inline images ignored their
+  `/F` filter and painted compressed bytes; they now run the filter chain too.
+- `nirvana_net` file handler: more extensions get a type (`pdf`, `gif`, `webp`, `avif`,
+  `bmp`, `ico`, `xml`, `md`, `csv`, `log`, `mjs`, `xhtml`), so files from the device use
+  the same viewers.
+- **Deleted `nirvana_android/src/platform_services_hub.rs` (6,555 lines) and its test
+  (25 tests).** Nothing used it: it wrapped the PDF reader, vault, privacy shield,
+  WebRTC, codecs, editor and atlas behind one struct that no code constructed. The PDF
+  part is now real (this round); the others stay listed under "Hub subsystems" above.
+- Tests: `nirvana_android/tests/document_viewer_test.rs` (6: classification, JSON,
+  picture centred with one download, text not parsed, PDF text/colour/font/link/
+  graphics/Find in page and the error page, `file://` files),
+  `nirvana_android/tests/pdf_embedded_images_test.rs` (2, both fail on the old code),
+  `nirvana_pdf/tests/text_layer_test.rs` (1). Suite: 3997 pass, 1 known failure.
+- Left: rotated PDF text is still painted with the reader's 5x7 bitmap font (the raster
+  text path for any caller with `text_layer: false`); it should draw real glyphs with
+  `nirvana_font`. Save as PDF writes no link annotations and no `/Title`, and its table
+  borders sit half a line off the cell text (poppler shows the same, so it is the
+  exporter). No download for other binary types (`octet-stream` still falls through to
+  the page parser).

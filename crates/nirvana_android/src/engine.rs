@@ -7807,11 +7807,14 @@ pub fn fetch_navigation_offline_safe(
         break;
     }
 
-    let mut decoded = resp.decoded_text();
+    // A picture, text file or PDF is shown in a document the browser builds for it.
+    let viewer = crate::document_viewer::classify(resp.headers.get("content-type").map(String::as_str), &resp.body);
+    let mut decoded = if viewer.is_some() { String::new() } else { resp.decoded_text() };
 
     // Follow valid <meta http-equiv="refresh"> redirects (skip JS-challenge /enablejs gates)
     for _ in 0..2 {
-        if let Some(refresh_target) = extract_meta_refresh_url(&decoded)
+        if viewer.is_none()
+            && let Some(refresh_target) = extract_meta_refresh_url(&decoded)
             && !refresh_target.contains("/enablejs")
             && !refresh_target.contains("httpservice/retry")
             && let Ok(next_url) = url.join(&refresh_target)
@@ -7857,7 +7860,53 @@ pub fn fetch_navigation_offline_safe(
         )
     };
 
-    let html: String = if decoded.trim().is_empty() {
+    // Bitmaps the viewer document names, placed straight in the image cache: the
+    // picture itself (it was just downloaded) or the rasterized pages of a PDF.
+    let mut viewer_images: Vec<(String, Arc<nirvana_gfx::image::DecodedImage>)> = Vec::new();
+    let mut viewer_animation: Option<nirvana_gfx::image::AnimatedImage> = None;
+    let viewer_html = match viewer {
+        Some(_) if resp.status >= 400 => None,
+        Some(crate::document_viewer::ViewerKind::Image) => {
+            let decoded_image = (resp.body.len() <= snap.limits.max_image_bytes)
+                .then(|| {
+                    decode_image_safely_with_governor(
+                        &resp.body,
+                        &snap.image_governor,
+                        snap.viewport_w.max(512.0) as u32,
+                        snap.viewport_h.max(512.0) as u32,
+                    )
+                })
+                .flatten();
+            // The title gives the picture's own size, which a large picture's decode
+            // (scaled down to the screen) does not keep.
+            let size = nirvana_gfx::safe_image_decode::sniff_image_header(&resp.body)
+                .ok()
+                .map(|h| (h.oriented_width, h.oriented_height))
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .or_else(|| decoded_image.as_ref().map(|(d, _)| (d.width, d.height)));
+            if let Some((dec, anim)) = decoded_image {
+                viewer_images.push((url.as_str().to_string(), Arc::new(dec)));
+                viewer_animation = anim;
+            }
+            Some(crate::document_viewer::image_document(&url, size))
+        }
+        Some(crate::document_viewer::ViewerKind::Text) => Some(crate::document_viewer::text_document(
+            &url,
+            resp.headers.get("content-type").map(String::as_str),
+            &resp.decoded_text(),
+        )),
+        Some(crate::document_viewer::ViewerKind::Pdf) => {
+            let view = crate::document_viewer::pdf_document(&url, &resp.body, snap.viewport_w);
+            viewer_images = view.page_images;
+            Some(view.html)
+        }
+        None => None,
+    };
+    let viewer = if viewer_html.is_some() { viewer } else { None };
+
+    let html: String = if let Some(doc) = viewer_html {
+        doc
+    } else if decoded.trim().is_empty() {
         if resp.status >= 400 {
             format!(
                 "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width'></head><body style='padding:24px;'><h2>HTTP {} Error</h2><p>Unable to load {}</p></body></html>",
@@ -7880,7 +7929,8 @@ pub fn fetch_navigation_offline_safe(
     };
     // A document served as XHTML is XML: `<div/>` closes itself and tables get no
     // implied `<tbody>`.
-    let xhtml = nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path());
+    let xhtml = viewer.is_none()
+        && nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path());
     let (mut dom, dom_truncated) = if xhtml {
         nirvana_html::parse_xhtml_document(&html, parse_options)
     } else {
@@ -7991,7 +8041,7 @@ pub fn fetch_navigation_offline_safe(
     let mut deferred_images = 0usize;
     let mut img_refused = 0usize;
     for (_nid, src) in discover_images(&dom) {
-        if !seen_img.insert(src.clone()) {
+        if !seen_img.insert(src.clone()) || viewer_images.iter().any(|(key, _)| *key == src) {
             continue;
         }
         let Ok(img_url) = url.join(&src) else { continue };
@@ -8308,8 +8358,18 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheets,
         external_stylesheet_sources,
         external_stylesheet_urls,
-        decoded_images: img_results.into_inner().unwrap_or_else(|e| e.into_inner()),
-        animated_images: anim_results.into_inner().unwrap_or_else(|e| e.into_inner()),
+        decoded_images: {
+            let mut images = img_results.into_inner().unwrap_or_else(|e| e.into_inner());
+            images.extend(viewer_images.iter().map(|(key, img)| (key.clone(), key.clone(), img.clone())));
+            images
+        },
+        animated_images: {
+            let mut animations = anim_results.into_inner().unwrap_or_else(|e| e.into_inner());
+            if let (Some(anim), Some((key, _))) = (viewer_animation, viewer_images.first()) {
+                animations.push((key.clone(), key.clone(), anim));
+            }
+            animations
+        },
         ordered_scripts,
         prefetched_modules: Vec::new(),
         script_downloads,

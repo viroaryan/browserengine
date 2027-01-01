@@ -4191,6 +4191,14 @@ pub struct ExtractedTextSpan {
     pub font_name: String,
     pub font_size: f64,
     pub page_index: usize,
+    /// Fill color the text is painted with (black where only text is extracted).
+    pub color: PdfRgba,
+    /// Text render mode 3: present for selection and search but never painted (the
+    /// text layer of a scanned page).
+    pub invisible: bool,
+    /// The text runs left to right along the page's horizontal axis, unrotated and
+    /// unskewed.
+    pub upright: bool,
 }
 
 /// Match returned by `PdfTextExtractor::search_page_text`.
@@ -4322,6 +4330,14 @@ impl PdfTextExtractor {
             .collect();
         Ok(assemble_spans_to_text(&selected))
     }
+}
+
+/// Whether text drawn with matrix `m` runs along the horizontal axis without rotation
+/// or skew: positive horizontal scale, no shear, and a vertical scale pointing up the
+/// page (`flipped` is device space, where up is negative).
+fn is_upright(m: PdfMatrix, flipped: bool) -> bool {
+    let tiny = 1e-3 * (m.a.abs() + m.d.abs()).max(1e-9);
+    m.a > 0.0 && m.b.abs() <= tiny && m.c.abs() <= tiny && if flipped { m.d < 0.0 } else { m.d > 0.0 }
 }
 
 fn sort_spans_reading_order(spans: &mut [ExtractedTextSpan]) {
@@ -4711,6 +4727,9 @@ impl<'a> TextExtractionInterpreter<'a> {
                 font_name: font.base_font,
                 font_size: eff_size,
                 page_index: self.page_index,
+                color: PdfRgba::BLACK,
+                invisible: false,
+                upright: is_upright(trm_start, false),
             });
         }
     }
@@ -5924,6 +5943,10 @@ pub struct RenderOptions {
     pub max_ops: usize,
     /// Whether to rasterize text glyphs onto the canvas.
     pub render_text: bool,
+    /// Leave upright text out of the raster, for a viewer that lays the page's
+    /// `RenderedPage::text_spans` over the bitmap as real text. Rotated or skewed text
+    /// is still painted.
+    pub text_layer: bool,
 }
 
 impl Default for RenderOptions {
@@ -5934,6 +5957,7 @@ impl Default for RenderOptions {
             max_dimension: 4096,
             max_ops: DEFAULT_MAX_CONTENT_OPS,
             render_text: true,
+            text_layer: false,
         }
     }
 }
@@ -6659,6 +6683,13 @@ impl<'a> PdfContentInterpreter<'a> {
         let fill_color = self.state.effective_fill_color();
         let trm_start = self.text_matrix.concat(self.state.ctm);
         let origin = trm_start.transform_point(PdfPoint::new(0.0, self.state.text_rise));
+        // Device space runs top-down, so upright text has a negative `d`.
+        let upright = is_upright(trm_start, true);
+        // A text layer paints upright text as real text over the page, so the raster
+        // keeps only the text it cannot lay out that way.
+        let paint_glyphs = self.options.render_text
+            && self.state.text_render_mode != 3
+            && !(self.options.text_layer && upright);
 
         let mut text = String::new();
         let mut cursor_x = 0.0;
@@ -6666,7 +6697,7 @@ impl<'a> PdfContentInterpreter<'a> {
         for (code, ch_str) in &glyphs {
             text.push_str(ch_str);
             let first_ch = ch_str.chars().next();
-            if self.options.render_text && self.state.text_render_mode != 3
+            if paint_glyphs
                 && let Some(ch) = first_ch {
                     let glyph_mat = PdfMatrix::translate(cursor_x, self.state.text_rise)
                         .concat(self.text_matrix)
@@ -6704,6 +6735,9 @@ impl<'a> PdfContentInterpreter<'a> {
             font_name: font.base_font,
             font_size: eff_size,
             page_index: self.page_index,
+            color: fill_color,
+            invisible: self.state.text_render_mode == 3,
+            upright,
         });
     }
 
@@ -6820,9 +6854,13 @@ impl<'a> PdfContentInterpreter<'a> {
             res.as_stream()?.decode().ok()
         });
 
-        let rgba = decode_image_samples_to_rgba(width, height, bpc, &cs, &raw, smask_bytes.as_deref());
+        let Some((size, rgba)) =
+            image_samples_to_rgba(&stm.dict, &raw, (width, height), bpc, &cs, smask_bytes.as_deref())
+        else {
+            return;
+        };
         self.canvas.blit_image(
-            (width, height),
+            size,
             &rgba,
             self.state.ctm,
             self.state.fill_alpha as f32,
@@ -6880,9 +6918,20 @@ impl<'a> PdfContentInterpreter<'a> {
             "CMYK" | "DeviceCMYK" => PdfColorSpace::DeviceCMYK,
             _ => PdfColorSpace::DeviceRGB,
         };
-        let rgba = decode_image_samples_to_rgba(w, h, bpc, &cs, &payload, None);
+        // The data is compressed like a stream's, named with the short keys.
+        if dict.get("Filter").is_none()
+            && let Some(f) = dict.get("F").cloned()
+        {
+            dict.insert("Filter", f);
+        }
+        let Ok(samples) = decode_pdf_stream(&payload, &dict, DEFAULT_MAX_STREAM_BYTES) else {
+            return;
+        };
+        let Some((size, rgba)) = image_samples_to_rgba(&dict, &samples, (w, h), bpc, &cs, None) else {
+            return;
+        };
         self.canvas.blit_image(
-            (w, h),
+            size,
             &rgba,
             self.state.ctm,
             self.state.fill_alpha as f32,
@@ -6890,6 +6939,52 @@ impl<'a> PdfContentInterpreter<'a> {
             self.state.blend_mode,
         );
         self.images_drawn += 1;
+    }
+}
+
+/// Turns an image's decoded stream data into RGBA8 pixels and their size. A `DCTDecode`
+/// stream is still a JPEG file after its filters run, so the image codecs decode it.
+fn image_samples_to_rgba(
+    dict: &PdfDict,
+    data: &[u8],
+    size: (u32, u32),
+    bpc: u32,
+    cs: &PdfColorSpace,
+    smask: Option<&[u8]>,
+) -> Option<((u32, u32), Vec<u8>)> {
+    let jpeg = matches!(
+        extract_stream_filters(dict).ok().as_deref().and_then(<[_]>::last),
+        Some(PdfStreamFilter::DCTDecode)
+    );
+    let (size, rgba) = if jpeg {
+        let img = nirvana_gfx::image::decode_image(data).ok()?;
+        let decoded = (img.width, img.height);
+        let mut px = img.rgba_pixels;
+        if let Some(mask) = smask {
+            apply_soft_mask_scaled(&mut px, decoded, mask, size);
+        }
+        (decoded, px)
+    } else {
+        (size, decode_image_samples_to_rgba(size.0, size.1, bpc, cs, data, smask))
+    };
+    (size.0 > 0 && size.1 > 0 && rgba.len() == size.0 as usize * size.1 as usize * 4).then_some((size, rgba))
+}
+
+/// Multiplies the alpha of `rgba` (`size` pixels) by an 8-bit soft mask of `mask_size`
+/// samples, taking the nearest sample where the two sizes differ.
+fn apply_soft_mask_scaled(rgba: &mut [u8], size: (u32, u32), mask: &[u8], mask_size: (u32, u32)) {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let (mw, mh) = (mask_size.0 as usize, mask_size.1 as usize);
+    if w == 0 || h == 0 || mw == 0 || mh == 0 || mask.len() < mw * mh {
+        return;
+    }
+    for y in 0..h {
+        let my = y * mh / h;
+        for x in 0..w {
+            let m = u16::from(mask[my * mw + x * mw / w]);
+            let a = &mut rgba[(y * w + x) * 4 + 3];
+            *a = ((u16::from(*a) * m + 127) / 255) as u8;
+        }
     }
 }
 
