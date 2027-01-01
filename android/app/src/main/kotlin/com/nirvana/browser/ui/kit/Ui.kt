@@ -99,6 +99,19 @@ object Ui {
             cornerRadius = radiusPx
         }
 
+    /** Icon-well colours for settings sections, deep enough for a white glyph in every theme. */
+    object Wells {
+        val BLUE = 0xFF3B82F6.toInt()
+        val VIOLET = 0xFF8B5CF6.toInt()
+        val GREEN = 0xFF10B981.toInt()
+        val ORANGE = 0xFFF59E0B.toInt()
+        val RED = 0xFFEF4444.toInt()
+        val PINK = 0xFFEC4899.toInt()
+        val TEAL = 0xFF14B8A6.toInt()
+        val SLATE = 0xFF64748B.toInt()
+        val INDIGO = 0xFF6366F1.toInt()
+    }
+
     fun oval(fill: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(fill)
@@ -191,6 +204,7 @@ object Ui {
         titleColor: Int = p.primaryText,
         iconTint: Int = p.primaryText,
         enabled: Boolean = true,
+        iconWell: Int? = null,
         onClick: (() -> Unit)? = null
     ): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -203,7 +217,22 @@ object Ui {
             isClickable = true
             setOnClickListener { onClick() }
         }
-        if (iconRes != null) {
+        if (iconRes != null && iconWell != null) {
+            // Settings style: a white glyph on a small coloured rounded square.
+            val well = android.widget.FrameLayout(context).apply {
+                background = rounded(iconWell, dp(context, 9).toFloat())
+                layoutParams = LinearLayout.LayoutParams(dp(context, 32), dp(context, 32)).apply {
+                    marginEnd = dp(context, 16)
+                }
+            }
+            well.addView(ImageView(context).apply {
+                setImageDrawable(ContextCompat.getDrawable(context, iconRes))
+                setColorFilter(Color.WHITE)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = android.widget.FrameLayout.LayoutParams(dp(context, 18), dp(context, 18), Gravity.CENTER)
+            })
+            addView(well)
+        } else if (iconRes != null) {
             addView(icon(context, iconRes, 22, iconTint).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(context, 16)
             })
