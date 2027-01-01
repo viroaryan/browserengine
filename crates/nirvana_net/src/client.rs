@@ -465,6 +465,19 @@ impl Client {
     }
 
     fn connect(&self, t: &Target, opts: &Options, deadline: Instant) -> Result<(Stream, bool), ClientError> {
+        // Through the network's proxy: a CONNECT tunnel, with TLS to the site inside it.
+        if let Some(proxy) = crate::proxy::proxy_for(&t.host) {
+            let offer_h2 = h2_enabled() && !self.http1_only.lock().unwrap_or_else(|p| p.into_inner()).contains(&t.key);
+            let connect_by = Instant::now() + opts.connect_timeout;
+            let tcp = crate::proxy::connect_tunnel(&proxy, &t.host, t.port, connect_by.min(deadline)).map_err(ClientError::Connect)?;
+            if !t.https {
+                return Ok((Stream::Plain(tcp), false));
+            }
+            let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(500));
+            let _ = tcp.set_read_timeout(Some(left));
+            let _ = tcp.set_write_timeout(Some(left));
+            return tls::connect(&t.host, tcp, offer_h2).map_err(ClientError::Tls);
+        }
         let addrs = self.resolve(&t.host, t.port, opts)?;
         let candidates: Vec<SocketAddr> = match opts.family {
             IpFamily::Ipv4Only => addrs.into_iter().filter(SocketAddr::is_ipv4).collect(),

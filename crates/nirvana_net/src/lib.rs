@@ -14,6 +14,7 @@ pub mod handler;
 pub mod hpack;
 pub mod http;
 pub mod loader;
+pub mod proxy;
 pub mod response;
 pub mod sandbox;
 pub mod search_engine;

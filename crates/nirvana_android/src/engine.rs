@@ -8987,6 +8987,26 @@ fn collect_reader_blocks(dom: &DomTree, node_id: NodeId, out: &mut Vec<String>) 
 /// A character a long press selects with its word: letters and digits of any script and
 /// the marks, joiners and no-break pieces that belong to them (Devanagari vowel signs and
 /// virama, zero-width joiners).
+/// The proxy Android reports for the app (`https.proxyHost`, its port and the
+/// `|`-separated `http.nonProxyHosts` with `*` wildcards), or `None` for a direct
+/// connection (no host, or a port outside 1..=65535).
+pub fn android_proxy(host: &str, port: i32, non_proxy_hosts: &str) -> Option<nirvana_net::proxy::ProxyConfig> {
+    let host = host.trim();
+    let port = u16::try_from(port).ok().filter(|p| *p > 0)?;
+    if host.is_empty() {
+        return None;
+    }
+    let bypass = non_proxy_hosts
+        .split('|')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        // Android's `*.example.com` and `example.*`-free entries map onto NO_PROXY's.
+        .map(|h| h.trim_start_matches('*').to_string())
+        .filter(|h| !h.is_empty() && !h.contains('*'))
+        .collect();
+    Some(nirvana_net::proxy::ProxyConfig { host: host.to_string(), port, authorization: None, bypass })
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
         || matches!(c, '\u{200c}' | '\u{200d}' | '_')

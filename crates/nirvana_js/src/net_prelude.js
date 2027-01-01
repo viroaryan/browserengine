@@ -310,6 +310,15 @@
         });
         return;
       }
+      // data: URLs answer with their own bytes; any method but GET is a network error.
+      if (req.url && /^data:/i.test(req.url)) {
+        var d = req.method === 'GET' && typeof g.__nirvanaDataUrl === 'function' ? g.__nirvanaDataUrl(req.url) : null;
+        Promise.resolve().then(function () {
+          if (!d) { reject(new TypeError('Failed to fetch: invalid data URL')); return; }
+          resolve(new Response(d.bin ? null : d.body, { status: 200, headers: d.headers, url: req.url, _bin: d.bin || null, type: 'basic' }));
+        });
+        return;
+      }
       var settled = false;
       var id;
       try {
@@ -537,6 +546,13 @@
         }
         if (this._sync) { settle(blobResp, blobResp ? null : 'blob URL not found'); if (!blobResp) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': blob URL not found", 'NetworkError'); return; }
         setTimeout(function () { settle(blobResp, blobResp ? null : 'blob URL not found'); }, 0);
+        return;
+      }
+      // data: URLs answer with their own bytes, as in browsers.
+      if (this._url && /^data:/i.test(String(this._url))) {
+        var dataResp = this._method === 'GET' && typeof g.__nirvanaDataUrl === 'function' ? g.__nirvanaDataUrl(String(this._url)) : null;
+        if (this._sync) { settle(dataResp, dataResp ? null : 'invalid data URL'); if (!dataResp) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': invalid data URL", 'NetworkError'); return; }
+        setTimeout(function () { settle(dataResp, dataResp ? null : 'invalid data URL'); }, 0);
         return;
       }
       if (this._sync && typeof g.__nirvanaHttpSync === 'function') {

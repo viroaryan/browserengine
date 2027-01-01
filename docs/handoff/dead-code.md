@@ -1322,3 +1322,37 @@ What was fake or unused, and what it is now:
 - Screenshot: /mnt/project-files/browserengine-shots/round62-long-text-in-box.png.
 - Left: no drag-to-scroll inside a field; `text-align: right/center` inputs still paint
   from the left.
+
+## Round 63: pages open through a proxy; `data:` URLs in fetch and XHR (Jan 1)
+- **Missing:** the engine's HTTP client ignored every proxy. On a network that reaches
+  the web only through one (Android's Wi-Fi proxy setting, or `HTTPS_PROXY` in a desktop
+  shell such as this sandbox) each page failed with "dns: … failed to lookup". So no
+  engine test here could open a live site.
+- `nirvana_net::proxy` (new): `ProxyConfig`, `set_proxy` (the app's setting, overriding
+  the environment; `None` = direct), `proxy_for(host)` (else `HTTPS_PROXY` with
+  `NO_PROXY`: names, `.suffix`, `*.suffix`, CIDR ranges, `*`), `parse_proxy_url`
+  (`user:pass@` becomes `Proxy-Authorization: Basic`), `connect_tunnel` (`CONNECT
+  host:port`; the proxy resolves the name; a refusal is a connect error naming its
+  status). `Client::connect` tunnels through it, with TLS to the site inside the tunnel.
+  `tls`: a PEM bundle in `SSL_CERT_FILE` is added to the WebPKI roots (never replaces
+  them; Android sets no such variable for an app).
+- App: `NirvanaEngine.applySystemProxy()` reads Android's `https.proxyHost`/port and
+  `http.nonProxyHosts` (the system keeps them current with the Wi-Fi proxy), at startup
+  and before each navigation; JNI `nativeSetProxy`; `engine::android_proxy` maps them.
+- **Fake:** `fetch('data:…')` and XHR on `data:` URLs threw "unsupported URL scheme"
+  (sites use `fetch(dataUrl).then(r => r.blob())` for pictures, fonts and inline wasm).
+  Host function `__nirvanaDataUrl` answers with the URL's bytes and MIME type; any
+  method but GET is a network error, as the Fetch standard says.
+- Tests: `proxy_tunnel_test.rs` (tunnel, auth header, refusal, bypass, direct),
+  `proxy.rs` unit tests (URL and NO_PROXY parsing), `android_proxy_test.rs`,
+  `fetch_data_url_test.rs` (2). Suite 4156 pass, 1 known; Kotlin CI and aarch64 clippy
+  pass.
+- Live check through the sandbox proxy (Jan 1): en.m.wikipedia.org, github.com and
+  m.youtube.com render; google.com answered its "unusual traffic" page to the proxy's
+  address; amazon.in's first answer is its AWS WAF check, whose script comes from a
+  host this sandbox does not allow. GitHub logs `u.l is not a function` in a custom
+  element's connectedCallback and a script watchdog stop: next round.
+- Screenshot: /mnt/project-files/browserengine-shots/round63-live-sites-through-proxy.png.
+- For other threads: `cargo run -p nirvana_android --example js_errors_probe -- <out>
+  <url>` now opens live sites from this sandbox (only hosts the network settings allow).
+- Left: WebSocket connections (`ws.rs`) do not use the proxy yet; PAC files are not read.

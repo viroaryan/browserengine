@@ -2922,6 +2922,24 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeWarmU
     let _ = catch_unwind(NirvanaEngine::warm_up_script_environment);
 }
 
+/// The network's proxy, as Android reports it (`https.proxyHost` / `http.proxyHost`, the
+/// port and `http.nonProxyHosts`): every engine connection tunnels through it. An empty
+/// host means a direct connection.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetProxy(
+    mut env: JNIEnv,
+    _class: JClass,
+    host: JString,
+    port: jint,
+    bypass: JString,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let host: String = env.get_string(&host).map(Into::into).unwrap_or_default();
+        let bypass: String = env.get_string(&bypass).map(Into::into).unwrap_or_default();
+        nirvana_net::proxy::set_proxy(crate::engine::android_proxy(&host, port, &bypass));
+    }));
+}
+
 /// Fetches and renders a mobile-bounded SERP HTML page using the chosen search provider's
 /// dedicated resolution chain without silent cross-engine DuckDuckGo hijacking.
 #[unsafe(no_mangle)]
