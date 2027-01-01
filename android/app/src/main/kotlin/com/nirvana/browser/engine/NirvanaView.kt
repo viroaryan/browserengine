@@ -190,6 +190,9 @@ class NirvanaView @JvmOverloads constructor(
 
     /** A URL the page opened with `window.open` during a tap: the app opens it in a new tab. */
     var onNewTabListener: ((String) -> Unit)? = null
+
+    /** A long press on a link: its resolved address and its text (called on the UI thread). */
+    var onLinkLongPressListener: ((url: String, text: String?) -> Unit)? = null
     /**
      * Called with the page's file chooser request (JSON: accept, multiple, capture) when
      * a tap asks for files. The app answers once with [deliverChosenFiles].
@@ -784,6 +787,20 @@ class NirvanaView @JvmOverloads constructor(
                 )
                 postOnAnimation(flingRunnable)
                 return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                val listener = onLinkLongPressListener ?: return
+                var base: String? = null
+                val hit = synchronized(engineLock) {
+                    val eng = _engine ?: return
+                    base = eng.currentUrl
+                    eng.hitTest(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
+                } ?: return
+                val href = hit.href
+                if (href.isNullOrBlank() || hit.tag == "embed" || href.trim().startsWith("javascript:", ignoreCase = true)) return
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                listener(resolveUrl(base, href), hit.text)
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {

@@ -922,6 +922,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        nirvanaView.onLinkLongPressListener = { url, text -> showLinkActions(url, text) }
         nirvanaView.onEmbedClickListener = { watchUrl, _ ->
             runOnUiThread { openEmbed(watchUrl) }
         }
@@ -2009,6 +2010,43 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Reader view enabled", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    /** The sheet for a long-pressed link. */
+    private fun showLinkActions(linkUrl: String, linkText: String?) {
+        com.nirvana.browser.ui.sheets.LinkActionsSheet.show(this, linkUrl, linkText, currentPalette(),
+            object : com.nirvana.browser.ui.sheets.LinkActionsSheet.Callbacks {
+                override fun onOpenInNewTab(url: String) {
+                    if (!pageMayOpen(url)) return
+                    createNewTab(currentTab().isIncognito)
+                    navigateTo(url)
+                }
+                override fun onOpenInPrivateTab(url: String) {
+                    if (!pageMayOpen(url)) return
+                    createNewTab(true)
+                    navigateTo(url)
+                }
+                override fun onCopyLink(url: String) = copyToClipboard("Link", url, "Link copied")
+                override fun onCopyText(text: String) = copyToClipboard("Link text", text, "Text copied")
+                override fun onShareLink(url: String, text: String?) {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, text)
+                        putExtra(Intent.EXTRA_TEXT, url)
+                    }
+                    startActivity(Intent.createChooser(send, "Share link"))
+                }
+                override fun onAddToStart(url: String, text: String?) {
+                    showAddShortcutDialog(text?.take(40) ?: (SiteIcons.hostOf(url) ?: ""), url)
+                }
+            })
+    }
+
+    private fun copyToClipboard(label: String, value: String, toast: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+        // Android 13+ shows its own confirmation when something is copied.
+        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
     }
 
     private fun shareCurrentUrl() {
