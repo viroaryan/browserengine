@@ -9235,7 +9235,9 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 fn extract_meta_refresh_url(html: &str) -> Option<String> {
-    let head_slice = &html[..html.len().min(8192)];
+    // The first 8 KiB, cut back to a character boundary: a page whose byte 8192 falls
+    // inside a multi-byte character (Hindi, curly quotes, dashes) used to panic here.
+    let head_slice = &html[..html.floor_char_boundary(8192)];
     let lower = head_slice.to_ascii_lowercase();
     let mut search_pos = 0usize;
     while let Some(rel) = lower[search_pos..].find("<meta") {
@@ -9834,4 +9836,23 @@ fn js_string_literal(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod meta_refresh_tests {
+    use super::extract_meta_refresh_url;
+
+    #[test]
+    fn a_multibyte_character_across_the_8k_cut_is_not_a_panic() {
+        // '—' is three bytes; put it across byte 8192, as any long page in Hindi or with
+        // typographic punctuation can.
+        let mut html = String::from("<meta http-equiv=refresh content=\"0; url=/next\">");
+        while html.len() < 8191 {
+            html.push('a');
+        }
+        html.push('—');
+        html.push_str(&"नमस्ते ".repeat(100));
+        assert!(!html.is_char_boundary(8192));
+        assert_eq!(extract_meta_refresh_url(&html).as_deref(), Some("/next"));
+    }
 }
