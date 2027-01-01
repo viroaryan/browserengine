@@ -105,6 +105,11 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
     sites, none in private tabs).
 36. What's new trimmed to six items (long lists hid Got it); emulator script reports failed UI
     dumps and finds the sheet by its title.
+37. Suggestions end with "Search with" chips (`buildOtherEnginesRow`): the other engines' normal
+    results pages, once.
+38. Shortcut sheet: Move earlier / Move later (`HomeController.moved`).
+39. Settings: Make Nirvana your default browser card (RoleManager on 29+, default apps screen
+    below), hidden once it is. Emulator script presses Wait on system ANR dialogs.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
