@@ -94,7 +94,8 @@ object BrowserListsSheet {
         palette: BrowserPalette,
         onOpenUrl: (String) -> Unit,
         onAddBookmark: () -> Unit,
-        onDeleteBookmark: (BookmarkItem) -> Unit
+        onDeleteBookmark: (BookmarkItem) -> Unit,
+        onLongPress: ((url: String, title: String) -> Unit)? = null
     ) {
         val f = frame(activity, palette, "Bookmarks", fullHeight = bookmarks.size > 6)
         var query = ""
@@ -139,7 +140,7 @@ object BrowserListsSheet {
                         onDeleteBookmark(item)
                         bookmarks.removeAll { it.url == item.url }
                         render()
-                    }))
+                    }).withLongPress(f, item.url, item.title, onLongPress))
             }
         }
         render()
@@ -152,7 +153,8 @@ object BrowserListsSheet {
         palette: BrowserPalette,
         onOpenUrl: (String) -> Unit,
         onClearAll: () -> Unit,
-        onDeleteItem: (HistoryItem) -> Unit
+        onDeleteItem: (HistoryItem) -> Unit,
+        onLongPress: ((url: String, title: String) -> Unit)? = null
     ) {
         val f = frame(activity, palette, "History", fullHeight = history.size > 6)
         var query = ""
@@ -208,7 +210,7 @@ object BrowserListsSheet {
                         onDeleteItem(item)
                         history.remove(item)
                         render()
-                    }))
+                    }).withLongPress(f, item.url, item.title, onLongPress))
             }
         }
         render()
@@ -306,6 +308,18 @@ object BrowserListsSheet {
     /** The shared empty state: a big soft accent circle with [icon], a title and a line. */
     fun emptyState(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
         empty(activity, p, icon, title, body)
+
+    /** Long-press a row for the link sheet (new tab, private tab, copy, share); closes this one. */
+    private fun View.withLongPress(f: Frame, url: String, title: String, onLongPress: ((String, String) -> Unit)?): View {
+        if (onLongPress == null) return this
+        setOnLongClickListener {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            f.dialog.dismiss()
+            onLongPress(url, title)
+            true
+        }
+        return this
+    }
 
     /** One step of a tab's back history: what the page was called and where it was. */
     class BackStep(val title: String, val url: String, val isSearch: Boolean)

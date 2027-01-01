@@ -2435,7 +2435,8 @@ class MainActivity : AppCompatActivity() {
                 val updated = storage.getBookmarks().filterNot { it.url == item.url }
                 storage.saveBookmarks(updated)
                 updateTabUiState()
-            }
+            },
+            onLongPress = { url, title -> showLinkActions(url, title, null) }
         )
     }
 
@@ -2453,7 +2454,8 @@ class MainActivity : AppCompatActivity() {
             onDeleteItem = { item ->
                 val updated = storage.getHistory().filterNot { it.url == item.url && it.visitedAt == item.visitedAt }
                 storage.saveHistory(updated)
-            }
+            },
+            onLongPress = { url, title -> showLinkActions(url, title, null) }
         )
     }
 
