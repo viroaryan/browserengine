@@ -9,7 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+# Fast zlib inflate (safe Rust; also what the `png` crate uses).
+fdeflate = "0.3"
 
 [dev-dependencies]
 # Reference decoder for the Brotli comparison tests only.
 brotli-decompressor = "5"
+# Makes zlib streams for the fdeflate comparison tests.
+miniz_oxide = "0.8"

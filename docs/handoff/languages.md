@@ -191,6 +191,32 @@ path; real web AVIFs are 4:2:0 like this one.)
 
 Next in this area: JPEG and PNG, about 2x slower than the `image` crate.
 
+## Round 9 (Jan 1): PNG unzipping through fdeflate
+
+Callgrind on a 1080p PNG: 85% of the decode was `nirvana_core::inflate` (the in-house
+DEFLATE decoder), the rest filters and conversion. Inflate alone, best of 7, this box:
+
+| Stream | in-house | miniz_oxide | zlib-rs | fdeflate |
+|---|---|---|---|---|
+| PNG pixel data, 6 MB out | 24.2 ms | 26.6 ms | 16.0 ms | 10.7 ms |
+| zlib text (JS), 2 MB out | 4.4 ms | 4.5 ms | 2.2 ms | 2.5 ms |
+
+`zlib_decompress_into` / `zlib_decompress` (PNG, WOFF tables, HTTP `Content-Encoding:
+deflate`) now run through `fdeflate` 0.3 (safe Rust, `#![forbid(unsafe_code)]`, already
+in the build through the `png` crate). Kept as before: the output cap, the partial output
+of a cut stream (fed first as "more may follow", then as complete, so even a missing
+trailer keeps all decoded data), the Adler-32 trailer ignored as browsers do.
+`tests/zlib_fdeflate_test.rs`: miniz_oxide streams at levels 0-10 and sizes up to 1.5 MB
+decode to the original and to the same bytes as the in-house inflater; cut streams give
+a prefix of the data; the cap holds.
+
+Raw DEFLATE (`inflate_into`: HTTP gzip) stays in-house: fdeflate 0.3 reads only
+zlib-wrapped streams. zlib-rs would do raw streams about 2x faster on text; next
+candidate for gzip pages.
+
+Whole PNG decode (`decode_image`), best of 5: 1080p photo 38.8 -> 27.2 ms, optimised
+1080p PNG 35.0 -> 20.2 ms, 400x300 thumbnail 2.2 -> 1.2 ms.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

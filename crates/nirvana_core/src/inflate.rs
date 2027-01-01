@@ -364,9 +364,9 @@ pub fn inflate_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<usiz
     }
 }
 
-/// Inflates a zlib stream into `out`. On error, everything decoded before the fault stays
-/// in `out`, so a truncated download can still show its first part.
-pub fn zlib_decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<()> {
+/// Checks the 2-byte zlib header (RFC 1950): DEFLATE, a valid check value, no preset
+/// dictionary.
+fn zlib_header_ok(data: &[u8]) -> Result<()> {
     if data.len() < 2 {
         return Err(InflateError("zlib header missing"));
     }
@@ -377,24 +377,66 @@ pub fn zlib_decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Res
     if flg & 0x20 != 0 {
         return Err(InflateError("zlib preset dictionary not supported"));
     }
-    out.reserve(limit.min(data.len().saturating_mul(16)));
-    inflate_into(&data[2..], out, limit).map(|_| ())
+    Ok(())
+}
+
+/// Inflates a zlib stream into `out`, stopping with an error past `limit` bytes in `out`.
+/// On error, everything decoded before the fault stays in `out`, so a truncated download
+/// can still show its first part.
+///
+/// zlib streams (PNG, WOFF, HTTP `deflate`) go through `fdeflate`, about twice as fast as
+/// [`inflate_into`] on image data. As in browsers, the Adler-32 trailer is not checked.
+pub fn zlib_decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    zlib_header_ok(data)?;
+    let mut dec = fdeflate::Decompressor::new();
+    dec.ignore_adler32();
+    let mut used = 0;
+    let mut filled = out.len();
+    // Grow the output in steps. Input is first fed as "more may follow", so a stream cut
+    // short (a partial download, a missing trailer) still yields everything it decodes;
+    // only then is it fed as complete, for the final verdict.
+    let step = 64 * 1024;
+    let mut end_of_input = false;
+    loop {
+        if filled >= limit {
+            out.truncate(filled);
+            return Err(InflateError("output limit exceeded"));
+        }
+        let want = filled.saturating_add(step.max(data.len() - used)).min(limit);
+        if out.len() < want {
+            out.resize(want, 0);
+        }
+        match dec.read(&data[used..], out, filled, end_of_input) {
+            Ok((consumed, produced)) => {
+                used += consumed;
+                filled += produced;
+                if dec.is_done() {
+                    out.truncate(filled);
+                    return Ok(());
+                }
+                if consumed == 0 && produced == 0 && filled < out.len() {
+                    if end_of_input {
+                        out.truncate(filled);
+                        return Err(InflateError("unexpected end of data"));
+                    }
+                    end_of_input = true;
+                }
+            }
+            Err(e) => {
+                out.truncate(filled);
+                return Err(InflateError(match e {
+                    fdeflate::DecompressionError::InsufficientInput => "unexpected end of data",
+                    _ => "invalid deflate data",
+                }));
+            }
+        }
+    }
 }
 
 /// Inflates a zlib stream (2-byte header, DEFLATE data, Adler-32 trailer).
 pub fn zlib_decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
-    if data.len() < 2 {
-        return Err(InflateError("zlib header missing"));
-    }
-    let (cmf, flg) = (data[0], data[1]);
-    if cmf & 0x0F != 8 || (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
-        return Err(InflateError("bad zlib header"));
-    }
-    if flg & 0x20 != 0 {
-        return Err(InflateError("zlib preset dictionary not supported"));
-    }
-    let mut out = Vec::with_capacity(limit.min(data.len().saturating_mul(16)));
-    inflate_into(&data[2..], &mut out, limit)?;
+    let mut out = Vec::with_capacity(limit.min(data.len().saturating_mul(4)));
+    zlib_decompress_into(data, &mut out, limit)?;
     Ok(out)
 }
 
