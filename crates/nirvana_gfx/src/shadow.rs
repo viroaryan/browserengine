@@ -161,11 +161,62 @@ pub fn rounded_rect_coverage_radii(x0: f32, y0: f32, x1: f32, y1: f32, radii: &n
     let cov_x = ((x1.min(cx + 0.5)) - (x0.max(cx - 0.5))).clamp(0.0, 1.0);
     let cov_y = ((y1.min(cy + 0.5)) - (y0.max(cy - 0.5))).clamp(0.0, 1.0);
     let cov = cov_x * cov_y;
-    if cov <= 0.0 || radii.max_radius() <= 0.5 {
+    let m = radii.max_radius();
+    if cov <= 0.0 || m <= 0.5 {
+        return cov;
+    }
+    // Away from every corner (at least the largest radius in from both left and right
+    // edges, or from both top and bottom), no corner curve applies, and the edge distance
+    // alone can never cut below `cov`: most of a rounded box's pixels end here.
+    if (cx >= x0 + m && cx <= x1 - m) || (cy >= y0 + m && cy <= y1 - m) {
         return cov;
     }
     let rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
     cov.min(radii.coverage(rect, cx, cy))
+}
+
+/// Pixel centres `[lo, hi]` of the row centred on `cy` where
+/// [`rounded_rect_coverage_radii`] is surely exactly 1, when every rounded corner of
+/// `radii` is circular (the case `Radii::inside_distance` measures exactly). `None` when a
+/// corner is elliptic or the row is not wholly inside the box. The bounds keep a small
+/// margin, so float rounding near the curve cannot put a partly covered pixel inside.
+pub(crate) fn full_coverage_span_circular(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radii: &nirvana_core::Radii,
+    cy: f32,
+) -> Option<(f32, f32)> {
+    const MARGIN: f32 = 0.01;
+    if cy - 0.5 < y0 || cy + 0.5 > y1 {
+        return None;
+    }
+    let (mut lo, mut hi) = (x0 + 0.5, x1 - 0.5);
+    for (i, &(rx, ry)) in radii.0.iter().enumerate() {
+        if rx <= 0.0 || ry <= 0.0 {
+            continue;
+        }
+        if (rx - ry).abs() > 1e-4 * rx {
+            return None;
+        }
+        let left = i == nirvana_core::radii::TOP_LEFT || i == nirvana_core::radii::BOTTOM_LEFT;
+        let top = i == nirvana_core::radii::TOP_LEFT || i == nirvana_core::radii::TOP_RIGHT;
+        // As in `inside_distance`: the centre is `rx` in from the side and `ry` from the
+        // top or bottom, and the curve applies only where both offsets are positive.
+        let qy = if top { y0 + ry - cy } else { cy - (y1 - ry) };
+        if qy <= 0.0 {
+            continue;
+        }
+        let reach = rx - 0.5 - MARGIN;
+        let half = if reach > qy { (reach * reach - qy * qy).sqrt() } else { 0.0 };
+        if left {
+            lo = lo.max(x0 + rx - half);
+        } else {
+            hi = hi.min(x1 - rx + half);
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
 }
 
 /// One `box-shadow` layer laid out in device pixels.
@@ -346,4 +397,93 @@ pub fn paint_rows(g: &ShadowGeometry, px0: i32, py0: i32, px1: i32, py1: i32, mu
             }
         }
     }
+}
+
+#[cfg(test)]
+mod coverage_shortcut_tests {
+    use super::*;
+
+    /// The formula without the away-from-corners shortcut.
+    fn reference(x0: f32, y0: f32, x1: f32, y1: f32, radii: &nirvana_core::Radii, cx: f32, cy: f32) -> f32 {
+        let cov_x = ((x1.min(cx + 0.5)) - (x0.max(cx - 0.5))).clamp(0.0, 1.0);
+        let cov_y = ((y1.min(cy + 0.5)) - (y0.max(cy - 0.5))).clamp(0.0, 1.0);
+        let cov = cov_x * cov_y;
+        if cov <= 0.0 || radii.max_radius() <= 0.5 {
+            return cov;
+        }
+        cov.min(radii.coverage(Rect::new(x0, y0, x1 - x0, y1 - y0), cx, cy))
+    }
+
+    #[test]
+    fn rounded_coverage_matches_the_full_formula_on_every_pixel() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = |m: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0 * m
+        };
+        for case in 0..400 {
+            let (x0, y0) = (next(20.0) + 0.3, next(20.0) + 0.7);
+            let (w, h) = (next(90.0) + 0.4, next(90.0) + 0.4);
+            let corner = |n: &mut dyn FnMut(f32) -> f32| {
+                if n(1.0) < 0.2 { (0.0, 0.0) } else { (n(70.0), n(70.0)) }
+            };
+            // Unfitted radii too: an inner edge's curve may reach past its box.
+            let radii = nirvana_core::Radii([corner(&mut next), corner(&mut next), corner(&mut next), corner(&mut next)]);
+            for py in 0..130 {
+                for px in 0..130 {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let got = rounded_rect_coverage_radii(x0, y0, x0 + w, y0 + h, &radii, cx, cy);
+                    let want = reference(x0, y0, x0 + w, y0 + h, &radii, cx, cy);
+                    assert_eq!(got.to_bits(), want.to_bits(), "case {case} at ({px}, {py}): {got} vs {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn circular_full_coverage_span_is_fully_covered_and_nearly_tight() {
+        let mut seed = 0x1234_5679_u32;
+        let mut next = |m: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0 * m
+        };
+        let (mut found, mut full) = (0usize, 0usize);
+        for case in 0..600 {
+            let (x0, y0) = (next(30.0) + 0.13, next(30.0) + 0.61);
+            let (w, h) = (next(160.0) + 1.0, next(160.0) + 1.0);
+            let corner = |n: &mut dyn FnMut(f32) -> f32| {
+                if n(1.0) < 0.15 {
+                    (0.0, 0.0)
+                } else {
+                    let r = n(90.0) + 0.2;
+                    (r, r)
+                }
+            };
+            let radii = nirvana_core::Radii([corner(&mut next), corner(&mut next), corner(&mut next), corner(&mut next)])
+                .fit_uniform(w, h);
+            for py in 0..200 {
+                let cy = py as f32 + 0.5;
+                let span = full_coverage_span_circular(x0, y0, x0 + w, y0 + h, &radii, cy);
+                for px in 0..200 {
+                    let cx = px as f32 + 0.5;
+                    let cov = rounded_rect_coverage_radii(x0, y0, x0 + w, y0 + h, &radii, cx, cy);
+                    let inside = span.is_some_and(|(lo, hi)| cx >= lo && cx <= hi);
+                    if inside {
+                        assert_eq!(cov, 1.0, "case {case} at ({px}, {py}): span {span:?} but coverage {cov}");
+                        found += 1;
+                    }
+                    if cov == 1.0 {
+                        full += 1;
+                    }
+                }
+            }
+        }
+        // The margin gives up only a sliver of the fully covered pixels.
+        assert!(found as f64 >= full as f64 * 0.99, "{found} of {full}");
+    }
+
 }

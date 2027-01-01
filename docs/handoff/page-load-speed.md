@@ -294,6 +294,41 @@ Also tried and dropped: borrowing each box's style in layout (`prepare_frame`,
 `block.rs` child styles) instead of cloning it. Wall time looked 5-10% better, but
 callgrind showed the same instruction count (175.6M both), so it was noise.
 
+## Round 13 (Jan 1): scrolling, rounded corners tested once per pixel
+
+New measurement: `scroll_bench` (crates/nirvana_android/examples/scroll_bench.rs) drags a
+loaded corpus page the way `NirvanaView` does: one `scroll_by` per display frame (the
+app copies the framebuffer out after it and does not render again). `scroll_by` shifts
+the framebuffer and paints the newly exposed strip plus the sticky or fixed overlays.
+Run: `pageload_bench --serve bench/pageload/corpus --hold` for the base URL, then
+`SCROLL_X=900 scroll_bench BASE [pages]`. (Drag from x=900: on docs the middle of the
+screen is the sidebar, which is its own scroll container and latches the gesture.)
+
+Profile (callgrind, feed): a third of each frame was `Radii::inside_distance`, called
+for every pixel of a rounded box whose corners leave no straight middle, mostly the
+rings round circular avatars (`draw_rounded_borders`), where the per-row fast paths
+(straight rows, corner-free middle) never apply.
+- `rounded_rect_coverage_radii` (shadow.rs) returns the box coverage at once for pixels
+  at least the largest radius in from both sides, or from top and bottom: no corner
+  curve applies there, and the edge distance cannot cut below the box coverage.
+- `full_coverage_span_circular` (shadow.rs) gives, per row, the span where a box with
+  circular corners surely covers the whole pixel (with a 0.01 px margin for rounding).
+  `draw_rounded_borders` jumps over that span of the inner edge: those pixels get no
+  border paint. Only the pixels on the ring are tested one by one.
+
+Results, pixels byte-identical (6 pages x 3 scroll positions plus a 60-frame drag):
+- Scroll frame, median of 3 interleaved runs (desktop CPU; a phone is about 3-5x
+  slower): feed 3.45 -> 1.89 ms, shop 3.02 -> 1.35, docs 4.59 -> 2.96, news 5.54 -> 3.95.
+  wiki and spa unchanged (no such boxes). Feed scroll instructions 4.0G -> 1.9G.
+- Full-screen paint, one core (`raster_bench`, best of 40): feed 16.2 -> 7.1 ms,
+  shop 5.9 -> 4.4, docs 6.3 -> 4.9, news 15.4 -> 14.5.
+Tests: `coverage_shortcut_tests` (both functions against the full formula).
+
+What is left in a news scroll frame: box-shadow rows (`paint_rows` plus `expf` in its
+error function, about 25%), scaled images (`draw_image`, 20%), fills and text. The
+sticky header is repainted in full every frame (`overlay_bands`), as large as the
+newly exposed strip at a fast drag and larger at a slow one.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

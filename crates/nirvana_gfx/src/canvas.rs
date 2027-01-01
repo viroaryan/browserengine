@@ -645,9 +645,32 @@ impl Canvas {
                 None
             };
             let row_in_hole = skip.is_some();
+            // Pixels the inner edge surely covers fully get no border paint: with circular
+            // inner corners (a ring round an avatar) their span is worked out per row, so
+            // only the pixels on the ring itself are tested one by one.
+            let covered = if has_inner && skip.is_none() {
+                crate::shadow::full_coverage_span_circular(
+                    inner_rect.x(),
+                    inner_rect.y(),
+                    inner_rect.x() + inner_rect.width(),
+                    inner_rect.y() + inner_rect.height(),
+                    &inner,
+                    py,
+                )
+                .map(|(lo, hi)| (((lo - 0.5).ceil().max(0.0) as u32), (((hi - 0.5).floor() + 1.0).max(0.0) as u32)))
+            } else {
+                None
+            };
             let mut x = x0;
             while x < x1 {
                 let px = x as f32 + 0.5;
+                if let Some((a, b)) = covered
+                    && x >= a
+                    && x < b
+                {
+                    x = b;
+                    continue;
+                }
                 if !row_in_hole && x == mid_x0 && mid_x0 < mid_x1 {
                     let outer_cov = cov_of(rect, &outer, px, py);
                     let inner_cov = if has_inner { cov_of(inner_rect, &inner, px, py) } else { 0.0 };
