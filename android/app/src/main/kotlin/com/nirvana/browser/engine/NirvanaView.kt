@@ -209,8 +209,16 @@ class NirvanaView @JvmOverloads constructor(
     var onPullListener: ((distancePx: Float, done: Boolean) -> Unit)? = null
     private var pullPx = 0f
 
-    /** A long press on a link: its resolved address and its text (called on the UI thread). */
-    var onLinkLongPressListener: ((url: String, text: String?) -> Unit)? = null
+    /** A long press on a link or a picture: the link's resolved address and text, and the picture's address (called on the UI thread). */
+    var onLinkLongPressListener: ((url: String?, text: String?, image: String?) -> Unit)? = null
+
+    /** "Save image" from the long-press sheet: the picture goes to Downloads. */
+    fun saveImage(address: String): Boolean {
+        val offered = synchronized(engineLock) { _engine?.saveImage(address) == true }
+        // The timer loop hands the offer to [onDownloadListener].
+        if (offered) nudgeLoop()
+        return offered
+    }
 
     /** "Web search" on selected text: the app searches for it. */
     var onWebSearchListener: ((String) -> Unit)? = null
@@ -886,18 +894,21 @@ class NirvanaView @JvmOverloads constructor(
 
             override fun onLongPress(e: MotionEvent) {
                 var base: String? = null
+                var image: String? = null
                 val hit = synchronized(engineLock) {
                     val eng = _engine ?: return
                     base = eng.currentUrl
+                    image = eng.imageAddressAt(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
                     eng.hitTest(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
                 }
-                val href = hit?.href
+                val href = hit?.href?.takeIf {
+                    it.isNotBlank() && hit.tag != "embed" && !it.trim().startsWith("javascript:", ignoreCase = true)
+                }
                 val listener = onLinkLongPressListener
-                if (listener != null && hit != null && !href.isNullOrBlank() && hit.tag != "embed" &&
-                    !href.trim().startsWith("javascript:", ignoreCase = true)
-                ) {
+                // A link, a picture, or a picture inside a link: the sheet offers both.
+                if (listener != null && (href != null || image != null)) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                    listener(resolveUrl(base, href), hit.text)
+                    listener(href?.let { resolveUrl(base, it) }, hit?.text, image)
                     return
                 }
                 // Text: select the word under the finger (fields keep their own handling).

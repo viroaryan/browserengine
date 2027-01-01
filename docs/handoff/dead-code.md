@@ -1182,3 +1182,21 @@ What was fake or unused, and what it is now:
   toolbar is Android's own and is not in the engine picture).
 - Left: text inside fields (`input`/`textarea`) keeps its own handling; no magnifier
   while dragging.
+
+## Round 56: long press on a picture (Jan 1)
+- **Missing:** a long press on a picture did nothing (the long-press sheet needed a link),
+  and on a picture inside a link it offered only the link: a picture could not be saved,
+  opened on its own or its address copied.
+- Engine: `image_address_at(x, y)`: the `<img>` under the finger (also inside a link or
+  `<picture>`), at the address it shows: `img_chosen_src` (now shared with
+  `discover_images`: `src`, or for a lazily loaded picture `data-src`, `data-original`,
+  `srcset`, `<source srcset>`) made whole against the document's base. `save_image(address)`
+  offers it through the download-link channel of round 51 (web pictures by address with the
+  page's cookies, `data:`/`blob:` pictures as bytes; an address with no extension is saved
+  as "image"). JNI `nativeImageAddressAt`, `nativeSaveImage`.
+- Kotlin: `onLinkLongPressListener` gets the picture too; `LinkActionsSheet` adds Save
+  image, Open image in new tab and Copy image address (link rows stay when the picture is
+  in a link); `Downloads.start` leaves the type to the server when it is unknown.
+- Tests: `image_actions_test.rs` (2). Suite 4118 pass, 1 known; Kotlin CI and aarch64
+  clippy pass.
+- Left: Share image (needs a file provider for the picture's bytes).

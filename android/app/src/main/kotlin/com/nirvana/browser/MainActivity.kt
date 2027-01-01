@@ -1077,7 +1077,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        nirvanaView.onLinkLongPressListener = { url, text -> showLinkActions(url, text) }
+        nirvanaView.onLinkLongPressListener = { url, text, image -> showLinkActions(url, text, image) }
         nirvanaView.onWebSearchListener = { text ->
             runOnUiThread {
                 createNewTab(currentTab().isIncognito)
@@ -2309,9 +2309,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The sheet for a long-pressed link. */
-    private fun showLinkActions(linkUrl: String, linkText: String?) {
-        com.nirvana.browser.ui.sheets.LinkActionsSheet.show(this, linkUrl, linkText, currentPalette(),
+    private fun showLinkActions(linkUrl: String?, linkText: String?, imageUrl: String?) {
+        com.nirvana.browser.ui.sheets.LinkActionsSheet.show(this, linkUrl, linkText, imageUrl, currentPalette(),
             object : com.nirvana.browser.ui.sheets.LinkActionsSheet.Callbacks {
+                override fun onSaveImage(url: String) {
+                    if (!nirvanaView.saveImage(url)) notice("Couldn't save the image")
+                }
+                override fun onOpenImage(url: String) {
+                    if (!pageMayOpen(url)) return
+                    createNewTab(currentTab().isIncognito)
+                    navigateTo(url)
+                }
+                override fun onCopyImageAddress(url: String) = copyToClipboard("Image address", url, "Image address copied")
                 override fun onOpenInNewTab(url: String) {
                     if (!pageMayOpen(url)) return
                     createNewTab(currentTab().isIncognito)

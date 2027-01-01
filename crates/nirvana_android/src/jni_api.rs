@@ -979,6 +979,40 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSelec
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// The picture under the screen point, as a whole address, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeImageAddressAt(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(address) = with_engine(engine_ptr, |engine| engine.image_address_at(x, y)).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(address).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// "Save image": offers the picture for saving (taken with `nativeTakeScriptDownload`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSaveImage(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    address: JString,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(a) = env.get_string(&address) else { return 0 };
+        let a: String = a.into();
+        with_engine_mut(engine_ptr, |engine| engine.save_image(&a)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
 /// A file the page asked to save (`<a download>`), once, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(
