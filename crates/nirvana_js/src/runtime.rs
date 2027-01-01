@@ -1534,6 +1534,26 @@ impl JsRuntime {
         result.map(|_| true).map_err(|_| format!("{name} threw"))
     }
 
+    /// Calls the page's global function `name` with `node` and then `strings` (`None` is
+    /// passed as `null`), runs the microtasks it queued, and returns its result as a
+    /// string. `None` when there is no such function or it threw.
+    pub fn call_global_with_node_and_strings(&mut self, name: &str, node: NodeId, strings: &[Option<&str>]) -> Option<String> {
+        let handle = self.dom_handle.clone()?;
+        let f = global_get(&mut self.vm, name);
+        if !self.vm.is_callable(&f) {
+            return None;
+        }
+        let mut args = Vec::with_capacity(strings.len() + 1);
+        args.push(self.target_value(&handle, EventTargetId::Node(node)).ok()?);
+        for s in strings {
+            args.push(s.map_or(Value::Null, js_str));
+        }
+        let result = self.vm.call(&f, Value::Undefined, &args);
+        let _ = self.vm.run_jobs_toplevel();
+        let value = result.ok()?;
+        to_str(&mut self.vm, &value).ok()
+    }
+
     /// Reads a global as a string (`None` if it is `undefined`); handy for host probes.
     pub fn global_string(&mut self, name: &str) -> Option<String> {
         let v = global_get(&mut self.vm, name);

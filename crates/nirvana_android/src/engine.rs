@@ -4676,14 +4676,133 @@ impl NirvanaEngine {
         let (text, _, sel) = self.get_input_state(node_id);
         let clamped_cursor = cursor_index.min(text.chars().count());
         self.input_buffers.insert(node_id, (text, clamped_cursor, sel));
+        let moved = self.focused_element != Some(node_id);
         self.focused_element = Some(node_id);
+        if moved {
+            self.user_focus_to_script(Some(node_id));
+        }
         self.render_guarded();
+    }
+
+    /// Tells page script that the user moved focus (a tap, the keyboard's Done): `change`
+    /// on a text field left with a new value, then `blur`/`focusout` and
+    /// `focus`/`focusin`, as for a focus change made by script.
+    fn user_focus_to_script(&mut self, to: Option<NodeId>) {
+        let Some(js) = self.js_runtime.as_mut() else { return };
+        match to {
+            Some(node) => {
+                let _ = js.call_global_with_node_and_strings("__nirvanaUserFocus", node, &[]);
+            }
+            None => {
+                let _ = js.eval("typeof __nirvanaUserFocus === 'function' && __nirvanaUserFocus(null)");
+            }
+        }
+        // The script DOM's focus now says `to`; a handler that moved it elsewhere is
+        // adopted on the next frame.
+        self.script_focus_seen = to;
+    }
+
+    /// Runs the page's `keydown` and `beforeinput` for an edit the user is about to make
+    /// in `node`. `false` when a listener cancelled it.
+    fn user_edit_begins(&mut self, node: NodeId, input_type: &str, data: Option<&str>) -> bool {
+        let Some(js) = self.js_runtime.as_mut() else { return true };
+        js.call_global_with_node_and_strings("__nirvanaBeforeUserEdit", node, &[Some(input_type), data])
+            .is_none_or(|r| r != "false")
+    }
+
+    /// Runs the page's `input` and `keyup` after an edit the user made in `node`.
+    fn user_edit_done(&mut self, node: NodeId, input_type: &str, data: Option<&str>) {
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.call_global_with_node_and_strings("__nirvanaAfterUserEdit", node, &[Some(input_type), data]);
+        }
+    }
+
+    /// The most characters the focused control takes (`maxlength`), if it sets one.
+    fn max_length(&self, node: NodeId) -> Option<usize> {
+        let dom = self.dom.as_ref()?;
+        let tag = dom.tag_name(node)?;
+        if !(tag.eq_ignore_ascii_case("input") || tag.eq_ignore_ascii_case("textarea")) {
+            return None;
+        }
+        dom.get_attribute(node, "maxlength")?.trim().parse::<usize>().ok()
+    }
+
+    /// The keyboard's Enter, Go or Search key in the focused field: `keydown`/`keypress`
+    /// go to the page, then a textarea gets a new line and a single-line field submits
+    /// its form, as a browser does (HTML implicit submission). Returns `true` when the
+    /// key submitted a form (the caller can close the keyboard).
+    pub fn press_enter(&mut self) -> bool {
+        let Some(node) = self.focused_element else { return false };
+        let outcome = self
+            .js_runtime
+            .as_mut()
+            .and_then(|js| js.call_global_with_node_and_strings("__nirvanaUserEnter", node, &[]));
+        let outcome = match outcome {
+            Some(o) => o,
+            // Without script the key still does its job.
+            None => {
+                let is_textarea = self.dom.as_ref().and_then(|d| d.tag_name(node)).is_some_and(|t| t.eq_ignore_ascii_case("textarea"));
+                if is_textarea { "newline".to_string() } else { "none".to_string() }
+            }
+        };
+        match outcome.as_str() {
+            "newline" => {
+                self.edit_insert(node, "\n", "insertLineBreak", None);
+                false
+            }
+            "submit" => {
+                self.render_guarded();
+                true
+            }
+            _ => {
+                self.render_guarded();
+                false
+            }
+        }
+    }
+
+    /// What the focused field asks of the on-screen keyboard, as JSON:
+    /// `{"tag","type","inputmode","enterkeyhint","autocomplete","multiline","in_form"}`
+    /// (the keyboard layout, the Enter key's label, whether to learn what is typed).
+    /// `None` when no text field has focus.
+    pub fn focused_input_info(&self) -> Option<String> {
+        let node = self.focused_element?;
+        let dom = self.dom.as_ref()?;
+        let tag = dom.tag_name(node)?.to_ascii_lowercase();
+        if tag != "input" && tag != "textarea" {
+            return None;
+        }
+        let attr = |name: &str| dom.get_attribute(node, name).map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+        let kind = if tag == "textarea" { "textarea".to_string() } else { attr("type") };
+        let kind = if kind.is_empty() { "text".to_string() } else { kind };
+        let mut in_form = false;
+        let mut cur = dom.parent(node);
+        while let Some(p) = cur {
+            if dom.tag_name(p).is_some_and(|t| t.eq_ignore_ascii_case("form")) {
+                in_form = true;
+                break;
+            }
+            cur = dom.parent(p);
+        }
+        in_form |= !attr("form").is_empty();
+        let esc = crate::sandbox::json_escape;
+        Some(format!(
+            r#"{{"tag":"{}","type":"{}","inputmode":"{}","enterkeyhint":"{}","autocomplete":"{}","multiline":{},"in_form":{}}}"#,
+            esc(&tag),
+            esc(&kind),
+            esc(&attr("inputmode")),
+            esc(&attr("enterkeyhint")),
+            esc(&attr("autocomplete")),
+            tag == "textarea",
+            in_form
+        ))
     }
 
     /// Removes focus from currently focused element.
     pub fn blur(&mut self) {
         if self.focused_element.is_some() {
             self.focused_element = None;
+            self.user_focus_to_script(None);
             self.render_guarded();
         }
     }
@@ -4726,24 +4845,48 @@ impl NirvanaEngine {
         ))
     }
 
-    /// Inserts `text` into the focused form control at the current caret position.
+    /// Inserts `text` into the focused form control at the current caret position, with
+    /// the page's `keydown`, `beforeinput`, `input` and `keyup` around it.
     pub fn insert_text(&mut self, text: &str) {
         let Some(node_id) = self.focused_element else {
             return;
         };
+        self.edit_insert(node_id, text, "insertText", Some(text));
+    }
 
-        let (mut curr_text, mut cursor_idx, _sel) = self.get_input_state(node_id);
+    fn edit_insert(&mut self, node_id: NodeId, text: &str, input_type: &str, data: Option<&str>) {
+        if !self.user_edit_begins(node_id, input_type, data) {
+            self.render_guarded();
+            return;
+        }
+        // A `beforeinput` listener may have changed the value; edit what is there now.
+        let (mut curr_text, mut cursor_idx, sel) = self.get_input_state(node_id);
         let char_count = curr_text.chars().count();
         cursor_idx = cursor_idx.min(char_count);
+        let byte_at = |s: &str, i: usize| s.char_indices().map(|(b, _)| b).nth(i).unwrap_or(s.len());
 
-        let byte_pos = curr_text
-            .char_indices()
-            .map(|(idx, _)| idx)
-            .nth(cursor_idx)
-            .unwrap_or(curr_text.len());
+        // Typing over a selection replaces it.
+        if let Some((a, b)) = sel.map(|(a, b)| (a.min(b).min(char_count), a.max(b).min(char_count)))
+            && a < b
+        {
+            let (start, end) = (byte_at(&curr_text, a), byte_at(&curr_text, b));
+            curr_text.replace_range(start..end, "");
+            cursor_idx = a;
+        }
+        // `maxlength` caps what the user can type (HTML §4.10.18.3).
+        let room = self
+            .max_length(node_id)
+            .map_or(usize::MAX, |max| max.saturating_sub(curr_text.chars().count()));
+        let inserted: String = text.chars().take(room).collect();
+        if inserted.is_empty() && !text.is_empty() {
+            self.user_edit_done(node_id, input_type, data);
+            self.render_guarded();
+            return;
+        }
 
-        curr_text.insert_str(byte_pos, text);
-        cursor_idx += text.chars().count();
+        let byte_pos = byte_at(&curr_text, cursor_idx);
+        curr_text.insert_str(byte_pos, &inserted);
+        cursor_idx += inserted.chars().count();
 
         if let Some(ref s_dom) = self.shared_dom {
             s_dom.borrow_mut().set_control_value(node_id, &curr_text);
@@ -4753,6 +4896,7 @@ impl NirvanaEngine {
         }
 
         self.input_buffers.insert(node_id, (curr_text, cursor_idx, None));
+        self.user_edit_done(node_id, input_type, data);
         self.render_guarded();
     }
 
@@ -4762,8 +4906,18 @@ impl NirvanaEngine {
             return;
         };
 
+        let (curr_text, cursor_idx, _sel) = self.get_input_state(node_id);
+        if cursor_idx == 0 || curr_text.is_empty() {
+            return;
+        }
+        if !self.user_edit_begins(node_id, "deleteContentBackward", None) {
+            self.render_guarded();
+            return;
+        }
         let (mut curr_text, mut cursor_idx, _sel) = self.get_input_state(node_id);
         if cursor_idx == 0 || curr_text.is_empty() {
+            self.user_edit_done(node_id, "deleteContentBackward", None);
+            self.render_guarded();
             return;
         }
 
@@ -4793,6 +4947,7 @@ impl NirvanaEngine {
         }
 
         self.input_buffers.insert(node_id, (curr_text, cursor_idx, None));
+        self.user_edit_done(node_id, "deleteContentBackward", None);
         self.render_guarded();
     }
 
