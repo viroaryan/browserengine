@@ -251,6 +251,22 @@ object OverflowMenuSheet {
                 behavior.skipCollapsed = true
                 behavior.state = BottomSheetBehavior.STATE_EXPANDED
             }
+            // The quick actions, chips and tiles settle in one after another as the sheet rises.
+            val cells = mutableListOf<View>()
+            for (i in 0 until quick.childCount) cells += quick.getChildAt(i)
+            for (i in 0 until chips.childCount) cells += chips.getChildAt(i)
+            for (r in 0 until grid.childCount) {
+                val row = grid.getChildAt(r) as? ViewGroup ?: continue
+                for (i in 0 until row.childCount) cells += row.getChildAt(i)
+            }
+            val rise = dp(10).toFloat()
+            for ((i, v) in cells.withIndex()) {
+                val target = v.alpha
+                v.alpha = 0f
+                v.translationY = rise
+                v.animate().alpha(target).translationY(0f).setStartDelay(60L + 16L * i).setDuration(260)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+            }
         }
         dialog.window?.let { Ui.setSystemBarColors(it, status = null, navigation = p.surfaceBg) }
         dialog.show()
