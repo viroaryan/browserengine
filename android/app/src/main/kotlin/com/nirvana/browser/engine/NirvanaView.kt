@@ -1157,6 +1157,8 @@ class NirvanaView @JvmOverloads constructor(
             enterKeyHint = json?.optString("enterkeyhint").orEmpty(),
             multiline = json?.optBoolean("multiline") == true,
             inForm = json?.optBoolean("in_form") == true,
+            hasNext = json?.optBoolean("has_next") == true,
+            hasPrevious = json?.optBoolean("has_previous") == true,
         )
     }
 
@@ -1167,6 +1169,24 @@ class NirvanaView @JvmOverloads constructor(
      */
     private fun pressEnterKey(editorAction: Int, multiline: Boolean) {
         datalistPopup.dismiss()
+        val next = editorAction == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+        if (next || editorAction == android.view.inputmethod.EditorInfo.IME_ACTION_PREVIOUS) {
+            // Next / Previous: on to the form's adjacent field, keyboard open.
+            val moved = synchronized(engineLock) {
+                val eng = _engine ?: return
+                val moved = eng.focusAdjacentField(next)
+                if (moved) drawFrameLocked(eng)
+                moved
+            }
+            if (moved) {
+                nudgeLoop()
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                // The next field may want another keyboard (email, numbers, password).
+                imm?.restartInput(this)
+                refreshDatalist()
+                return
+            }
+        }
         val done = editorAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         val submitted = synchronized(engineLock) {
             val eng = _engine ?: return

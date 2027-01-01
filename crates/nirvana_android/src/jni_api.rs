@@ -889,6 +889,21 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeD
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// The keyboard's Next (`forward`) or Previous key: focuses the adjacent field of the
+/// form. Returns 1 when it moved.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusAdjacentField(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    forward: jboolean,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.focus_adjacent_field(forward != 0)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
 /// A file the page asked to save (`<a download>`), once, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(
