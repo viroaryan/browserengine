@@ -1017,3 +1017,18 @@ What was fake or unused, and what it is now:
   opens an app; script navigations to these schemes stay refused. No manifest change
   (`startActivity` needs no `<queries>`).
 - Tests: Kotlin `AppLinksTest` (3). CI: Kotlin compile/tests/lint pass (wip/deadcode-round-48).
+
+## Round 49: links meant for a new tab open one (Jan 1)
+- **`target="_blank"` was ignored**: every tapped link replaced the current page, so a
+  search result, a "read more" or a store's "open in new tab" link lost the page the
+  user was on. `NirvanaEngine::link_opens_new_tab(node)`: `_blank` or a named target
+  (no frame here has one), from the link's own `target` or the document's
+  `<base target>`; `_self`/`_parent`/`_top` keep the tab. The tap JSON from
+  `nativeHandleClick` carries `"new_tab"`, and `NirvanaView` sends such links to the
+  app's new-tab handler (the same one `window.open` uses, keeping incognito).
+- **The tap JSON was read with regexes**, so a link or caption with a quote or a
+  backslash came back cut or with escape sequences in it; `parseHitTargetJson` now uses
+  `JSONObject`, and `escape_json` escapes every control character (a raw one made the
+  JSON invalid).
+- Tests: `nirvana_android/tests/link_target_test.rs` (2). Suite 4056 pass, 1 known;
+  Kotlin and aarch64 clippy pass on CI (wip/deadcode-round-49).

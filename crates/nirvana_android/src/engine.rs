@@ -4940,6 +4940,37 @@ impl NirvanaEngine {
         }
     }
 
+    /// Whether a tap on the link `node` opens a new tab, as in browsers: its `target` (or
+    /// the document's `<base target>` when it has none) is `_blank` or a name, since no
+    /// frame here has one. `_self`, `_parent` and `_top` keep the tab.
+    pub fn link_opens_new_tab(&self, node: NodeId) -> bool {
+        let Some(dom) = self.dom.as_ref() else { return false };
+        let is_link = dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("a") || t.eq_ignore_ascii_case("area"))
+            && dom.get_attribute(node, "href").is_some();
+        if !is_link {
+            return false;
+        }
+        let target = match dom.get_attribute(node, "target") {
+            Some(t) => t.trim().to_string(),
+            None => {
+                let mut base_target = None;
+                let mut stack = vec![dom.root_id()];
+                while let Some(id) = stack.pop() {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("base"))
+                        && let Some(t) = dom.get_attribute(id, "target")
+                    {
+                        base_target = Some(t.trim().to_string());
+                        break;
+                    }
+                    stack.extend(dom.children(id).into_iter().rev());
+                }
+                base_target.unwrap_or_default()
+            }
+        };
+        !target.is_empty()
+            && !["_self", "_parent", "_top"].iter().any(|k| target.eq_ignore_ascii_case(k))
+    }
+
     /// What the focused field asks of the on-screen keyboard, as JSON:
     /// `{"tag","type","inputmode","enterkeyhint","autocomplete","multiline","in_form"}`
     /// (the keyboard layout, the Enter key's label, whether to learn what is typed).
