@@ -1353,6 +1353,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadUrlInternal(url: String) {
         val tab = currentTab()
+        // Kept so a link that turns out to be a file to download leaves the tab as it was.
+        val before = HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+        val wasOnHome = tab.isOnHome
         tab.isOnHome = false
         tab.isSearchSerp = false
         tab.searchQuery = ""
@@ -1385,6 +1388,30 @@ class MainActivity : AppCompatActivity() {
                     tabEngine.lastLoadBreakdown()
             )
             if (!applyResult) return@submit
+
+            // A file, not a page: download it and keep the page that linked to it.
+            val download = if (success) null else tabEngine.takeDownloadOffer()
+            if (download != null) {
+                val fileUrl = runCatching { org.json.JSONObject(download).optString("url") }.getOrDefault(url)
+                val cookie = tabEngine.cookieHeader(fileUrl)
+                runOnUiThread {
+                    tabEngine.close()
+                    tab.isOnHome = wasOnHome
+                    tab.url = before.url
+                    tab.isSearchSerp = before.isSearchSerp
+                    tab.searchQuery = before.searchQuery
+                    tab.cachedHtml = before.cachedHtml
+                    // The page was pushed as the step before the file; it is still the page.
+                    if (!wasOnHome && tab.backStack.lastOrNull()?.url == before.url) tab.backStack.removeAt(tab.backStack.lastIndex)
+                    if (currentTab().id != targetTabId) return@runOnUiThread
+                    setLoadingState(false)
+                    etUrl.setText(if (before.isSearchSerp) before.searchQuery else omniboxText(before.url))
+                    val name = com.nirvana.browser.engine.Downloads.start(this, download, cookie)
+                    notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
+                    updateTabUiState()
+                }
+                return@submit
+            }
 
             val navError = if (!success) tabEngine.lastError else null
             val actualUrl = tabEngine.currentUrl ?: url

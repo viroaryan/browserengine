@@ -12,6 +12,7 @@ fn page(url: &str, html: &str) -> NirvanaEngine {
     e.apply_prepared_navigation(PreparedNavigation {
         final_url: Url::parse(url).unwrap(),
         dom: nirvana_html::parse_html(html),
+        download: None,
         page_title: None,
         parse_time_ms: 0.0,
         csp_policy: None,

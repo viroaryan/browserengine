@@ -23,6 +23,8 @@ pub enum ViewerKind {
     Image,
     Text,
     Pdf,
+    /// A video or audio file, shown with the page's media player.
+    Media,
 }
 
 /// Pages whose graphics are rasterized. Later pages still show their text, on white.
@@ -51,6 +53,7 @@ pub fn classify(content_type: Option<&str>, body: &[u8]) -> Option<ViewerKind> {
         "text/html" | "application/xhtml+xml" => None,
         "application/pdf" | "application/x-pdf" | "application/acrobat" => Some(ViewerKind::Pdf),
         e if e.starts_with("image/") => Some(ViewerKind::Image),
+        e if e.starts_with("video/") || e.starts_with("audio/") => Some(ViewerKind::Media),
         e if e.starts_with("text/") => Some(ViewerKind::Text),
         "application/json"
         | "application/javascript"
@@ -149,6 +152,111 @@ img{{display:block;max-width:100%;height:auto;background:#e6e6e6}}</style></head
         escape_html(&url.as_str()),
         escape_html(&title),
     )
+}
+
+/// The document for a video or audio file at `url`: its player on a dark page, as
+/// browsers show one opened on its own. A tap on it plays it.
+pub fn media_document(url: &Url, content_type: Option<&str>) -> String {
+    let audio = content_type.is_some_and(|c| c.trim().to_ascii_lowercase().starts_with("audio/"));
+    let src = escape_html(&url.as_str());
+    let player = if audio {
+        format!("<audio controls autoplay src=\"{src}\" style=\"width:90%\"></audio>")
+    } else {
+        format!("<video controls autoplay src=\"{src}\" style=\"max-width:100%;max-height:100vh\"></video>")
+    };
+    format!(
+        "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>{}</title></head><body style=\"margin:0;height:100vh;background:#000;display:flex;\
+align-items:center;justify-content:center\">{player}</body></html>",
+        escape_html(&file_name(url)),
+    )
+}
+
+/// Whether a response is a file to save rather than a page to show: the server says
+/// `Content-Disposition: attachment`, or its type is one no page view can show (an
+/// archive, an app, an office document, a font, unrecognised binary data). Returns the
+/// download's description as JSON, `{"url","filename","mime","size"}` (`size` is -1
+/// when unknown), the file name from the header or the address.
+pub fn download_offer(
+    url: &Url,
+    content_type: Option<&str>,
+    content_disposition: Option<&str>,
+    content_length: Option<u64>,
+    body: &[u8],
+) -> Option<String> {
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let attachment = content_disposition
+        .is_some_and(|d| d.trim().get(..10).is_some_and(|p| p.eq_ignore_ascii_case("attachment")));
+    let essence = content_type
+        .and_then(|ct| ct.split(';').next())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let binary = match essence.as_str() {
+        "application/octet-stream" | "binary/octet-stream" | "application/unknown" => classify(content_type, body).is_none(),
+        "application/zip" | "application/x-zip-compressed" | "application/gzip" | "application/x-gzip"
+        | "application/x-tar" | "application/x-7z-compressed" | "application/vnd.rar" | "application/x-rar-compressed"
+        | "application/vnd.android.package-archive" | "application/x-msdownload" | "application/x-apple-diskimage"
+        | "application/epub+zip" | "application/msword" | "application/rtf" | "application/x-bittorrent" => true,
+        e => e.starts_with("application/vnd.") || e.starts_with("font/"),
+    };
+    if !attachment && !binary {
+        return None;
+    }
+    let filename = content_disposition
+        .and_then(disposition_filename)
+        .map(|n| safe_file_name(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| safe_file_name(&file_name(url)));
+    let filename = if filename.is_empty() { "download".to_string() } else { filename };
+    let size = content_length.map_or(-1, |n| i64::try_from(n).unwrap_or(-1));
+    let esc = crate::sandbox::json_escape;
+    let mime = if essence.is_empty() { "application/octet-stream".to_string() } else { essence };
+    Some(format!(
+        r#"{{"url":"{}","filename":"{}","mime":"{}","size":{size}}}"#,
+        esc(&url.as_str()),
+        esc(&filename),
+        esc(&mime)
+    ))
+}
+
+/// The file name a `Content-Disposition` header gives: `filename*=` (RFC 8187,
+/// percent-encoded UTF-8) before `filename=`.
+pub fn disposition_filename(header: &str) -> Option<String> {
+    let mut plain = None;
+    for part in header.split(';').skip(1) {
+        let Some((key, value)) = part.split_once('=') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            // charset'language'percent-encoded
+            let mut pieces = value.splitn(3, '\'');
+            let charset = pieces.next().unwrap_or("");
+            let _lang = pieces.next();
+            if let Some(encoded) = pieces.next()
+                && (charset.eq_ignore_ascii_case("utf-8") || charset.is_empty())
+            {
+                return Some(percent_decode(encoded.trim_matches('"')));
+            }
+        } else if key == "filename" && plain.is_none() {
+            plain = Some(value.trim_matches('"').replace("\\\"", "\""));
+        }
+    }
+    plain
+}
+
+/// A file name that is safe to create: no folders, no control or reserved characters,
+/// not hidden, at most 120 characters.
+pub fn safe_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = last
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.').trim();
+    trimmed.chars().take(120).collect()
 }
 
 /// The document for text served as `content_type`: the text as it arrived, wrapped to
