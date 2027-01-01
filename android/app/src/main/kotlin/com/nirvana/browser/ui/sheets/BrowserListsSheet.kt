@@ -276,14 +276,27 @@ object BrowserListsSheet {
                 f.dialog.dismiss()
                 onSelect(engine)
             }
-            row.setPadding(Ui.dp(activity, 20), row.paddingTop, Ui.dp(activity, 20), row.paddingBottom)
-            val logo = ImageView(activity).apply {
-                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 28), Ui.dp(activity, 28)).apply {
-                    marginEnd = Ui.dp(activity, 16)
+            row.setPadding(Ui.dp(activity, 16), row.paddingTop, Ui.dp(activity, 16), row.paddingBottom)
+            // The chosen engine's row is tinted with the accent; each logo sits on a tile.
+            if (isSelected) {
+                val r = Ui.dp(activity, 18).toFloat()
+                row.background = Ui.ripple(palette, Ui.rounded(palette.accentSoftBg, r), r)
+                row.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(Ui.dp(activity, 8), 0, Ui.dp(activity, 8), 0)
                 }
             }
+            val tile = android.widget.FrameLayout(activity).apply {
+                background = Ui.rounded(if (isSelected) palette.surfaceBg else palette.controlBg, Ui.dp(activity, 12).toFloat())
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 42), Ui.dp(activity, 42)).apply {
+                    marginEnd = Ui.dp(activity, 14)
+                }
+            }
+            val logo = ImageView(activity).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(Ui.dp(activity, 24), Ui.dp(activity, 24), Gravity.CENTER)
+            }
             HomeController.bindEngineLogo(logo, engine, palette)
-            row.addView(logo, 0)
+            tile.addView(logo)
+            row.addView(tile, 0)
             row.contentDescription = engine.displayName + if (isSelected) ", selected" else ""
             f.body.addView(row)
         }
