@@ -220,6 +220,15 @@ class NirvanaView @JvmOverloads constructor(
         return offered
     }
 
+    /** Where the page is scrolled now (kept in the tab history so back returns there). */
+    val pageScrollX: Float get() = cachedScrollX
+    val pageScrollY: Float get() = cachedScrollY
+
+    /** Back or forward: the next page that loads opens at this place. */
+    fun restoreScrollOnNextLoad(x: Float, y: Float) {
+        synchronized(engineLock) { _engine?.restoreScrollOnNextLoad(x, y) }
+    }
+
     /** "Web search" on selected text: the app searches for it. */
     var onWebSearchListener: ((String) -> Unit)? = null
 

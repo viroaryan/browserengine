@@ -922,6 +922,12 @@ class NirvanaEngine internal constructor(
         return nativeZoomState(nativePtr)
     }
 
+    /** Back or forward: the next page that loads opens scrolled to ([x], [y]), in the units of [scrollX]. */
+    @Synchronized
+    fun restoreScrollOnNextLoad(x: Float, y: Float) {
+        if (nativePtr != 0L) nativeRestoreScrollOnNextLoad(nativePtr, x, y)
+    }
+
     /** Ends Find in page: the highlights go. */
     @Synchronized
     fun clearFind() {
@@ -1098,6 +1104,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
+    private external fun nativeRestoreScrollOnNextLoad(enginePtr: Long, x: Float, y: Float)
     private external fun nativeBeginPinch(enginePtr: Long, x: Float, y: Float, span: Float): Boolean
     private external fun nativeUpdatePinch(enginePtr: Long, x: Float, y: Float, span: Float): Float
     private external fun nativeEndPinch(enginePtr: Long)

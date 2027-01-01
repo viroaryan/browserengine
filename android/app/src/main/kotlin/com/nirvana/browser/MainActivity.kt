@@ -1230,7 +1230,9 @@ class MainActivity : AppCompatActivity() {
                     url = tab.url,
                     isSearchSerp = tab.isSearchSerp,
                     searchQuery = tab.searchQuery,
-                    cachedHtml = tab.cachedHtml
+                    cachedHtml = tab.cachedHtml,
+                    scrollX = nirvanaView.pageScrollX,
+                    scrollY = nirvanaView.pageScrollY,
                 )
             )
             tab.forwardStack.clear()
@@ -1495,6 +1497,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreHistoryStep(step: HistoryStep) {
         val tab = currentTab()
+        // The page opens where it was left.
+        nirvanaView.restoreScrollOnNextLoad(step.scrollX, step.scrollY)
         if (step.cachedHtml != null) {
             tab.isOnHome = false
             tab.isSearchSerp = step.isSearchSerp
@@ -1537,14 +1541,14 @@ class MainActivity : AppCompatActivity() {
             val prev = tab.backStack.removeAt(tab.backStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {
                 tab.forwardStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, nirvanaView.pageScrollX, nirvanaView.pageScrollY)
                 )
             }
             restoreHistoryStep(prev)
         } else if (!tab.isOnHome) {
             if (tab.url.isNotEmpty()) {
                 tab.forwardStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, nirvanaView.pageScrollX, nirvanaView.pageScrollY)
                 )
             }
             showHomeScreen()
@@ -1559,7 +1563,7 @@ class MainActivity : AppCompatActivity() {
             val next = tab.forwardStack.removeAt(tab.forwardStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {
                 tab.backStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, nirvanaView.pageScrollX, nirvanaView.pageScrollY)
                 )
             }
             restoreHistoryStep(next)

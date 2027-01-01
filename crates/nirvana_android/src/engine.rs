@@ -276,6 +276,12 @@ pub struct NirvanaEngine {
     composition: Option<(NodeId, usize, usize)>,
     /// Find in page, while the find bar is searching: the words and the current match.
     find_state: Option<(String, usize)>,
+    /// Back or forward: where the page was scrolled when it was left, for the next page
+    /// that loads.
+    scroll_restore_next: Option<(f32, f32)>,
+    /// That place while the page is still growing to reach it (pictures and fonts loading),
+    /// and since when.
+    scroll_restore: Option<(f32, f32, std::time::Instant)>,
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
@@ -633,6 +639,8 @@ impl NirvanaEngine {
             pending_value_picker: None,
             composition: None,
             find_state: None,
+            scroll_restore_next: None,
+            scroll_restore: None,
             open_value_picker: None,
             slider_drag: None,
             wake_lock_on: false,
@@ -1769,6 +1777,35 @@ impl NirvanaEngine {
         false
     }
 
+    /// Back or forward to a page: it opens where it was scrolled when it was left, as in
+    /// other browsers. Applies to the next page that loads; the place is kept while the
+    /// page grows (pictures and fonts loading) for up to ten seconds, and given up when the
+    /// user scrolls or the page asks for `history.scrollRestoration = "manual"`.
+    pub fn restore_scroll_on_next_load(&mut self, x: f32, y: f32) {
+        self.scroll_restore_next = (x.is_finite() && y.is_finite() && (x > 0.5 || y > 0.5)).then_some((x.max(0.0), y.max(0.0)));
+    }
+
+    /// Scrolls toward the place being restored, once the page is tall enough.
+    fn apply_scroll_restore(&mut self) {
+        let Some((x, y, since)) = self.scroll_restore.take() else { return };
+        if since.elapsed() > std::time::Duration::from_secs(10) {
+            return;
+        }
+        let manual = self
+            .js_runtime
+            .as_mut()
+            .and_then(|js| js.eval("history.scrollRestoration").ok())
+            .is_some_and(|v| v.trim_matches('"') == "manual");
+        if manual {
+            return;
+        }
+        self.scroll_to(x, y);
+        let reached = (self.scroll_x - x).abs() < 1.0 && (self.scroll_y - y).abs() < 1.0;
+        if !reached {
+            self.scroll_restore = Some((x, y, since));
+        }
+    }
+
     /// Ends Find in page: the highlights go.
     pub fn clear_find(&mut self) {
         self.find_in_page("", 0);
@@ -2301,6 +2338,7 @@ impl NirvanaEngine {
         self.sheets_gen += 1;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
+        self.scroll_restore = self.scroll_restore_next.take().map(|(x, y)| (x, y, std::time::Instant::now()));
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.canvas_paint_params = None;
@@ -2752,6 +2790,7 @@ impl NirvanaEngine {
         self.rebuild_stylesheets(&nav.dom);
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
+        self.scroll_restore = self.scroll_restore_next.take().map(|(x, y)| (x, y, std::time::Instant::now()));
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.canvas_paint_params = None;
@@ -3105,6 +3144,8 @@ impl NirvanaEngine {
             if self.window_load_pending {
                 self.fire_window_load();
             }
+            // Back or forward: the place the page was left at, once it is tall enough.
+            self.apply_scroll_restore();
         }
     }
 
@@ -4757,6 +4798,8 @@ impl NirvanaEngine {
     /// Starts a touch gesture at physical screen point `(screen_x, screen_y)`: the scrolls
     /// that follow move the scroll container under that point, or the page.
     pub fn begin_scroll_gesture(&mut self, screen_x: f32, screen_y: f32) {
+        // The user scrolls: a place being restored is given up.
+        self.scroll_restore = None;
         self.gesture_anchor = Some((screen_x, screen_y));
         self.gesture_target = GestureTarget::Undecided;
         self.axis_lock_arbiter.reset_gesture();
