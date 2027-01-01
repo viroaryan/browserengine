@@ -408,3 +408,18 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
 - Gradient "line" at the top of the Wikipedia flag: the gradient repeats into the 1px
   border strip and the border is painted 1px lower than the box edge (sub-pixel
   rounding). Minor; not fixed.
+- `align-items: baseline` in a flex row did nothing (it parsed to `start`): a price's
+  "/month" sat level with the top of the big number. `flex.rs` now moves each item whose
+  own `align-self` is auto so its first text baseline (`inline::line_baseline`, now
+  `pub(crate)`) lines up with the line's lowest one; an item with no text uses its bottom
+  margin edge. `flex_baseline_test.rs`.
+- A replaced box (input, image) with a percentage `width` or `max-width` now adds nothing
+  to the min-content width around it (CSS Sizing 3 §5.2.2), both as a grid item
+  (`grid.rs`) and nested in one (`flex.rs` `estimate_min_word_width_inner`): a `1fr 1fr`
+  checkout row with `width: 100%` inputs no longer overflows its card.
+  `compressible_replaced_test.rs`.
+- A `display: grid` `::before`/`::after` wraps its text in an anonymous grid item
+  (`tree_builder.rs` `build_pseudo_box`); before, the text was never laid out, so the ✓
+  in a feature list's circle was missing. Test in `grid_text_item_test.rs`.
+- Known: `estimate_flex_item_natural_width` gives text runs 2px of slack, so centred
+  short text in a shrink-to-fit grid or flex item sits about 1px off-centre.

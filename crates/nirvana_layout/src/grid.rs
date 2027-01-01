@@ -240,6 +240,11 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         } else if let Some(mn) = min_w_opt {
             let mn_b = if cs.box_sizing_border_box { mn.max(chrome) } else { mn.max(0.0) + chrome };
             mn_b.min(container_w).max(0.0)
+        } else if child.is_replaced() && (pct_dependent(&cs.width) || pct_dependent(&cs.max_width)) {
+            // CSS Sizing 3 §5.2.2: a replaced box (an input, an image) sized in percentages
+            // is compressible, so its min-content contribution is zero. Counting its natural
+            // width made a `1fr 1fr` form row with `width: 100%` inputs overflow its card.
+            chrome.min(container_w).max(0.0)
         } else if let Some(intr) = child.intrinsic_size {
             (intr.width + chrome).min(container_w).max(0.0)
         } else {

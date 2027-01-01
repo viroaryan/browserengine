@@ -76,3 +76,29 @@ fn text_runs_between_elements_each_become_one_item() {
     // Three items: "first", <b>, "second" fill the three columns, so <b> is the second.
     assert!((got[1].0 - 100.0).abs() < 0.5, "<b> starts at x {}", got[1].0);
 }
+
+#[test]
+fn text_of_a_grid_pseudo_element_is_laid_out() {
+    // `li::before { content: "✓"; display: grid; place-items: center }`: the check mark
+    // was never laid out, so the circle was drawn empty.
+    let dom = parse_html(r#"<html><body><div id="d">Feature</div></body></html>"#);
+    let ua = nirvana_style::user_agent::user_agent_stylesheet();
+    let author = parse_css(r#"body{margin:0} #d::before{content:"X";display:grid;place-items:center;width:20px;height:20px;font:12px/14px sans-serif}"#);
+    let styles = compute_styles(&dom, &[ua, &author]);
+    let root = layout_document(&dom, &styles, Size::new(412.0, 800.0)).unwrap();
+    let d = find_box(&root, by_id(&dom, "d")).unwrap();
+    let mut stack = vec![d];
+    let mut found = None;
+    while let Some(b) = stack.pop() {
+        if let Some(r) = b.text_runs.iter().find(|r| r.text.contains('X')) {
+            found = Some(r.rect);
+        }
+        stack.extend(b.children.iter());
+    }
+    let r = found.expect("the pseudo-element's text has a laid-out run");
+    let mid = (r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
+    // Horizontally within 2px: the width estimate gives text runs 2px of slack
+    // (`estimate_flex_item_natural_width`), which shifts centred text by about 1px.
+    assert!((mid.0 - 10.0).abs() < 2.0 && (mid.1 - 10.0).abs() < 1.0, "X centred at {mid:?}");
+}
+

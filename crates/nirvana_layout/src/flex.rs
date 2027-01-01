@@ -457,8 +457,25 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         // row-reverse lays items from the right: flex-start is the right edge.
         if main_reverse && !c { (false, !e) } else { (c, e) }
     };
+    // Items that `align-items: baseline` places (their own `align-self` is auto): how far
+    // each one's first baseline sits below its margin-box top (CSS Flexbox §8.3). An item
+    // with no line of text uses its bottom margin edge.
+    let baseline_off = |c: &LayoutBox| -> Option<f32> {
+        let auto = c
+            .pseudo_style()
+            .or_else(|| c.node_id().and_then(|id| style_tree.get_style(id)))
+            .is_none_or(|s| s.align_self == AlignSelf::Auto);
+        (style.align_items_baseline && auto).then(|| {
+            let mb = c.dimensions.margin_box();
+            crate::inline::line_baseline(c, true).map_or(mb.height(), |b| b - mb.y())
+        })
+    };
     for (li, line) in lines.iter().enumerate() {
         let line_cross = line_boxes[li].1;
+        let line_base = line
+            .iter()
+            .filter_map(|&k| baseline_off(&lbox.children[items[k].idx]))
+            .fold(None, |m: Option<f32>, o| Some(m.map_or(o, |m| m.max(o))));
         let used: f32 = line
             .iter()
             .map(|&k| items[k].target + items[k].ml + items[k].mr)
@@ -533,7 +550,12 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 _ => cs.as_ref().is_some_and(|s| s.align_self_safe),
             };
             let room = if safe { room.max(0.0) } else { room };
-            if mt_auto || mb_auto {
+            let own_base = line_base.and_then(|_| baseline_off(&lbox.children[idx]));
+            if let (Some(lb), Some(off)) = (line_base, own_base)
+                && !(mt_auto || mb_auto)
+            {
+                dy += lb - off;
+            } else if mt_auto || mb_auto {
                 if mt_auto && mb_auto {
                     dy += (room * 0.5).max(0.0);
                 } else if mt_auto {
@@ -1551,6 +1573,12 @@ fn estimate_min_word_width_inner(
         return specified.unwrap_or(0.0).min(220.0);
     }
     if let Some(intr) = lbox.intrinsic_size {
+        // CSS Sizing 3 §5.2.2: a replaced box sized in percentages is compressible, so it
+        // adds nothing to the min-content width of the boxes around it (a `width: 100%`
+        // input in a `1fr 1fr` form row must not widen its column).
+        if matches!(style.width, Length::Percent(_)) || matches!(style.max_width, Length::Percent(_)) {
+            return 0.0;
+        }
         // A replaced element's min-content width is its used width, not its natural size:
         // a 256px icon styled `width: 18px` contributes 18px.
         let used = specified.unwrap_or(match style.height {

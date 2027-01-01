@@ -887,8 +887,20 @@ fn build_pseudo_box(
         let mut text_box = LayoutBox::new(BoxType::PseudoElement { host, after });
         text_box.display_mode = Display::Inline;
         text_box.text_content = Some(text);
-        text_box.pseudo_style = Some(Box::new(text_style));
-        pseudo_box.children.push(text_box);
+        text_box.pseudo_style = Some(Box::new(text_style.clone()));
+        if pseudo_style.display.is_grid() {
+            // CSS Grid §6.1: the text of a `display: grid` ::before (a check mark centred
+            // in a circle) is an anonymous grid item; laid out bare it was never painted.
+            let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
+            anon.display_mode = Display::Block;
+            let mut anon_style = text_style;
+            anon_style.display = Display::Block;
+            anon.pseudo_style = Some(Box::new(anon_style));
+            anon.children.push(text_box);
+            pseudo_box.children.push(anon);
+        } else {
+            pseudo_box.children.push(text_box);
+        }
     } else {
         pseudo_box.text_content = Some(text);
     }

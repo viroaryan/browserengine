@@ -1019,7 +1019,7 @@ fn first_row_baseline(b: &LayoutBox) -> Option<f32> {
 
 /// The baseline (absolute y) of the first or last text line inside `b`, skipping floats
 /// and out-of-flow boxes.
-fn line_baseline(b: &LayoutBox, first: bool) -> Option<f32> {
+pub(crate) fn line_baseline(b: &LayoutBox, first: bool) -> Option<f32> {
     let mut best: Option<(f32, f32)> = None;
     fn walk(b: &LayoutBox, first: bool, best: &mut Option<(f32, f32)>, depth: usize) {
         if depth > 64 {
