@@ -99,3 +99,47 @@ fn quotes_paint_around_q_elements() {
     assert!(joined.contains('“') && joined.contains('”'), "{joined}");
     assert!(joined.contains('‘') && joined.contains('’'), "{joined}");
 }
+
+/// Every text run as (text, baseline y), the baseline taken from the run's own font.
+fn baselines(html: &str, css: &str) -> Vec<(String, f32)> {
+    let dom = parse_html(html);
+    let sheet = parse_css(css);
+    let style_tree = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &style_tree, Size::new(800.0, 600.0)).expect("layout");
+    let list = build_display_list(&root, &style_tree, &dom);
+    list.commands
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::Text { text, origin, font, font_size, .. } => {
+                Some((text.clone(), origin.y + font.face.font.ascent(*font_size)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn outside_markers_sit_on_the_first_line_baseline() {
+    // CSS Lists 3 §3.1: with a tall line-height the marker used to be drawn from the
+    // line's top, half a leading above its text.
+    for css in [
+        "li { font: 17px/1.6 sans-serif }",
+        "li { font: 16px/40px sans-serif }",
+        "ol { font-size: 13px; line-height: 2 } li::marker { font-size: 20px }",
+    ] {
+        let runs = baselines("<ol><li>Alpha</li></ol><ul><li>Beta</li></ul>", css);
+        for (marker, item) in [("1.", "Alpha"), ("•", "Beta")] {
+            let m = runs.iter().find(|(t, _)| t.contains(marker)).unwrap_or_else(|| panic!("no {marker} in {runs:?}"));
+            let t = runs.iter().find(|(t, _)| t.contains(item)).unwrap();
+            assert!((m.1 - t.1).abs() < 0.6, "{css}: marker {marker} baseline {} vs {item} {}", m.1, t.1);
+        }
+    }
+}
+
+#[test]
+fn marker_follows_a_first_line_that_starts_inside_a_block() {
+    let runs = baselines("<ul><li><p style='margin:0;line-height:48px'>Nested</p></li></ul>", "");
+    let m = runs.iter().find(|(t, _)| t.contains('•')).unwrap();
+    let t = runs.iter().find(|(t, _)| t.contains("Nested")).unwrap();
+    assert!((m.1 - t.1).abs() < 0.6, "marker baseline {} vs text {}", m.1, t.1);
+}

@@ -472,7 +472,10 @@ fn render_stacking_context(
     parent_bottom: f32,
     list: &mut DisplayList,
 ) {
-    let style = sc_root.node_id().and_then(|id| style_tree.get_style(id));
+    // A ::before/::after box carries its own style; its node is the host element's.
+    let style = sc_root
+        .pseudo_style()
+        .or_else(|| sc_root.node_id().and_then(|id| style_tree.get_style(id)));
 
     let is_fixed = style.is_some_and(|s| s.position == nirvana_style::values::Position::Fixed);
     // Sticky inside an element scroller: resolved now, painted as a translation.
@@ -854,7 +857,9 @@ fn is_translation(m: &[f32; 9]) -> bool {
 /// Whether any box below `b` has a `backdrop-filter`.
 fn subtree_has_backdrop(b: &LayoutBox, style_tree: &StyleTree) -> bool {
     b.children.iter().any(|c| {
-        c.node_id().and_then(|id| style_tree.get_style(id)).is_some_and(|s| !s.backdrop_filters.is_empty())
+        c.pseudo_style()
+            .or_else(|| c.node_id().and_then(|id| style_tree.get_style(id)))
+            .is_some_and(|s| !s.backdrop_filters.is_empty())
             || subtree_has_backdrop(c, style_tree)
     })
 }
@@ -947,7 +952,12 @@ fn walk_in_stacking_context<'a>(
     {
         return;
     }
-    let style = layout_box.node_id().and_then(|id| style_tree.get_style(id));
+    // A ::before/::after box takes its own transform, opacity and position, not its
+    // host's: a rotated chevron drawn with `h2::after` was painted unrotated, and the
+    // pseudo box of a `position: relative` element was treated as positioned itself.
+    let style = layout_box
+        .pseudo_style()
+        .or_else(|| layout_box.node_id().and_then(|id| style_tree.get_style(id)));
     // Stacking contexts, and positioned boxes with `z-index: auto` too: CSS 2.1 Appendix E
     // step 8 paints those after the in-flow content of the stacking context, in tree
     // order, as if they were stacking contexts (so a dropdown sits above later content).
@@ -2215,10 +2225,20 @@ fn paint_list_marker(
     if width <= 0.0 {
         return;
     }
+    // CSS Lists 3 §3.1 / CSS 2.1 §12.5.1: the marker sits on the baseline of the item's
+    // first line. Drawn from the line's top it sat half a leading too high (and higher
+    // still beside a larger first line).
+    let mface = &font.face.font;
+    let m_ascent = mface.ascent(font_size);
+    let baseline = first_text_baseline(layout_box).unwrap_or_else(|| {
+        let content_h = (m_ascent - mface.descent(font_size)).max(font_size);
+        top + (line_h - content_h) * 0.5 + m_ascent
+    });
+    let glyph_top = baseline - m_ascent;
     let origin = if rtl {
-        Point::new(rtl_x, top)
+        Point::new(rtl_x, glyph_top)
     } else {
-        Point::new(x - width, top)
+        Point::new(x - width, glyph_top)
     };
     // The marker box belongs to its list item (CSS Lists §3.1), so a tap or
     // `elementFromPoint` on an outside bullet lands on the `<li>`, not the list around it.
@@ -2238,6 +2258,20 @@ fn paint_list_marker(
         underline: false,
         rtl: false,
     });
+}
+
+/// Baseline of the first line of text in `b`'s in-flow subtree, as the painter places it.
+fn first_text_baseline(b: &LayoutBox) -> Option<f32> {
+    if let Some(run) = b.text_runs.first() {
+        let face = &run.font.face.font;
+        let ascent = face.ascent(run.font_size);
+        let half_leading = (run.rect.height() - (ascent - face.descent(run.font_size)).max(run.font_size)) * 0.5;
+        return Some(run.rect.origin.y + half_leading + ascent);
+    }
+    b.children
+        .iter()
+        .filter(|c| !c.is_out_of_flow() && c.list_marker.is_none())
+        .find_map(first_text_baseline)
 }
 
 /// Round play badge (translucent dark disc, white triangle) drawn over `<video>` posters.

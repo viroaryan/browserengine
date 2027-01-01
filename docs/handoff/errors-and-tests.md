@@ -374,10 +374,24 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   inherits from the container (CSS Grid §6.1, `tree_builder.rs`); laid out bare it took
   default sizes, so the "+" of a `place-items: center` floating button sat low and to
   the right. `grid_text_item_test.rs`.
+- Paint (`nirvana_gfx/src/builder.rs`) read a `::before`/`::after` box's style through
+  its node, which is the host element, so the box never got its own transform or
+  position (a rotated chevron drawn with `h2::after` was painted as an unrotated
+  corner), and a transformed host's transform was applied to its pseudo box a second
+  time. `render_stacking_context`, `walk_in_stacking_context` and
+  `subtree_has_backdrop` now use `pseudo_style()` first, as `paint_box` already did.
+  `nirvana_gfx/tests/pseudo_element_layer_test.rs`.
+- Outside list markers were drawn from the top of the item's first line, so with any
+  `line-height` above normal the bullet or number sat above its text. They now sit on
+  the first line's baseline (`first_text_baseline`), or a half-leading down when the
+  item has no text. Two tests in `list_marker_paint_test.rs`.
+- Seen, not fixed (round 24 candidates): a table `caption` is left-aligned and drawn
+  inside the table's border (Chromium draws it above the border box, centred; needs a
+  table wrapper box); a hard-stop `linear-gradient` paints a 1px line of its last colour
+  at the top edge; the "•" bullet glyph is small in the fallback font.
 - A horizontal carousel without `overflow` set is pulled back inside the screen by the
   mobile viewport pass (`mobile_viewport.rs` shifts boxes that pass the right edge), so
   its items stack; with `overflow-x: auto`, as real carousels use, it lays out right.
-- Seen, not fixed: the disc bullet ("•" from the fallback font) is small and sits a
-  little high next to the text; in-flow table-internal displays inside a flex container
+- Seen, not fixed: in-flow table-internal displays inside a flex container
   are not blockified; a `display: contents` wrapper inside a flex container doesn't pass
   blockification to its children.
