@@ -530,6 +530,17 @@ Not yet: `video.currentTime` moves only with the app's ExoPlayer, so playback pa
 buffer, quality switches and seeking need the phone. EME (`requestMediaKeySystemAccess`)
 does not exist, so DRM players check their own polyfills (Shaka's `installAll`).
 
+## Stopped Jan 1, 14:35 UTC (Aryan: stop and push)
+
+Round 25 was not started in code. Its plan, for whoever picks it up:
+- Check what YouTube's player asks of the page beyond MSE: `navigator.mediaCapabilities.decodingInfo`,
+  `canPlayType`, `MediaSource.isTypeSupported` answers for VP9 profile 2, AV1 and high
+  resolutions, and EME (`navigator.requestMediaKeySystemAccess`, `MediaKeys`, which do not
+  exist; an honest version rejects every key system with `NotSupportedError`).
+- Live YouTube from a datacenter address gets the bot check (round 24); test on a phone.
+- Test pages and streams used in round 24 are recreated by the commands in that section
+  (ffmpeg DASH/HLS, npm players); they were in /tmp and are gone.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
