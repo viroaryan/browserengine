@@ -218,6 +218,9 @@ pub struct NirvanaEngine {
     height: u32,
     dom: Option<DomTree>,
     stylesheets: std::rc::Rc<Vec<StyleSheet>>,
+    /// The `:hover` compounds of `stylesheets` (and the user-agent sheet), for the
+    /// `sheets_gen` they were collected at.
+    hover_selectors: Option<(u64, std::rc::Rc<nirvana_style::hover_dependence::HoverSelectors>)>,
     external_stylesheets: Vec<StyleSheet>,
     /// What a script's `getAnimations()` needs to bring styles up to date first.
     style_flush: std::rc::Rc<std::cell::RefCell<StyleFlush>>,
@@ -601,6 +604,7 @@ impl NirvanaEngine {
             height,
             dom: None,
             stylesheets: std::rc::Rc::new(Vec::new()),
+            hover_selectors: None,
             external_stylesheets: Vec::new(),
             style_flush: std::rc::Rc::new(std::cell::RefCell::new(StyleFlush::default())),
             sync_layout: std::rc::Rc::new(std::cell::RefCell::new(crate::sync_layout::SyncLayoutState::default())),
@@ -3087,12 +3091,25 @@ impl NirvanaEngine {
             return;
         };
         self.render_count += 1;
-        dom.set_element_state(nirvana_dom::ElementState {
+        let state = nirvana_dom::ElementState {
             focused: self.focused_element,
             hovered: self.hovered_element,
             active: None,
             target: self.target_element,
-        });
+        };
+        let before = dom.element_state();
+        if before != state
+            && before.focused == state.focused
+            && before.active == state.active
+            && before.target == state.target
+            && !self.hover_move_may_restyle(&dom, before.hovered, state.hovered)
+        {
+            // Only `:hover` moved, and no selector depends on it for the elements whose
+            // state flipped: styles and layout stay as they are.
+            dom.set_element_state_keeping_version(state);
+        } else {
+            dom.set_element_state(state);
+        }
 
         let style_start = std::time::Instant::now();
         let (logical_w, logical_h) = self.css_viewport();
@@ -4678,6 +4695,25 @@ impl NirvanaEngine {
     }
 
     /// Handles a click/touch tap at physical screen coordinates `(screen_x, screen_y)`.
+    /// Whether moving `:hover` from `old` to `new` may change a computed style on this
+    /// page (see `nirvana_style::hover_dependence`).
+    fn hover_move_may_restyle(&mut self, dom: &DomTree, old: Option<NodeId>, new: Option<NodeId>) -> bool {
+        let sheets_gen = self.sheets_gen;
+        let sel = match &self.hover_selectors {
+            Some((g, sel)) if *g == sheets_gen => sel.clone(),
+            _ => {
+                let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
+                let sel = std::rc::Rc::new(nirvana_style::hover_dependence::HoverSelectors::collect(
+                    nirvana_style::user_agent::user_agent_stylesheet(),
+                    &sheets,
+                ));
+                self.hover_selectors = Some((sheets_gen, sel.clone()));
+                sel
+            }
+        };
+        sel.change_may_restyle(dom, old, new)
+    }
+
     pub fn handle_click(&mut self, screen_x: f32, screen_y: f32) -> Option<HitTestResult> {
         let mut hit = self.hit_test(screen_x, screen_y);
         let mut default_prevented = false;
@@ -5064,7 +5100,17 @@ impl NirvanaEngine {
         }
 
         // Nothing above repainted, but `:hover` or `:target` styles may differ now.
-        let state_changed = hover_changed || self.target_element != target_before;
+        let hover_restyles = hover_changed
+            && match self.dom.take() {
+                Some(dom) => {
+                    let shown = dom.element_state().hovered;
+                    let may = self.hover_move_may_restyle(&dom, shown, self.hovered_element);
+                    self.dom = Some(dom);
+                    may
+                }
+                None => true,
+            };
+        let state_changed = hover_restyles || self.target_element != target_before;
         if state_changed && self.render_count == renders_before && self.dom.is_some() {
             self.render_guarded();
         }

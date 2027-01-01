@@ -350,6 +350,43 @@ shadows with other columns). Full suite 3,987 pass.
 Left in a news scroll frame: scaled images (`draw_image`, about 25%), fills, text, the
 shadow pixels themselves, and the sticky header repainted every frame.
 
+## Round 15 (Jan 1): a tap no longer restyles the page when no :hover rule can change
+
+New measurement: `tap_bench` (crates/nirvana_android/examples/tap_bench.rs) times
+`handle_click`, which is what `NirvanaView.onSingleTapUp` waits for before it shows the
+frame, on a 4 x 10 grid over the first screen of each corpus page.
+
+Finding: a tap leaves the tapped element hovered (touch-browser behaviour), and
+`DomTree::set_element_state` bumps the DOM version on any state change, so every tap
+that moved the hover restyled and re-laid out the whole page (wiki: style 7.9 ms, layout
+16.3 ms, about 29 ms a tap), even where no selector depends on `:hover` there.
+
+Change:
+- `nirvana_style::hover_dependence::HoverSelectors` collects, per style-sheet
+  generation, every compound selector that holds `:hover` (user-agent sheet included),
+  without the `:hover` and pseudo-elements. A hover move can change styles only if one
+  of those compounds matches an element whose `:hover` state flips (the inclusive
+  ancestors of one of the two elements and not the other). `:hover` inside `:is`,
+  `:where`, `:not`, `:has`, another functional pseudo-class or an `@scope` bound makes
+  it answer "may restyle" always.
+- `render_frame`: when only the hovered element changed and no compound matches, the
+  state goes in with `DomTree::set_element_state_keeping_version`, so style and layout
+  are reused. `handle_click` skips its repaint in that case.
+
+Results (`tap_bench`, median / 95th percentile, desktop CPU):
+- wiki 28.9 / 31.5 ms -> 0.25 / 0.58 ms
+- docs 21.5 / 30.6 -> 0.61 / 32.2 (taps on links still restyle: `a:hover` applies)
+- feed 19.5 / 21.9 -> 0.53 / 23.4
+- spa 0.39 / 33.7 -> 0.19 / 0.27
+- news 10.2 / 14.5 and shop 18.5 / 21.3 unchanged: most of their first screen sits inside
+  links or buttons with `:hover` rules, so the restyle is real there.
+Tests: hover_restyle_skip_test.rs (5; both an always-skip and a never-skip version fail).
+
+Next for taps: when a `:hover` rule does apply, the whole page is still restyled, laid out
+and repainted (news: style 4, layout 3, raster 8 ms) for what is usually a colour or
+underline change on one element. Restyling only the flipped elements and their
+dependants, and repainting only what changed, would cover news and shop.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

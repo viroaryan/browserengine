@@ -247,6 +247,13 @@ impl DomTree {
         }
     }
 
+    /// Replaces the interaction state without changing `version`: for a change the caller
+    /// has shown cannot alter any computed style (a `:hover` move no selector depends on),
+    /// so caches keyed by the version stay valid.
+    pub fn set_element_state_keeping_version(&mut self, state: ElementState) {
+        self.element_state = state;
+    }
+
     /// True when `ancestor` is `node` or one of its ancestors (flat-tree parents).
     pub fn is_inclusive_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
         let mut cur = Some(node);

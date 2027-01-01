@@ -160,6 +160,11 @@ fn next_element_sibling(dom: &DomTree, node_id: Id<Node>) -> Option<Id<Node>> {
     None
 }
 
+/// Whether the element matches every simple selector of one compound (no combinators).
+pub fn matches_compound_pub(node_id: Id<Node>, simple_selectors: &[SimpleSelector], dom: &DomTree) -> bool {
+    matches_compound(node_id, simple_selectors, dom)
+}
+
 fn matches_compound(node_id: Id<Node>, simple_selectors: &[SimpleSelector], dom: &DomTree) -> bool {
     for simple in simple_selectors {
         if !matches_simple_selector(node_id, simple, dom) {

@@ -8,6 +8,7 @@ pub mod container_scroll_anim;
 pub mod counter_style;
 pub mod effects;
 pub mod font_units;
+pub mod hover_dependence;
 pub mod incremental;
 pub mod lists;
 pub mod matcher;
