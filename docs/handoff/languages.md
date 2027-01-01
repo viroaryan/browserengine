@@ -408,6 +408,14 @@ the old ASCII shortcut already assumed. `every_character_outside_the_shortcut_is
 checks all 1.1M code points against unicode-bidi's classes. Hindi test page layout
 57 -> 48 ms (first paint about 70 ms, from 133 before round 17); accented Latin 37 -> 35 ms.
 
+## Round 20 (Jan 1): script fallbacks scan each character once
+
+`FontRegistry::ensure_script_fallbacks` ran every non-ASCII character of every measured
+run through the implicit-chain check and the per-script table. The chain only grows and
+`scripts_tried` only gains bits, so a character already seen has nothing left to load;
+an 8 KB bitset (`fallbacks_done`) now skips repeats of BMP characters. Hindi test page
+layout 48 -> 44 ms, first paint about 64 ms.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

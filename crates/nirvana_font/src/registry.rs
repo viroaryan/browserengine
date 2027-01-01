@@ -98,6 +98,10 @@ pub struct FontRegistry {
     instances: Mutex<HashMap<(usize, u16), Arc<FontFace>>>,
     /// Bit per [`SCRIPT_FALLBACKS`] entry whose font has been looked up already.
     scripts_tried: u32,
+    /// BMP characters already run through [`FontRegistry::ensure_script_fallbacks`]. The
+    /// fallback chain only grows and `scripts_tried` only gains bits, so a character seen
+    /// once has nothing left to load: its later occurrences skip the per-script scan.
+    fallbacks_done: Box<[u64; 1024]>,
     default: OnceLock<Arc<FontFace>>,
 }
 
@@ -341,6 +345,7 @@ impl FontRegistry {
             implicit_loaded: 0,
             instances: Mutex::new(HashMap::new()),
             scripts_tried: 0,
+            fallbacks_done: Box::new([0; 1024]),
             default: OnceLock::new(),
         }
     }
@@ -693,6 +698,13 @@ impl FontRegistry {
         for c in text.chars() {
             if c.is_ascii() {
                 continue;
+            }
+            if let Ok(i) = u16::try_from(u32::from(c)) {
+                let (word, bit) = (usize::from(i >> 6), 1u64 << (i & 63));
+                if self.fallbacks_done[word] & bit != 0 {
+                    continue;
+                }
+                self.fallbacks_done[word] |= bit;
             }
             self.ensure_implicit_covers(c);
             if (c as u32) < 0x0590 || self.scripts_tried == all {
