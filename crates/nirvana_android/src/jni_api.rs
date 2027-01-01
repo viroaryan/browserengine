@@ -1013,6 +1013,74 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSaveI
     .unwrap_or(0)
 }
 
+/// A two-finger pinch starts at the focal point, the fingers `span` px apart. Returns 1
+/// when the page lets the user zoom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeBeginPinch(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+    span: jfloat,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.begin_pinch(x, y, span)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
+/// The pinch moves: returns the new pinch zoom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeUpdatePinch(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+    span: jfloat,
+) -> jfloat {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| {
+            engine.update_pinch(x, y, span);
+            engine.pinch_scale()
+        })
+        .unwrap_or(1.0)
+    }))
+    .unwrap_or(1.0)
+}
+
+/// The pinch ends.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeEndPinch(_env: JNIEnv, _class: JClass, engine_ptr: jlong) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| with_engine_mut(engine_ptr, NirvanaEngine::end_pinch)));
+}
+
+/// Double tap zoom at the point. Returns 1 when the zoom changed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDoubleTapZoom(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.double_tap_zoom(x, y)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
+/// Whether a double tap zooms on this page (desktop pages), and the pinch zoom now:
+/// the zoom, negated when double tap does not zoom.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeZoomState(_env: JNIEnv, _class: JClass, engine_ptr: jlong) -> jfloat {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine(engine_ptr, |engine| if engine.double_tap_zooms() { engine.pinch_scale() } else { -engine.pinch_scale() }).unwrap_or(-1.0)
+    }))
+    .unwrap_or(-1.0)
+}
+
 /// A file the page asked to save (`<a download>`), once, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(

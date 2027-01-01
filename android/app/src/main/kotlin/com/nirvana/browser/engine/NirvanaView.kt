@@ -637,7 +637,46 @@ class NirvanaView @JvmOverloads constructor(
         post { datalistPopup.update(json, bounds) }
     }
 
-    private fun viewToLogicalScale(): Float = (resources.displayMetrics.density * userZoomFactor).coerceAtLeast(1f)
+    private fun viewToLogicalScale(): Float = (resources.displayMetrics.density * userZoomFactor * cachedPinch).coerceAtLeast(1f)
+
+    /** The page's pinch zoom, and whether a double tap zooms it (desktop pages). */
+    @Volatile private var cachedPinch = 1f
+    @Volatile private var cachedDoubleTapZooms = false
+    private var pinching = false
+
+    private val scaleDetector by lazy {
+        android.view.ScaleGestureDetector(context, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(d: android.view.ScaleGestureDetector): Boolean {
+                val began = synchronized(engineLock) {
+                    _engine?.beginPinch(d.focusX * RENDER_SCALE, d.focusY * RENDER_SCALE, d.currentSpan * RENDER_SCALE) == true
+                }
+                if (began) {
+                    pinching = true
+                    scroller.abortAnimation()
+                    removeCallbacks(flingRunnable)
+                    if (selectionUi.isActive) selectionUi.dismiss()
+                }
+                return began
+            }
+
+            override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    cachedPinch = eng.updatePinch(d.focusX * RENDER_SCALE, d.focusY * RENDER_SCALE, d.currentSpan * RENDER_SCALE)
+                    cachedScrollX = eng.scrollX
+                    cachedScrollY = eng.scrollY
+                    cachedMaxScrollX = eng.maxScrollX
+                    cachedMaxScrollY = eng.maxScrollY
+                    drawFrameLocked(eng)
+                }
+                return true
+            }
+
+            override fun onScaleEnd(d: android.view.ScaleGestureDetector) {
+                synchronized(engineLock) { _engine?.endPinch() }
+            }
+        })
+    }
 
     private fun scheduleScrollRender() {
         if (!scrollRenderQueued.compareAndSet(false, true)) return
@@ -800,6 +839,7 @@ class NirvanaView @JvmOverloads constructor(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
+                if (pinching) return true
                 // A list of suggestions would stay behind while its field scrolls away.
                 datalistPopup.dismiss()
                 // The page sees the drag (touch and pointer events) when it listens for
@@ -866,7 +906,7 @@ class NirvanaView @JvmOverloads constructor(
                 velocityY: Float
             ): Boolean {
                 // The page took this drag (a slider, a canvas, a carousel): no fling.
-                if (pageOwnsGesture) return true
+                if (pageOwnsGesture || pinching) return true
                 // A pull-to-refresh drag doesn't fling the page.
                 if (pullPx > 0f) return true
                 // Enforce dominant-axis lock on flings so vertical reading flings never drift sideways.
@@ -925,7 +965,29 @@ class NirvanaView @JvmOverloads constructor(
                 selectionUi.show(handles)
             }
 
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!cachedDoubleTapZooms) return false
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    if (!eng.doubleTapZoom(e.x * RENDER_SCALE, e.y * RENDER_SCALE)) return false
+                    cachedScrollX = eng.scrollX
+                    cachedScrollY = eng.scrollY
+                    cachedMaxScrollX = eng.maxScrollX
+                    cachedMaxScrollY = eng.maxScrollY
+                    drawFrameLocked(eng)
+                }
+                return true
+            }
+
+            // On a page where a double tap zooms, a tap is a click only once no second tap
+            // follows (as in Chrome); elsewhere it clicks at once.
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean =
+                if (cachedDoubleTapZooms) tap(e) else false
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean =
+                if (cachedDoubleTapZooms) true else tap(e)
+
+            private fun tap(e: MotionEvent): Boolean {
                 // A tap while text is selected ends the selection, as in other browsers.
                 if (selectionUi.isActive) {
                     selectionUi.dismiss()
@@ -1064,7 +1126,7 @@ class NirvanaView @JvmOverloads constructor(
                         }
                     }
                 }
-                return super.onSingleTapUp(e)
+                return false
             }
         }
 
@@ -1415,6 +1477,16 @@ class NirvanaView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) scrollTopAnimator?.cancel()
+        // Two fingers zoom the page; the single-finger gestures stand by until they lift.
+        scaleDetector.onTouchEvent(event)
+        if (pinching) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) pinching = false
+            // The detector still sees the fingers, so it does not take the pinch for a tap or a long press.
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            gestureDetector.onTouchEvent(cancel)
+            cancel.recycle()
+            return true
+        }
         val handled = gestureDetector.onTouchEvent(event)
         val action = event.actionMasked
         if (pullPx > 0f && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
@@ -1539,6 +1611,9 @@ class NirvanaView @JvmOverloads constructor(
             post { onPageScrolledListener?.invoke(sx, sy) }
         }
         // The selection's handles move with the text when the page scrolls.
+        val zoom = eng.zoomState()
+        cachedDoubleTapZooms = zoom > 0f
+        cachedPinch = kotlin.math.abs(zoom)
         if ((sx != selectionScrollX || sy != selectionScrollY) && !selectionScrollX.isNaN()) {
             selectionScrollX = sx
             selectionScrollY = sy

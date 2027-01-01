@@ -888,6 +888,40 @@ class NirvanaEngine internal constructor(
         return nativeSaveImage(nativePtr, address)
     }
 
+    /** A two-finger pinch starts; false when the page does not let the user zoom. */
+    @Synchronized
+    fun beginPinch(x: Float, y: Float, span: Float): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeBeginPinch(nativePtr, x, y, span)
+    }
+
+    /** The pinch moves: the page scales with the fingers. Returns the pinch zoom. */
+    @Synchronized
+    fun updatePinch(x: Float, y: Float, span: Float): Float {
+        if (nativePtr == 0L) return 1f
+        return nativeUpdatePinch(nativePtr, x, y, span)
+    }
+
+    /** The pinch ends. */
+    @Synchronized
+    fun endPinch() {
+        if (nativePtr != 0L) nativeEndPinch(nativePtr)
+    }
+
+    /** Double tap: fits the block under the finger to the screen, or zooms back out. */
+    @Synchronized
+    fun doubleTapZoom(x: Float, y: Float): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeDoubleTapZoom(nativePtr, x, y)
+    }
+
+    /** The pinch zoom now, negated when a double tap does not zoom on this page. */
+    @Synchronized
+    fun zoomState(): Float {
+        if (nativePtr == 0L) return -1f
+        return nativeZoomState(nativePtr)
+    }
+
     /** Ends Find in page: the highlights go. */
     @Synchronized
     fun clearFind() {
@@ -1064,6 +1098,11 @@ class NirvanaEngine internal constructor(
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
+    private external fun nativeBeginPinch(enginePtr: Long, x: Float, y: Float, span: Float): Boolean
+    private external fun nativeUpdatePinch(enginePtr: Long, x: Float, y: Float, span: Float): Float
+    private external fun nativeEndPinch(enginePtr: Long)
+    private external fun nativeDoubleTapZoom(enginePtr: Long, x: Float, y: Float): Boolean
+    private external fun nativeZoomState(enginePtr: Long): Float
     private external fun nativeImageAddressAt(enginePtr: Long, x: Float, y: Float): String?
     private external fun nativeSaveImage(enginePtr: Long, address: String): Boolean
     private external fun nativeSelectWordAt(enginePtr: Long, x: Float, y: Float): Boolean
