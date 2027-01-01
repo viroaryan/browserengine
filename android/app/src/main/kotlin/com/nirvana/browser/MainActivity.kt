@@ -1053,11 +1053,14 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.onDownloadListener = { offer, bytes, cookie ->
             runOnUiThread {
                 if (bytes == null) {
-                    val name = com.nirvana.browser.engine.Downloads.start(this, offer, cookie)
+                    val name = com.nirvana.browser.engine.Downloads.start(this, offer, cookie) { id -> logDownload(offer, currentTab().isIncognito, managerId = id) }
                     notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
                 } else {
+                    val incognito = currentTab().isIncognito
                     Thread {
-                        val name = com.nirvana.browser.engine.Downloads.save(applicationContext, offer, bytes)
+                        val name = com.nirvana.browser.engine.Downloads.save(applicationContext, offer, bytes) { uri ->
+                            logDownload(offer, incognito, contentUri = uri?.toString().orEmpty(), size = bytes.size.toLong())
+                        }
                         runOnUiThread {
                             notice(if (name != null) "Saved $name to Downloads" else "Couldn't save the file", long = name == null)
                         }
@@ -1432,7 +1435,7 @@ class MainActivity : AppCompatActivity() {
                     if (currentTab().id != targetTabId) return@runOnUiThread
                     setLoadingState(false)
                     etUrl.setText(if (before.isSearchSerp) before.searchQuery else omniboxText(before.url))
-                    val name = com.nirvana.browser.engine.Downloads.start(this, download, cookie)
+                    val name = com.nirvana.browser.engine.Downloads.start(this, download, cookie) { id -> logDownload(download, currentTab().isIncognito, managerId = id) }
                     notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
                     updateTabUiState()
                 }
@@ -2079,6 +2082,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onNewPrivateTab() = createNewTab(true)
                 override fun onOpenBookmarks() = showBookmarksSheet()
                 override fun onOpenHistory() = showHistorySheet()
+                override fun onOpenDownloads() = showDownloadsSheet()
                 override fun onFindInPage() = openFindInPageBar()
                 override fun onSaveAsPdf() = saveCurrentPageAsPdf()
                 override fun onToggleDesktopMode() {
@@ -2263,6 +2267,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A short confirmation in a pill above the bottom bar (instead of a system toast). */
+    /** Notes a download for the Downloads sheet (private tabs keep no record). */
+    private fun logDownload(offerJson: String, incognito: Boolean, managerId: Long = -1L, contentUri: String = "", size: Long = -1L) {
+        if (incognito) return
+        val offer = try {
+            org.json.JSONObject(offerJson)
+        } catch (_: org.json.JSONException) {
+            return
+        }
+        com.nirvana.browser.data.DownloadLog(applicationContext).add(
+            com.nirvana.browser.data.DownloadLog.Entry(
+                name = offer.optString("filename").ifEmpty { "download" },
+                sourceUrl = offer.optString("url"),
+                mime = offer.optString("mime"),
+                time = System.currentTimeMillis(),
+                managerId = managerId,
+                contentUri = contentUri,
+                size = size
+            )
+        )
+    }
+
+    private fun showDownloadsSheet() {
+        com.nirvana.browser.ui.downloads.DownloadsSheet.show(
+            this, currentPalette(), com.nirvana.browser.data.DownloadLog(this)
+        ) { notice(it) }
+    }
+
     private fun notice(text: CharSequence, long: Boolean = false) {
         // Something that didn't happen gets an info mark instead of a tick.
         val t = text.toString()

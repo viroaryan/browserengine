@@ -43,6 +43,7 @@ object OverflowMenuSheet {
         fun onNewPrivateTab()
         fun onOpenBookmarks()
         fun onOpenHistory()
+        fun onOpenDownloads()
         fun onFindInPage()
         fun onSaveAsPdf()
         fun onToggleDesktopMode()
@@ -188,9 +189,9 @@ object OverflowMenuSheet {
             Tile(R.drawable.ic_incognito, "Private tab", true, null) { callbacks.onNewPrivateTab() },
             Tile(R.drawable.ic_bookmarks, "Bookmarks", true, null) { callbacks.onOpenBookmarks() },
             Tile(R.drawable.ic_history, "History", true, null) { callbacks.onOpenHistory() },
+            Tile(R.drawable.ic_download, "Downloads", true, null) { callbacks.onOpenDownloads() },
             Tile(R.drawable.ic_search, "Find", onPage, null) { callbacks.onFindInPage() },
             Tile(R.drawable.ic_save_pdf, "Save PDF", onPage, null) { callbacks.onSaveAsPdf() },
-            Tile(R.drawable.ic_trash, "Clear data", true, p.dangerColor) { callbacks.onClearBrowsingData() },
             Tile(R.drawable.ic_settings, "Settings", true, null) { anchor -> callbacks.onOpenSettings(anchor) }
         )
         val grid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -237,6 +238,30 @@ object OverflowMenuSheet {
         }
         body.addView(grid)
 
+        // Clearing data sits apart from the everyday tiles, as one red full-width row.
+        val clear = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            val r = dp(18).toFloat()
+            background = Ui.ripple(p, Ui.rounded(0, r, p.borderColor, dp(1)), r)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(2) }
+            contentDescription = "Clear browsing data"
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_trash)
+                setColorFilter(p.dangerColor)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+            })
+            addView(Ui.text(activity, TextRole.LABEL, p.dangerColor, "Clear browsing data", 1))
+            setOnClickListener {
+                callbacks.onClearBrowsingData()
+                dialog.dismiss()
+            }
+        }
+        Ui.pressScale(clear, 0.97f)
+        body.addView(clear)
+
         root.addView(ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -259,6 +284,7 @@ object OverflowMenuSheet {
                 val row = grid.getChildAt(r) as? ViewGroup ?: continue
                 for (i in 0 until row.childCount) cells += row.getChildAt(i)
             }
+            cells += clear
             val rise = dp(10).toFloat()
             for ((i, v) in cells.withIndex()) {
                 val target = v.alpha

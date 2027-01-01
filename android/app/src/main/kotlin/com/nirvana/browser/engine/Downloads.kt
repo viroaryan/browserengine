@@ -21,7 +21,7 @@ import org.json.JSONObject
  */
 object Downloads {
     /** The file name the download was started under, or null when it could not start. */
-    fun start(context: Context, offerJson: String, cookie: String?): String? {
+    fun start(context: Context, offerJson: String, cookie: String?, onStarted: ((id: Long) -> Unit)? = null): String? {
         val offer = try {
             JSONObject(offerJson)
         } catch (_: JSONException) {
@@ -43,7 +43,8 @@ object Downloads {
                 request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, name)
             }
             val manager = context.getSystemService(DownloadManager::class.java) ?: return null
-            manager.enqueue(request)
+            val id = manager.enqueue(request)
+            onStarted?.invoke(id)
             name
         } catch (_: IllegalArgumentException) {
             null
@@ -59,7 +60,7 @@ object Downloads {
      * link) to Downloads, under the name the page gave. Returns the name it was saved
      * under, or null. Runs on a background thread: the file can be large.
      */
-    fun save(context: Context, offerJson: String, bytes: ByteArray): String? {
+    fun save(context: Context, offerJson: String, bytes: ByteArray, onSaved: ((uri: Uri?) -> Unit)? = null): String? {
         val offer = try {
             JSONObject(offerJson)
         } catch (_: JSONException) {
@@ -85,6 +86,7 @@ object Downloads {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
+                onSaved?.invoke(uri)
                 name
             } else {
                 // Before Android 10 the shared folder needs a storage permission.
@@ -97,6 +99,7 @@ object Downloads {
                     file = File(dir, numberedName(name, n))
                 }
                 file.writeBytes(bytes)
+                onSaved?.invoke(null)
                 file.name
             }
         } catch (_: IOException) {

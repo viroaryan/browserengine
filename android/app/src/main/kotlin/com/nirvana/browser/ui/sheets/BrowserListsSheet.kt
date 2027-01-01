@@ -303,6 +303,10 @@ object BrowserListsSheet {
         f.dialog.show()
     }
 
+    /** The shared empty state: a big soft accent circle with [icon], a title and a line. */
+    fun emptyState(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
+        empty(activity, p, icon, title, body)
+
     private fun empty(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
