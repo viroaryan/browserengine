@@ -771,6 +771,14 @@ fn build_box(
     layout_box.colspan = cell_colspan;
     layout_box.rowspan = cell_rowspan;
     layout_box.no_natural_width = no_natural_width;
+    layout_box.no_natural_ratio = intrinsic_size.is_some()
+        && dom.tag_name(node_id).is_some_and(|t| {
+            ["button", "select", "textarea", "iframe", "embed", "object", "audio"]
+                .iter()
+                .any(|c| t.eq_ignore_ascii_case(c))
+                || (t.eq_ignore_ascii_case("input")
+                    && !dom.get_attribute(node_id, "type").is_some_and(|ty| ty.trim().eq_ignore_ascii_case("image")))
+        });
     if display_mode == Display::TableRowGroup {
         layout_box.table_group = style_tree.get_style(node_id).map_or(0, |s| s.table_group);
     }

@@ -262,10 +262,9 @@ impl LayoutBox {
                     let h_basis = containing_block.content.height();
                     let mut w = if !matches!(style.height, Length::Percent(_)) || h_basis > 0.0 {
                         if let Some(h) = resolve_optional_length(&style.height, h_basis) {
-                            if intrinsic.height > 0.0 {
-                                h * (intrinsic.width / intrinsic.height)
-                            } else {
-                                intrinsic.width
+                            match self.natural_ratio() {
+                                Some(r) => h * r,
+                                None => intrinsic.width,
                             }
                         } else {
                             intrinsic.width
@@ -975,10 +974,8 @@ impl LayoutBox {
                 if let Some(intrinsic) = self.intrinsic_size {
                     let eff_ratio = if style.aspect_ratio > 0.0 {
                         Some(style.aspect_ratio)
-                    } else if intrinsic.width > 0.0 && intrinsic.height > 0.0 {
-                        Some(intrinsic.width / intrinsic.height)
                     } else {
-                        None
+                        self.natural_ratio()
                     };
                     // The used width is already resolved; re-resolving a percentage against
                     // it would apply it twice (`width: 80%` gave 64%-tall images).

@@ -3739,6 +3739,8 @@ fn clamp_replaced_media_box(
         let explicit_aspect = style.map_or(0.0, |s| s.aspect_ratio);
         if explicit_aspect > 0.0 && explicit_aspect.is_finite() {
             node.dimensions.content.size.height = max_content_w / explicit_aspect;
+        } else if node.no_natural_ratio {
+            // A form control or iframe narrowed to the viewport keeps its height.
         } else if old_h > 0.0 {
             node.dimensions.content.size.height = old_h * ratio;
         } else if let Some(intr) = node.intrinsic_size

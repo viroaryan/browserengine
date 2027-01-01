@@ -80,6 +80,10 @@ pub struct LayoutBox {
     /// A replaced box with no natural width (an `<svg>` without `width` or `viewBox`): it
     /// is 300px wide by default but adds nothing to a min-content size.
     pub no_natural_width: bool,
+    /// A replaced box whose default size is not a natural aspect ratio (form controls,
+    /// `<iframe>`, `<audio controls>`): setting only its width leaves its height alone,
+    /// so a `width: 100%` button stays one line tall (CSS Images 3 §5.1).
+    pub no_natural_ratio: bool,
     /// Border-box width a flex container decided for this item (its used main or cross
     /// size); block layout takes it instead of resolving `width` again.
     pub forced_width: Option<f32>,
@@ -160,6 +164,7 @@ impl LayoutBox {
             fills_container: false,
             table_group: 0,
             no_natural_width: false,
+            no_natural_ratio: false,
             forced_width: None,
             forced_height: None,
             percent_base_height: None,
@@ -180,6 +185,14 @@ impl LayoutBox {
     #[inline]
     pub fn is_replaced(&self) -> bool {
         self.intrinsic_size.is_some()
+    }
+
+    /// The natural width / height ratio of a replaced box, if it has one.
+    pub fn natural_ratio(&self) -> Option<f32> {
+        match self.intrinsic_size {
+            Some(s) if !self.no_natural_ratio && s.width > 0.0 && s.height > 0.0 => Some(s.width / s.height),
+            _ => None,
+        }
     }
 
     /// Returns the DOM node ID associated with this box, if any.

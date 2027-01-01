@@ -413,36 +413,6 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         let wants_shrink = !matches!(item_justify, AlignSelf::Stretch)
             && p.cs.width == Length::Auto
             && lbox.children[idx].forced_width.is_none();
-        let already_same_size = last_laid_out_size
-            .get(&idx)
-            .is_some_and(|&(prev_w, prev_h)| {
-                (prev_w - area_w).abs() < 0.75
-                    && ((prev_h - area_h).abs() < 0.75
-                        || !matches!(p.cs.height, Length::Percent(_)))
-            });
-        if !already_same_size {
-            let prev_stf = lbox.children[idx].shrink_to_fit;
-            if wants_shrink {
-                lbox.children[idx].shrink_to_fit = true;
-            }
-            let cb = Dimensions {
-                content: Rect::new(area_x, area_y, area_w, area_h),
-                ..Default::default()
-            };
-            lbox.children[idx].layout_block(&cb, style_tree);
-            lbox.children[idx].shrink_to_fit = prev_stf;
-        }
-
-        let bb = lbox.children[idx].dimensions.border_box();
-        let avail_x = (area_w - ml - mr - bb.width()).max(0.0);
-        let item_justify_dx = match item_justify {
-            AlignSelf::Center => ml + avail_x * 0.5,
-            AlignSelf::End => ml + avail_x,
-            AlignSelf::Start | AlignSelf::Stretch | AlignSelf::Auto => ml,
-        };
-        let target_x = area_x + item_justify_dx;
-
-        let avail_y = (area_h - mt - mb - bb.height()).max(0.0);
         let item_align = match p.cs.align_self {
             AlignSelf::Auto => {
                 if style.align_center {
@@ -457,6 +427,75 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             }
             other => other,
         };
+        // CSS Grid §6.2 / CSS Box Alignment §6.1: a stretched item with an auto size and
+        // no auto margins fills its area in that axis. An item with a natural aspect
+        // ratio (an image) is sized like a block instead.
+        let no_ratio = lbox.children[idx].natural_ratio().is_none() && lbox.children[idx].forced_width.is_none();
+        let stretch_w = (matches!(item_justify, AlignSelf::Stretch)
+            && no_ratio
+            && p.cs.width == Length::Auto
+            && p.cs.margin_left != Length::Auto
+            && p.cs.margin_right != Length::Auto
+            && (lbox.children[idx].shrink_to_fit || lbox.children[idx].is_replaced()))
+        .then(|| (area_w - ml - mr).max(0.0));
+        let stretch_h = (matches!(item_align, AlignSelf::Stretch)
+            && no_ratio
+            && lbox.children[idx].forced_height.is_none()
+            && p.cs.height == Length::Auto
+            && p.cs.margin_top != Length::Auto
+            && p.cs.margin_bottom != Length::Auto)
+        .then(|| {
+            let mut h = (area_h - mt - mb).max(0.0);
+            if let Some(mx) = resolve_optional_length(&p.cs.max_height, area_h) {
+                h = h.min(mx);
+            }
+            if let Some(mn) = resolve_optional_length(&p.cs.min_height, area_h) {
+                h = h.max(mn);
+            }
+            h
+        })
+        .filter(|&h| h > lbox.children[idx].dimensions.border_box().height() + 0.25);
+        let already_same_size = stretch_w.is_none()
+            && stretch_h.is_none()
+            && last_laid_out_size.get(&idx).is_some_and(|&(prev_w, prev_h)| {
+                (prev_w - area_w).abs() < 0.75
+                    && ((prev_h - area_h).abs() < 0.75 || !matches!(p.cs.height, Length::Percent(_)))
+            });
+        if !already_same_size {
+            let prev_stf = lbox.children[idx].shrink_to_fit;
+            if wants_shrink {
+                lbox.children[idx].shrink_to_fit = true;
+            }
+            if stretch_w.is_some() {
+                lbox.children[idx].forced_width = stretch_w;
+            }
+            if stretch_h.is_some() {
+                lbox.children[idx].forced_height = stretch_h;
+            }
+            let cb = Dimensions {
+                content: Rect::new(area_x, area_y, area_w, area_h),
+                ..Default::default()
+            };
+            lbox.children[idx].layout_block(&cb, style_tree);
+            lbox.children[idx].shrink_to_fit = prev_stf;
+            if stretch_w.is_some() {
+                lbox.children[idx].forced_width = None;
+            }
+            if stretch_h.is_some() {
+                lbox.children[idx].forced_height = None;
+            }
+        }
+
+        let bb = lbox.children[idx].dimensions.border_box();
+        let avail_x = (area_w - ml - mr - bb.width()).max(0.0);
+        let item_justify_dx = match item_justify {
+            AlignSelf::Center => ml + avail_x * 0.5,
+            AlignSelf::End => ml + avail_x,
+            AlignSelf::Start | AlignSelf::Stretch | AlignSelf::Auto => ml,
+        };
+        let target_x = area_x + item_justify_dx;
+
+        let avail_y = (area_h - mt - mb - bb.height()).max(0.0);
         let item_align_dy = match item_align {
             AlignSelf::Center => mt + avail_y * 0.5,
             AlignSelf::End => mt + avail_y,

@@ -399,6 +399,12 @@ button, input[type="submit"], input[type="button"], input[type="reset"] {
     border-radius: 2px;
     text-align: center;
 }
+
+/* Chromium sizes buttons and selects by their border box (html.css), so a
+   `width: 100%` button fits its container instead of overflowing by its chrome. */
+button, input[type="submit"], input[type="button"], input[type="reset"], select {
+    box-sizing: border-box;
+}
 "#;
 
 /// Returns the singleton User-Agent default stylesheet.

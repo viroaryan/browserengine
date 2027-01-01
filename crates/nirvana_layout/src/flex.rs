@@ -1300,9 +1300,9 @@ pub(crate) fn estimate_flex_item_natural_width(
 
     if let Some(intr) = lbox.intrinsic_size {
         let w = if let Some(eh) = resolve_optional_length(&style.height, max_w).filter(|&h| h > 0.5)
-            && intr.height > 0.0
+            && let Some(r) = lbox.natural_ratio()
         {
-            eh * (intr.width / intr.height)
+            eh * r
         } else {
             intr.width
         };
@@ -1547,7 +1547,7 @@ fn estimate_min_word_width_inner(
         // A replaced element's min-content width is its used width, not its natural size:
         // a 256px icon styled `width: 18px` contributes 18px.
         let used = specified.unwrap_or(match style.height {
-            Length::Px(h) if h > 0.5 && intr.height > 0.0 => h * (intr.width / intr.height),
+            Length::Px(h) if h > 0.5 && let Some(r) = lbox.natural_ratio() => h * r,
             _ => intr.width,
         });
         return used.min(220.0);

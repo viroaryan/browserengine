@@ -285,10 +285,8 @@ pub(crate) fn flow_inline_box(
     if let Some(intrinsic) = lbox.intrinsic_size {
         let eff_ratio = if style.aspect_ratio > 0.0 {
             Some(style.aspect_ratio)
-        } else if intrinsic.width > 0.0 && intrinsic.height > 0.0 {
-            Some(intrinsic.width / intrinsic.height)
         } else {
-            None
+            lbox.natural_ratio()
         };
         // CSS 2.1 §10.3.2 / §10.6.2 with `box-sizing`: work in content-box units, then
         // apply `min-*`/`max-*` (the §10.4 table keeps the ratio when both sides are auto).
