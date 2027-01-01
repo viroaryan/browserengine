@@ -1480,3 +1480,18 @@ What was fake or unused, and what it is now:
   both shorthands).
 - Tests: `css_animation_events_test.rs` (4; all fail on the old code). Suite 4197 pass,
   1 known; clippy clean.
+
+## Round 70 (unfinished, on branch wip/deadcode-round-70): service worker scope basics
+- Stopped Jan 1 on Aryan's word. Live: Amazon's service worker fails to start
+  ("a.setTimeout is not a function"). The `ServiceWorkerGlobalScope` (`nirvana_sw`) had no
+  timers and no `importScripts` (its doc comment said it had), and none of the web APIs a
+  Dedicated Worker gets (`URL`, `TextEncoder`, `atob`, `crypto`, ...).
+- On the branch, builds, not yet tested: `SwRealm::boot_with(.., scope_init)`;
+  `ServiceWorkerManager::set_scope_init`, set by `nirvana_js::sw::SwHostState::new` to
+  `workers::worker_scope_init()`; `setTimeout` / `setInterval` / `clear*` on a per-turn
+  clock run by `SwRealm::settle` (timers due within 1 s of the turn run, the rest are
+  dropped with the realm); `importScripts` through the SW fetcher; `WorkerGlobalScope` /
+  `ServiceWorkerGlobalScope` so `self instanceof ServiceWorkerGlobalScope` holds.
+- Still to do: a test in `nirvana_sw/tests` (boot a script that uses each API; an
+  `importScripts` through a custom fetcher; timer order and `clearTimeout`), re-check
+  which globals are still missing (`navigator`, `Event`), full suite, clippy, then merge.

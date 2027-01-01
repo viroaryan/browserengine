@@ -14,6 +14,7 @@ use nirvana_net::http::HttpHandler;
 use nirvana_storage::{CachedRequest, StorageHub};
 use nirvana_url::Url;
 use nirvana_workers::SerializedRecord;
+use nirvana_workers::worker::ScopeInit;
 
 use crate::lifecycle::{
     ServiceWorkerRecord, ServiceWorkerState, SwClientInfo, SwRegistration, SwWorkerId, fnv1a_64,
@@ -52,6 +53,8 @@ struct SwInner {
     client_inbox: HashMap<String, VecDeque<ClientMessage>>,
     script_loader: Option<SwScriptLoader>,
     network_fetcher: Option<SwNetworkFetcher>,
+    /// Web APIs the embedder adds to every worker scope (`URL`, `TextEncoder`, ...).
+    scope_init: Option<ScopeInit>,
 }
 
 /// Thread-safe Service Worker controller & offline fetch interceptor shared across tabs.
@@ -72,6 +75,7 @@ impl ServiceWorkerManager {
                 client_inbox: HashMap::new(),
                 script_loader: None,
                 network_fetcher: None,
+                scope_init: None,
             })),
             next_worker_id: Arc::new(AtomicU64::new(1)),
         }
@@ -89,6 +93,7 @@ impl ServiceWorkerManager {
                 client_inbox: HashMap::new(),
                 script_loader: None,
                 network_fetcher: None,
+                scope_init: None,
             })),
             next_worker_id: Arc::new(AtomicU64::new(1)),
         }
@@ -100,6 +105,17 @@ impl ServiceWorkerManager {
     }
 
     /// Sets a custom network fetcher used when Service Workers call `fetch(...)`.
+    /// Sets what every Service Worker scope gets before its script runs: the embedder's
+    /// web APIs that work off the main thread (`URL`, `TextEncoder`, `atob`, `crypto`),
+    /// the same set a Dedicated Worker gets.
+    pub fn set_scope_init(&self, init: ScopeInit) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).scope_init = Some(init);
+    }
+
+    fn scope_init(&self) -> Option<ScopeInit> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).scope_init.clone()
+    }
+
     pub fn set_network_fetcher(&self, fetcher: SwNetworkFetcher) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).network_fetcher = Some(fetcher);
     }
@@ -196,7 +212,7 @@ impl ServiceWorkerManager {
 
         // Boot ServiceWorkerGlobalScope and run `install` lifecycle!
         let clients_snap = self.origin_clients(&origin);
-        let mut realm = SwRealm::boot(
+        let mut realm = SwRealm::boot_with(
             origin.clone(),
             scope.clone(),
             resolved_script.clone(),
@@ -204,6 +220,7 @@ impl ServiceWorkerManager {
             &source,
             storage,
             network_fetcher,
+            self.scope_init(),
         )?;
         realm.set_clients(clients_snap);
         let install_eff = realm.dispatch_lifecycle("install")?;
@@ -328,7 +345,7 @@ impl ServiceWorkerManager {
             (reg.clone(), active, st.storage.clone(), st.network_fetcher.clone(), clients_snap)
         };
 
-        let mut realm = SwRealm::boot(
+        let mut realm = SwRealm::boot_with(
             reg.origin.clone(),
             reg.scope.clone(),
             active.script_url,
@@ -336,6 +353,7 @@ impl ServiceWorkerManager {
             &active.script_source,
             storage,
             network_fetcher,
+            self.scope_init(),
         )?;
         realm.set_clients(clients_snap);
         let (outcome, eff) = realm.dispatch_fetch(req, client_id)?;
@@ -373,7 +391,7 @@ impl ServiceWorkerManager {
             (reg, active, st.storage.clone(), st.network_fetcher.clone(), clients_snap)
         };
 
-        let mut realm = SwRealm::boot(
+        let mut realm = SwRealm::boot_with(
             reg.origin.clone(),
             reg.scope.clone(),
             active.script_url,
@@ -381,6 +399,7 @@ impl ServiceWorkerManager {
             &active.script_source,
             storage,
             network_fetcher,
+            self.scope_init(),
         )?;
         realm.set_clients(clients_snap);
         let eff = realm.dispatch_message(&data, client_id)?;
@@ -418,7 +437,7 @@ impl ServiceWorkerManager {
             (reg, active, st.storage.clone(), st.network_fetcher.clone(), clients_snap)
         };
 
-        let mut realm = SwRealm::boot(
+        let mut realm = SwRealm::boot_with(
             reg.origin.clone(),
             reg.scope.clone(),
             active.script_url,
@@ -426,6 +445,7 @@ impl ServiceWorkerManager {
             &active.script_source,
             storage,
             network_fetcher,
+            self.scope_init(),
         )?;
         realm.set_clients(clients_snap);
         let eff = realm.dispatch_background_event(event_type, payload)?;

@@ -38,6 +38,8 @@ impl SwHostState {
         let url = current_url.borrow().clone();
         let origin = current_origin.borrow().clone();
         manager.register_client(SwClientInfo::window(client_id.clone(), url, origin));
+        // Service Workers get the same off-main-thread web APIs as Dedicated Workers.
+        manager.set_scope_init(crate::workers::worker_scope_init());
         Self { manager, client_id, current_origin, current_url }
     }
 

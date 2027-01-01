@@ -7,7 +7,9 @@
 //! - `self.skipWaiting()`
 //! - `ExtendableEvent.waitUntil(promise)` & `FetchEvent.respondWith(responseOrPromise)`
 //! - `Response`, `Request`, `Headers`, `fetch()` (network or pluggable fetcher)
-//! - `structuredClone`, `importScripts`
+//! - `structuredClone`, `importScripts`, `setTimeout` / `setInterval`
+//! - the embedder's off-main-thread web APIs (`URL`, `TextEncoder`, `atob`, `crypto`)
+//!   through a [`ScopeInit`], as Dedicated Workers get them
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -17,6 +19,7 @@ use std::sync::Arc;
 use nirvana_net::http::HttpHandler;
 use nirvana_storage::{CacheQueryOptions, CachedRequest, CachedResponse, StorageHub};
 use nirvana_url::Url;
+use nirvana_workers::worker::ScopeInit;
 use nirvana_workers::{SerializedRecord, structured_deserialize, structured_serialize};
 use priti12::{Value, Vm};
 
@@ -24,6 +27,30 @@ use crate::lifecycle::SwClientInfo;
 use crate::scope::{SwError, UpdateViaCache};
 
 const SW_EVENT_TICKS: u64 = 20_000_000;
+
+/// How far ahead a turn runs the scope's timers. A realm lives for one turn (boot plus
+/// one event), so a timer either runs before the turn ends or never: timers due within
+/// this much of the turn run in order of their due time once promises settle, and later
+/// ones are dropped with the realm, as a browser drops them when it stops an idle worker.
+const SW_TIMER_HORIZON_MS: f64 = 1_000.0;
+/// At most this many timer callbacks per turn (a `setInterval` cannot spin a turn).
+const SW_TIMER_CALLBACKS_PER_TURN: usize = 256;
+
+/// One pending `setTimeout` / `setInterval`, on the turn's own clock (milliseconds).
+struct SwTimer {
+    id: u32,
+    due_ms: f64,
+    interval_ms: Option<f64>,
+    callback: Value,
+    args: Vec<Value>,
+}
+
+#[derive(Default)]
+struct SwTimers {
+    next_id: u32,
+    now_ms: f64,
+    pending: Vec<SwTimer>,
+}
 
 /// Optional network fetcher override (returns `CachedResponse` for a `CachedRequest`).
 pub type SwNetworkFetcher =
@@ -57,6 +84,7 @@ pub struct SwRealm {
     script_url: String,
     effects: Rc<RefCell<SwTurnEffects>>,
     clients_snapshot: Rc<RefCell<Vec<SwClientInfo>>>,
+    timers: Rc<RefCell<SwTimers>>,
 }
 
 impl SwRealm {
@@ -70,10 +98,30 @@ impl SwRealm {
         storage: StorageHub,
         fetcher: Option<SwNetworkFetcher>,
     ) -> Result<Self, SwError> {
+        Self::boot_with(origin, scope, script_url, update_via_cache, source, storage, fetcher, None)
+    }
+
+    /// [`SwRealm::boot`], with `scope_init` run on the fresh scope before the script.
+    #[allow(clippy::too_many_arguments)]
+    pub fn boot_with(
+        origin: String,
+        scope: String,
+        script_url: String,
+        update_via_cache: UpdateViaCache,
+        source: &str,
+        storage: StorageHub,
+        fetcher: Option<SwNetworkFetcher>,
+        scope_init: Option<ScopeInit>,
+    ) -> Result<Self, SwError> {
         let mut vm = Vm::new();
         vm.budget = SW_EVENT_TICKS;
         let effects = Rc::new(RefCell::new(SwTurnEffects::default()));
         let clients_snapshot = Rc::new(RefCell::new(Vec::<SwClientInfo>::new()));
+        let timers = Rc::new(RefCell::new(SwTimers::default()));
+        if let Some(init) = scope_init {
+            init(&mut vm);
+        }
+        install_sw_timers(&mut vm, timers.clone());
 
         install_sw_globals(
             &mut vm,
@@ -88,9 +136,51 @@ impl SwRealm {
         );
 
         vm.eval(source).map_err(SwError::ScriptError)?;
-        let _ = vm.run_jobs();
+        let mut realm = Self { vm, origin, scope, script_url, effects, clients_snapshot, timers };
+        realm.settle();
+        Ok(realm)
+    }
 
-        Ok(Self { vm, origin, scope, script_url, effects, clients_snapshot })
+    /// Runs promise jobs, then the timers due within [`SW_TIMER_HORIZON_MS`] of the
+    /// turn, in due order, running jobs after each callback.
+    fn settle(&mut self) {
+        let _ = self.vm.run_jobs();
+        for _ in 0..SW_TIMER_CALLBACKS_PER_TURN {
+            let next = {
+                let mut t = self.timers.borrow_mut();
+                let Some(i) = t
+                    .pending
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| x.due_ms <= SW_TIMER_HORIZON_MS)
+                    .min_by(|a, b| a.1.due_ms.total_cmp(&b.1.due_ms).then(a.1.id.cmp(&b.1.id)))
+                    .map(|(i, _)| i)
+                else {
+                    break;
+                };
+                let timer = t.pending.remove(i);
+                t.now_ms = t.now_ms.max(timer.due_ms);
+                if let Some(every) = timer.interval_ms {
+                    t.pending.push(SwTimer {
+                        id: timer.id,
+                        due_ms: timer.due_ms + every,
+                        interval_ms: Some(every),
+                        callback: timer.callback.clone(),
+                        args: timer.args.clone(),
+                    });
+                }
+                timer
+            };
+            self.vm.budget = SW_EVENT_TICKS;
+            if self.vm.is_callable(&next.callback) {
+                let _ = self.vm.call(&next.callback, Value::Object(self.vm.global), &next.args);
+            } else if let Ok(code) = self.vm.to_string(&next.callback) {
+                // `setTimeout("code", ms)`: the string is run as a script.
+                let code = code.to_string();
+                let _ = self.vm.eval(&code);
+            }
+            let _ = self.vm.run_jobs();
+        }
     }
 
     pub fn origin(&self) -> &str {
@@ -122,7 +212,7 @@ impl SwRealm {
         self.vm
             .call(&dispatch, g, &[Value::str(event_type)])
             .map_err(|e| SwError::ScriptError(format!("{e:?}")))?;
-        let _ = self.vm.run_jobs();
+        self.settle();
 
         let eff = self.effects.borrow().clone();
         if let Some(ref err) = eff.wait_until_rejected {
@@ -166,7 +256,7 @@ impl SwRealm {
                 ],
             )
             .map_err(|e| SwError::ScriptError(format!("{e:?}")))?;
-        let _ = self.vm.run_jobs();
+        self.settle();
 
         let outcome = read_fetch_outcome(&mut self.vm);
         let eff = self.effects.borrow().clone();
@@ -191,7 +281,7 @@ impl SwRealm {
         self.vm
             .call(&dispatch, g, &[val, Value::str(client_id)])
             .map_err(|e| SwError::ScriptError(format!("{e:?}")))?;
-        let _ = self.vm.run_jobs();
+        self.settle();
         Ok(self.effects.borrow().clone())
     }
 
@@ -211,7 +301,7 @@ impl SwRealm {
         self.vm
             .call(&dispatch, g, &[Value::str(event_type), Value::str(tag_or_payload)])
             .map_err(|e| SwError::ScriptError(format!("{e:?}")))?;
-        let _ = self.vm.run_jobs();
+        self.settle();
         let eff = self.effects.borrow().clone();
         if let Some(ref err) = eff.wait_until_rejected {
             return Err(SwError::ScriptError(format!(
@@ -307,6 +397,37 @@ fn extract_headers(vm: &mut Vm, resp_v: &Value) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval` on the scope's turn
+/// clock (see [`SW_TIMER_HORIZON_MS`]).
+fn install_sw_timers(vm: &mut Vm, timers: Rc<RefCell<SwTimers>>) {
+    let g = vm.global;
+    for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {
+        let t = timers.clone();
+        let f = vm.new_host_fn(name, 2, move |vm, _this, args, _| {
+            let callback = args.first().cloned().unwrap_or(Value::Undefined);
+            let delay = args.get(1).and_then(|v| vm.to_number(v).ok()).filter(|d| d.is_finite()).unwrap_or(0.0).max(0.0);
+            let mut st = t.borrow_mut();
+            st.next_id = st.next_id.wrapping_add(1).max(1);
+            let id = st.next_id;
+            let due_ms = st.now_ms + delay;
+            // An interval never repeats faster than every 4 ms (HTML §8.6 nesting clamp).
+            let interval_ms = repeat.then_some(delay.max(4.0));
+            st.pending.push(SwTimer { id, due_ms, interval_ms, callback, args: args.iter().skip(2).cloned().collect() });
+            Ok(Value::Number(f64::from(id)))
+        });
+        vm.define(g, Rc::from(name), Value::Object(f));
+    }
+    let t = timers;
+    let clear = vm.new_host_fn("clearTimeout", 1, move |vm, _this, args, _| {
+        if let Some(id) = args.first().and_then(|v| vm.to_number(v).ok()) {
+            t.borrow_mut().pending.retain(|x| f64::from(x.id) != id);
+        }
+        Ok(Value::Undefined)
+    });
+    vm.define(g, Rc::from("clearTimeout"), Value::Object(clear));
+    vm.define(g, Rc::from("clearInterval"), Value::Object(clear));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -546,6 +667,42 @@ fn install_sw_globals(
         vm.define(g, Rc::from("__nirvanaSwCacheOp"), Value::Object(f));
     }
 
+    // importScripts(...urls): fetches each script (through the same fetcher as `fetch()`)
+    // and runs it in the scope, in order (HTML §10.3.4). Workbox and most generated
+    // service workers start with it.
+    {
+        let base_url = script_url.to_string();
+        let fetcher = fetcher.clone();
+        let f = vm.new_host_fn("importScripts", 1, move |vm, _this, args, _| {
+            for a in args {
+                let raw = vm.to_string(a)?.to_string();
+                let resolved = Url::parse(&base_url)
+                    .ok()
+                    .and_then(|b| b.join(&raw).ok())
+                    .map(|u| u.as_str())
+                    .ok_or_else(|| vm.type_error(&format!("SyntaxError: importScripts: bad URL {raw}")))?;
+                let (status, body) = if let Some(ref custom) = fetcher {
+                    let resp = custom(&CachedRequest::new(resolved.clone(), "GET".to_string(), Vec::new()))
+                        .map_err(|e| vm.type_error(&format!("NetworkError: importScripts({resolved}): {e}")))?;
+                    (resp.status, resp.body)
+                } else {
+                    let parsed = Url::parse(&resolved).map_err(|e| vm.type_error(&e.to_string()))?;
+                    let r = HttpHandler::default()
+                        .request("GET", &parsed, &[], None, 8 * 1024 * 1024)
+                        .map_err(|e| vm.type_error(&format!("NetworkError: importScripts({resolved}): {e}")))?;
+                    (r.status, r.body)
+                };
+                if !(200..300).contains(&status) {
+                    return Err(vm.type_error(&format!("NetworkError: importScripts({resolved}) answered HTTP {status}")));
+                }
+                let src = String::from_utf8_lossy(&body).into_owned();
+                vm.eval(&src).map_err(|e| vm.type_error(&e))?;
+            }
+            Ok(Value::Undefined)
+        });
+        vm.define(g, Rc::from("importScripts"), Value::Object(f));
+    }
+
     // fetch() inside ServiceWorkerGlobalScope (uses pluggable fetcher or live HttpHandler)
     {
         let base_url = script_url.to_string();
@@ -610,6 +767,17 @@ fn make_raw_resp(vm: &mut Vm, resp: &CachedResponse) -> Value {
 
 const SW_GLOBAL_SCOPE_JS: &str = r#"
 (function(g) {
+    // `self instanceof ServiceWorkerGlobalScope` (Workbox and others check it).
+    if (typeof g.WorkerGlobalScope !== 'function') {
+        var WGS = function WorkerGlobalScope() { throw new TypeError('Illegal constructor'); };
+        var SWGS = function ServiceWorkerGlobalScope() { throw new TypeError('Illegal constructor'); };
+        var base = typeof g.EventTarget === 'function' ? g.EventTarget.prototype : Object.prototype;
+        WGS.prototype = Object.create(base, { constructor: { value: WGS, writable: true, configurable: true } });
+        SWGS.prototype = Object.create(WGS.prototype, { constructor: { value: SWGS, writable: true, configurable: true } });
+        g.WorkerGlobalScope = WGS;
+        g.ServiceWorkerGlobalScope = SWGS;
+        try { Object.setPrototypeOf(g, SWGS.prototype); } catch (e) {}
+    }
     var _listeners = Object.create(null);
 
     g.addEventListener = function(type, fn) {
