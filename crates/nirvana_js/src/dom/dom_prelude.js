@@ -382,24 +382,29 @@
         if (typeof F !== 'function' || !F.prototype || typeof F.prototype !== 'object') continue;
         if (wrapperProto(F.prototype) && protos.indexOf(F.prototype) < 0) protos.push(F.prototype);
       }
-      var has = Object.prototype.hasOwnProperty;
-      function clear(name) {
-        for (var j = 0; j < protos.length; j++) {
-          if (!has.call(protos[j], name)) continue;
+      // The wrapper prototypes' own copies of the native names give way to the natives on
+      // Node.prototype: one pass over each prototype's own keys (a test of every name on
+      // every prototype was about a quarter of a page's script set-up).
+      var nativeNames = Object.create(null);
+      for (var m = 0; m < methods.length; m++) nativeNames[methods[m][0]] = true;
+      for (var n = 0; n < accessors.length; n++) nativeNames[accessors[n][0]] = true;
+      nativeNames.nodeValue = true;
+      for (var j = 0; j < protos.length; j++) {
+        var own = Object.getOwnPropertyNames(protos[j]);
+        for (var o = 0; o < own.length; o++) {
+          if (nativeNames[own[o]] !== true) continue;
           // A deliberate subclass override (e.g. HTMLMediaElement's `src`, which attaches a
           // MediaSource) marks its getter and stays.
-          var od = Object.getOwnPropertyDescriptor(protos[j], name);
+          var od = Object.getOwnPropertyDescriptor(protos[j], own[o]);
           if (od && od.get && od.get.__nirvanaKeep) continue;
-          try { delete protos[j][name]; } catch (e) {}
+          try { delete protos[j][own[o]]; } catch (e) {}
         }
       }
       for (var k = 0; k < methods.length; k++) {
-        clear(methods[k][0]);
         Object.defineProperty(NP0, methods[k][0], { value: methods[k][1], writable: true, configurable: true, enumerable: false });
       }
       for (var a = 0; a < accessors.length; a++) {
         var accName = accessors[a][0];
-        clear(accName);
         if (accName === 'childNodes' || accName === 'children') {
           (function (prop, rawGet) {
             var cache = prop === 'childNodes' ? __nlCache : __hcCache;
@@ -421,7 +426,6 @@
           Object.defineProperty(NP0, accName, { get: accessors[a][1] || undefined, set: accessors[a][2] || undefined, configurable: true, enumerable: true });
         }
       }
-      clear('nodeValue');
       // `data` only on CharacterData: elements such as <object> keep their own `data`.
       Object.defineProperty(NP0, 'nodeValue', { get: nullValue[0], set: nullValue[1], configurable: true, enumerable: true });
       var CD = CharacterData.prototype;

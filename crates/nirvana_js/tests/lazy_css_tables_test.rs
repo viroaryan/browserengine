@@ -44,3 +44,26 @@ fn computed_style_alone_defines_the_accessors() {
     );
     assert_eq!(out, "function,10px");
 }
+
+/// The native node methods live on `Node.prototype` only: the element prototypes' own
+/// copies are removed (in one pass over each prototype), and a subclass override that
+/// asks to stay (`HTMLMediaElement`'s `src`) stays.
+#[test]
+fn native_node_methods_sit_on_node_prototype() {
+    let out = eval(
+        "<html><body><div id=d></div><video id=v></video></body></html>",
+        r#"
+        var r = [];
+        r.push(Object.prototype.hasOwnProperty.call(Node.prototype, 'appendChild'),
+               Object.prototype.hasOwnProperty.call(HTMLDivElement.prototype, 'appendChild'),
+               Object.prototype.hasOwnProperty.call(Element.prototype, 'appendChild'),
+               typeof Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get,
+               typeof Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data').get);
+        var d = document.getElementById('d');
+        d.appendChild(document.createTextNode('hi'));
+        r.push(d.textContent, d.firstChild.nodeValue, String(d.nodeValue));
+        r.join(',')
+        "#,
+    );
+    assert_eq!(out, "true,false,false,function,function,hi,hi,null");
+}

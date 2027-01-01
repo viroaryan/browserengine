@@ -17,6 +17,22 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 53 (Jan 1 2027): one pass to move the natives onto Node.prototype
+
+- dom_prelude.js `__nirvanaAdoptNatives` (once per realm): the wrapper prototypes' own
+  copies of the native method and accessor names are now removed in one pass over each
+  prototype's own keys, instead of testing every native name on every one of ~150
+  prototypes. Warm realm 83M -> 73M instructions; realm_bench about 14.7 -> 14.1 ms
+  (noisy). The remaining cost of that function is the scan of every global for element
+  constructors.
+- Tried and dropped: sharing shape key lists between a shape and its child in chunks
+  of 32 (different from round 46, which moved the key -> slot index map along instead of
+  copying it; this was the key list itself). It cut `transition_shape` only from 8.1M to
+  7.0M per realm and cost more elsewhere (a 32-cell chunk for every small shape), so the
+  realm got slower (81M -> 83M); reverted.
+
+Tests: `nirvana_js/tests/lazy_css_tables_test.rs` (native_node_methods_sit_on_node_prototype).
+
 ## Round 52 (Jan 1 2027): less JS set-up per page
 
 - In the app the commit thread is warmed at start-up, so every page pays the warm realm
