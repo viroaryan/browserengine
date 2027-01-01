@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Installs the Nirvana APK on a running emulator (or phone) and takes screenshots of the
+# app's main screens, for before/after comparisons of UI work.
+#
+#   scripts/android_ui_shots.sh path/to/app.apk out_dir
+#
+# Needs adb and python3. Steps that fail (a view that isn't found) are logged and skipped,
+# so one missing screen never loses the rest.
+set -u
+APK="$1"
+OUT="$2"
+PKG=com.nirvana.browser
+mkdir -p "$OUT"
+LOG="$OUT/steps.log"
+: > "$LOG"
+
+log() { echo "$*" | tee -a "$LOG"; }
+
+shot() {
+    sleep "${2:-2}"
+    adb exec-out screencap -p > "$OUT/$1.png" && log "shot $1"
+}
+
+dump() {
+    for _ in 1 2 3 4; do
+        if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; then
+            adb exec-out cat /sdcard/ui.xml
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+# Prints "x y" of the centre of the first node whose resource-id ends in ":id/<value>"
+# (kind=id), whose text or content-desc equals <value> (kind=text).
+find_node() {
+    python3 -c '
+import sys, re, xml.etree.ElementTree as ET
+kind, value = sys.argv[1], sys.argv[2]
+try:
+    root = ET.fromstring(sys.stdin.read())
+except ET.ParseError:
+    sys.exit(1)
+for n in root.iter("node"):
+    if kind == "id":
+        ok = n.get("resource-id", "").endswith(":id/" + value)
+    else:
+        ok = value in (n.get("text"), n.get("content-desc"))
+    if ok:
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        sys.exit(0)
+sys.exit(1)
+' "$1" "$2"
+}
+
+tap() {
+    local xy
+    if xy=$(dump | find_node "$1" "$2"); then
+        adb shell input tap $xy
+        log "tap $1=$2 at $xy"
+        return 0
+    fi
+    log "MISSING $1=$2"
+    return 1
+}
+
+back() { adb shell input keyevent KEYCODE_BACK; sleep 1; }
+
+adb install -r -g "$APK" || { log "install failed"; exit 1; }
+adb shell pm clear "$PKG" >/dev/null 2>&1
+adb logcat -c
+
+# 1. Start page, light theme.
+adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
+shot 01_home_light 8
+
+# 2. Typing in the search box: suggestions panel.
+if tap id homeSearchCard || tap id etUrl; then
+    sleep 1
+    adb shell input text "wiki"
+    shot 02_omnibox_typing 3
+    back
+fi
+back
+
+# 3. A real page.
+adb shell am start -W -a android.intent.action.VIEW -d "https://en.wikipedia.org/wiki/Taj_Mahal" -n "$PKG/.MainActivity" >/dev/null
+shot 03_page_wikipedia 25
+adb shell input swipe 540 1700 540 700 400
+shot 04_page_scrolled 3
+adb shell input swipe 540 700 540 1900 300
+sleep 2
+
+# 4. Overflow menu.
+tap id btnMenu && shot 05_menu 2 && back
+
+# 5. Tab switcher.
+tap id btnTabs && shot 06_tabs 2 && back
+
+# 6. Settings, then dark theme.
+if tap id btnMenu && sleep 2 && tap text "Settings"; then
+    shot 07_settings 3
+    adb shell input swipe 540 1700 540 600 400
+    shot 08_settings_scrolled 2
+    adb shell input swipe 540 600 540 1900 300
+    sleep 1
+    if tap text "Dark"; then
+        shot 09_settings_dark 3
+    fi
+    back
+fi
+sleep 2
+shot 10_page_dark 2
+tap id btnHome && shot 11_home_dark 3
+tap id btnMenu && shot 12_menu_dark 2 && back
+
+adb logcat -d -t 3000 > "$OUT/logcat.txt" 2>/dev/null
+log "done"

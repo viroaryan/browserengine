@@ -39,7 +39,12 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"$buildStamp\"")
 
         ndk {
-            abiFilters.add("arm64-v8a")
+            // Phones are arm64. `-PnirvanaAbis=x86_64` builds for the x86_64 emulator
+            // (the CI screenshot job).
+            val abis = (project.findProperty("nirvanaAbis") as String?)
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: listOf("arm64-v8a")
+            abiFilters.addAll(abis)
         }
     }
 
