@@ -451,6 +451,10 @@ class MainActivity : AppCompatActivity() {
         btnBookmark = findViewById(R.id.btnBookmark)
         btnRefresh = findViewById(R.id.btnRefresh)
 
+        // Bar buttons dip slightly when pressed, so each tap is felt.
+        for (b in listOf<View>(btnBack, btnForward, btnHome, btnBookmark, btnRefresh, btnTabs, btnMenu, layoutShield)) {
+            Ui.pressScale(b, 0.86f)
+        }
         Ui.pressScale(homeSearchCard, 0.98f)
         Ui.pressScale(cardShieldStatus, 0.98f)
         Type.apply(tvHomeBrand, TextRole.DISPLAY)
@@ -2066,6 +2070,15 @@ class MainActivity : AppCompatActivity() {
         }
         val added = storage.toggleBookmark(tab.title, tab.url)
         updateTabUiState()
+        if (added) {
+            // The star pops as it fills.
+            btnBookmark.animate().cancel()
+            btnBookmark.scaleX = 0.6f
+            btnBookmark.scaleY = 0.6f
+            btnBookmark.animate().scaleX(1f).scaleY(1f).setDuration(320)
+                .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+            btnBookmark.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        }
         notice(if (added) "Bookmark saved" else "Bookmark removed")
     }
 
