@@ -221,6 +221,8 @@ pub struct NirvanaEngine {
     /// The `:hover` compounds of `stylesheets` (and the user-agent sheet), for the
     /// `sheets_gen` they were collected at.
     hover_selectors: Option<(u64, std::rc::Rc<nirvana_style::hover_dependence::HoverSelectors>)>,
+    /// Frames painted only in the rows their display list changed (see `nirvana_gfx::damage`).
+    partial_frames: u64,
     external_stylesheets: Vec<StyleSheet>,
     /// What a script's `getAnimations()` needs to bring styles up to date first.
     style_flush: std::rc::Rc<std::cell::RefCell<StyleFlush>>,
@@ -617,6 +619,7 @@ impl NirvanaEngine {
             dom: None,
             stylesheets: std::rc::Rc::new(Vec::new()),
             hover_selectors: None,
+            partial_frames: 0,
             external_stylesheets: Vec::new(),
             style_flush: std::rc::Rc::new(std::cell::RefCell::new(StyleFlush::default())),
             sync_layout: std::rc::Rc::new(std::cell::RefCell::new(crate::sync_layout::SyncLayoutState::default())),
@@ -3657,8 +3660,30 @@ impl NirvanaEngine {
                 && self.last_blit_scroll_px == Some(scroll_px)
                 && self.canvas_paint_params == Some((s.to_bits(), base_color, nirvana_font::font_generation()))
                 && self.display_list.as_deref() == Some(&list);
+            // The canvas shows the previous list at this scroll position and scale: only
+            // the rows the change touches need painting (a `:hover` colour, a caret).
+            let damaged_rows = if !canvas_current
+                && !fresh_canvas
+                && !self.framebuffer_dirty
+                && !self.gpu.enabled()
+                && self.last_blit_scroll_px == Some(scroll_px)
+                && self.canvas_paint_params == Some((s.to_bits(), base_color, nirvana_font::font_generation()))
+                && scroll_px.0 == 0
+            {
+                self.display_list
+                    .as_deref()
+                    .and_then(|old| nirvana_gfx::damage::changed_rows(old, &list, self.scroll_y, s, self.height))
+            } else {
+                None
+            };
             if canvas_current {
                 self.unchanged_frames += 1;
+            } else if let Some(rows) = damaged_rows {
+                for (y0, y1) in rows {
+                    self.canvas.clear_band_with_color(y0, y1, base_color);
+                    self.canvas.render_display_list_band_with_scale(&list, -self.scroll_x, -self.scroll_y, s, y0, y1);
+                }
+                self.partial_frames += 1;
             } else if self.gpu.has_surface() {
                 // Direct surface presentation happens via `present_surface` without CPU readback.
                 self.framebuffer_dirty = true;
@@ -4549,6 +4574,11 @@ impl NirvanaEngine {
 
     /// How many frames so far found their display list already on the canvas and painted
     /// nothing (see `render_frame`).
+    /// Frames painted only in the rows their display list changed.
+    pub fn partial_frames(&self) -> u64 {
+        self.partial_frames
+    }
+
     pub fn unchanged_frames(&self) -> u64 {
         self.unchanged_frames
     }

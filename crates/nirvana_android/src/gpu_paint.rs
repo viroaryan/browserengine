@@ -52,6 +52,11 @@ impl GpuPainter {
         }
     }
 
+    /// Whether GPU painting is switched on (it may still fall back to the CPU per frame).
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Whether a Vulkan window swapchain is attached for direct zero-readback presentation.
     pub fn has_surface(&self) -> bool {
         self.enabled && self.surface_attached

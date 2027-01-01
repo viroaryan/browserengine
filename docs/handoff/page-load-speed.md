@@ -387,6 +387,25 @@ and repainted (news: style 4, layout 3, raster 8 ms) for what is usually a colou
 underline change on one element. Restyling only the flipped elements and their
 dependants, and repainting only what changed, would cover news and shop.
 
+## Round 16 (Jan 1): after a tap, repaint only the rows whose paint changed
+
+When a `:hover` rule does apply, the restyle and relayout are real, but the frame was
+then painted in full for what is usually a colour or an underline on one element.
+`nirvana_gfx::damage::changed_rows` compares the new display list with the one on screen
+by their common first and last commands; the commands in between (old and new) give the
+vertical reach of the change in CSS px (rect, text baseline +2/-1 font sizes, shadow
+blur and spread), mapped to device rows. `render_frame` repaints just those rows (clear
++ band render of the whole list, as the scroll path does) when the canvas shows the old
+list at the same scroll and scale and the GPU is off. It gives up (full repaint) when the
+change is inside or around a transform, layer, fixed or sticky region, when the changed
+run has unbalanced clips, when any backdrop filter is in the list, or when the rows are
+two thirds of the screen or more.
+
+Result (`tap_bench`, median of 3 interleaved runs): shop 17.9 -> 15.6 ms. news, docs and
+feed unchanged: their hover changes mostly sit in the sticky header, where this gives up.
+Tests: partial_repaint_test.rs (3; a frame that differs from a full repaint fails, and a
+text reach cut to a fifth fails all three).
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
