@@ -1746,9 +1746,15 @@
     if (t === 'dialog' || (t === 'video' || t === 'audio') && el.hasAttribute('controls')) return true;
     return false;
   }
+  // Events the browser fires itself (focus changes, a form's submit, a checkbox's
+  // input/change) are trusted, even when a script call started them.
+  function trusted(e) {
+    e.isTrusted = true;
+    return e;
+  }
   function focusEvent(type, bubbles, related) {
     var E = g.FocusEvent || g.Event;
-    return new E(type, { bubbles: bubbles, composed: true, relatedTarget: related || null });
+    return trusted(new E(type, { bubbles: bubbles, composed: true, relatedTarget: related || null }));
   }
   function moveFocus(to) {
     var from = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
@@ -1831,8 +1837,8 @@
       var type = String(el.type).toLowerCase();
       if (checkable(el)) {
         if (pre && pre.changed) {
-          el.dispatchEvent(new g.Event('input', { bubbles: true, composed: true }));
-          el.dispatchEvent(new g.Event('change', { bubbles: true }));
+          el.dispatchEvent(trusted(new g.Event('input', { bubbles: true, composed: true })));
+          el.dispatchEvent(trusted(new g.Event('change', { bubbles: true })));
         }
       } else if (type === 'file') {
         requestFileChooser(el);
@@ -2287,6 +2293,83 @@
     })).toString();
     g.location.assign(url.href);
   }
+  // Typing from the on-screen keyboard. The engine calls these around each edit it makes
+  // to the focused field: `keydown` (an IME's key, 229 "Unidentified", as Chrome on
+  // Android sends), a cancelable `beforeinput`, then after the edit `input` and `keyup`.
+  function userKey(type, key, code, keyCode) {
+    var e = new g.KeyboardEvent(type, { key: key, code: code, keyCode: keyCode, charCode: type === 'keypress' ? keyCode : 0, bubbles: true, cancelable: true, composed: true });
+    e.isTrusted = true;
+    return e;
+  }
+  function userInput(type, inputType, data) {
+    var e = new g.InputEvent(type, { inputType: inputType, data: data, bubbles: true, cancelable: type === 'beforeinput', composed: true });
+    e.isTrusted = true;
+    return e;
+  }
+  // A focus change the user made (a tap, the keyboard closing). A text field left with a
+  // value other than the one it had when it took focus gets `change` first (HTML
+  // §4.10.5.5: the user commits the value when the control loses focus).
+  var committed = { el: null, value: null };
+  function textControl(el) {
+    if (!el) return false;
+    if (el.localName === 'textarea') return true;
+    return el.localName === 'input' && !/^(checkbox|radio|file|button|submit|reset|image|hidden|range|color)$/.test(String(el.type).toLowerCase());
+  }
+  function commitValue(el) {
+    if (el && el === committed.el && textControl(el) && el.value !== committed.value) {
+      committed.value = el.value;
+      var e = new g.Event('change', { bubbles: true });
+      e.isTrusted = true;
+      el.dispatchEvent(e);
+    }
+  }
+  g.__nirvanaUserFocus = function (to) {
+    var from = typeof g.__nirvanaFocused === 'function' ? g.__nirvanaFocused() : null;
+    if (from === to) return;
+    commitValue(from);
+    moveFocus(to);
+    committed.el = to;
+    committed.value = textControl(to) ? to.value : null;
+  };
+  g.__nirvanaBeforeUserEdit = function (el, inputType, data) {
+    el.dispatchEvent(userKey('keydown', 'Unidentified', '', 229));
+    return el.dispatchEvent(userInput('beforeinput', inputType, data));
+  };
+  g.__nirvanaAfterUserEdit = function (el, inputType, data) {
+    el.dispatchEvent(userInput('input', inputType, data));
+    el.dispatchEvent(userKey('keyup', 'Unidentified', '', 229));
+  };
+  // The keyboard's Enter / Go / Search key. In a single-line field it submits the form
+  // (HTML §4.10.21.2 implicit submission): a click on the form's default button, or,
+  // with no submit button, a submission when the field is the form's only one that
+  // blocks it. Returns "newline" for a textarea, "submit" when the form was submitted
+  // (or its button clicked), otherwise "none".
+  var blocksImplicit = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/;
+  g.__nirvanaUserEnter = function (el) {
+    var go = el.dispatchEvent(userKey('keydown', 'Enter', 'Enter', 13));
+    if (go) go = el.dispatchEvent(userKey('keypress', 'Enter', 'Enter', 13));
+    var result = 'none';
+    if (go && el.localName === 'textarea') {
+      result = 'newline';
+    } else if (go && el.localName === 'input' && el.form) {
+      // Enter commits the value, as leaving the field does.
+      commitValue(el);
+      var form = el.form, list = form.elements, button = null, blocking = 0;
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i], t = String(c.type || '').toLowerCase();
+        if (!button && ((c.localName === 'button' && t === 'submit') || (c.localName === 'input' && (t === 'submit' || t === 'image')))) button = c;
+        if (c.localName === 'input' && blocksImplicit.test(t)) blocking++;
+      }
+      if (button) {
+        if (!button.disabled) { button.click(); result = 'submit'; }
+      } else if (blocking === 1) {
+        form.requestSubmit();
+        result = 'submit';
+      }
+    }
+    el.dispatchEvent(userKey('keyup', 'Enter', 'Enter', 13));
+    return result;
+  };
   def(FormP, 'submit', function () { submitForm(this, null); });
   def(FormP, 'requestSubmit', function (submitter) {
     if (submitter != null && submitter.form !== this && !(submitter.closest && submitter.closest('form') === this)) {
@@ -2295,7 +2378,7 @@
     // Interactive validation first, unless the form or the submitter opts out.
     var skip = this.hasAttribute('novalidate') || (submitter && submitter.hasAttribute && submitter.hasAttribute('formnovalidate'));
     if (!skip && !checkForm(this, true)) return;
-    var ev = new g.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter || null });
+    var ev = trusted(new g.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter || null }));
     if (this.dispatchEvent(ev) !== false && !ev.defaultPrevented) submitForm(this, submitter || null);
   });
   // HTML "reset a form": a cancelable `reset` event, then every control goes back to its

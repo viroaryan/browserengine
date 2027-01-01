@@ -924,3 +924,36 @@ What was fake or unused, and what it is now:
   Devanagari font, which this machine lacks; CI installs one).
 - Left: links inside CSS transforms use their untransformed boxes; `<base href>` is not
   applied (the engine's link clicks don't apply it either).
+
+## Round 45: typing reaches the page, Enter submits, the right keyboard (Jan 1)
+- **Typing sent the page nothing.** `insert_text`/`delete_backward` changed the value
+  and repainted, with no `keydown`, `beforeinput`, `input`, `keyup`; a tap that focused
+  a field fired no `focus`/`blur`, and leaving a field never fired `change`. Search
+  suggestions, live filters, character counters, React/Vue controlled inputs and
+  validation-as-you-type did nothing (`browserengine-shots/round45-typing-before-after.png`).
+- Now (`engine.rs` `edit_insert`, `delete_backward`, `focus`, `blur`, `press_enter`; prelude
+  `__nirvanaBeforeUserEdit`/`__nirvanaAfterUserEdit`/`__nirvanaUserFocus`/`__nirvanaUserEnter`):
+  keydown (229 "Unidentified", as Chrome on Android sends for IME input), cancelable
+  `beforeinput` (cancelling stops the edit), the edit, `input` (with `inputType`/`data`),
+  keyup; a focus change the user makes fires `change` (when the value changed since
+  focus) then blur/focusout/focus/focusin. Typing over a selection replaces it;
+  `maxlength` caps typing. New runtime call `call_global_with_node_and_strings`.
+- **Enter/Go/Search only closed the keyboard.** `press_enter` sends keydown/keypress
+  Enter; unless cancelled, a textarea gets a new line (`insertLineBreak`) and a
+  single-line field does implicit submission (HTML §4.10.21.2: click the default
+  button, or submit when it is the form's only blocking field), committing `change`
+  first. JNI `nativePressEnter`.
+- **Every field got the same plain-text keyboard** (suggestions on, learning on, even for
+  passwords). `focused_input_info` (JNI `nativeFocusedInputInfo`) gives type, inputmode,
+  enterkeyhint, multiline and form; Kotlin `KeyboardSpec` maps it: number/tel/email/url
+  layouts, password with no learning, `inputmode` overrides, Enter labelled Search/Go/
+  Done/Send (`enterkeyhint`), new line in textareas. `NirvanaView` restarts input on each
+  field tap, and Enter as a key event or a "\n" commit goes to `press_enter`.
+- Spec fix in the prelude: events the browser fires itself (focus changes, `submit`
+  from `requestSubmit`, a checkbox's input/change) are now `isTrusted`.
+- Tests: `nirvana_android/tests/typing_events_test.rs` (7), Kotlin `KeyboardSpecTest` (3).
+  Rust suite 4032 pass, 1 known (missing Devanagari font locally); Kotlin compile, unit
+  tests and lint pass on CI (wip/deadcode-round-45).
+- Left: `enterkeyhint=next/previous` (focus the next field) is not supported and shows
+  Go/Done; composition (`setComposingText`) is still not shown as it is typed (only
+  committed text reaches the field), and `inputmode=none` still shows a keyboard.

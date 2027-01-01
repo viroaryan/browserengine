@@ -838,6 +838,8 @@ class NirvanaView @JvmOverloads constructor(
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                 if (isInputFocused) {
                     requestFocus()
+                    // Another field may want another keyboard (numbers, email, password).
+                    imm?.restartInput(this@NirvanaView)
                     imm?.showSoftInput(this@NirvanaView, 0) // explicit: the user tapped a field
                 } else {
                     requestFocus()
@@ -968,11 +970,21 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? {
-        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_NORMAL
-        outAttrs.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        // The keyboard the focused field asks for: its layout (numbers, email, password...)
+        // and the label of its Enter key.
+        val info = synchronized(engineLock) { _engine?.focusedInputInfo }
+        val keyboard = keyboardFor(info)
+        outAttrs.inputType = keyboard.inputType
+        outAttrs.imeOptions = keyboard.imeOptions
+        val multiline = (keyboard.inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
 
         return object : android.view.inputmethod.BaseInputConnection(this, true) {
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                // Some keyboards type Enter as a new-line character.
+                if (text?.toString() == "\n") {
+                    pressEnterKey(android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED, multiline)
+                    return true
+                }
                 if (!text.isNullOrEmpty()) {
                     synchronized(engineLock) {
                         val eng = _engine ?: return false
@@ -997,18 +1009,18 @@ class NirvanaView @JvmOverloads constructor(
             }
 
             override fun performEditorAction(editorAction: Int): Boolean {
-                synchronized(engineLock) {
-                    val eng = _engine ?: return false
-                    eng.blur()
-                    drawFrameLocked(eng)
-                }
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-                imm?.hideSoftInputFromWindow(windowToken, 0)
+                pressEnterKey(editorAction, multiline)
                 return true
             }
 
             override fun sendKeyEvent(event: android.view.KeyEvent): Boolean {
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    if (event.keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+                        event.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                    ) {
+                        pressEnterKey(android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED, multiline)
+                        return true
+                    }
                     if (event.keyCode == android.view.KeyEvent.KEYCODE_DEL) {
                         synchronized(engineLock) {
                             val eng = _engine ?: return false
@@ -1028,6 +1040,42 @@ class NirvanaView @JvmOverloads constructor(
                 }
                 return super.sendKeyEvent(event)
             }
+        }
+    }
+
+    private fun keyboardFor(info: String?): KeyboardSpec.Keyboard {
+        val json = try {
+            if (info == null) null else org.json.JSONObject(info)
+        } catch (_: org.json.JSONException) {
+            null
+        }
+        return KeyboardSpec.of(
+            type = json?.optString("type").orEmpty(),
+            inputMode = json?.optString("inputmode").orEmpty(),
+            enterKeyHint = json?.optString("enterkeyhint").orEmpty(),
+            multiline = json?.optBoolean("multiline") == true,
+            inForm = json?.optBoolean("in_form") == true,
+        )
+    }
+
+    /**
+     * The keyboard's Enter key or action button: the page gets Enter (a new line in a
+     * textarea, a form submission in a field). The keyboard closes when the form was
+     * submitted, and on Done, which also leaves the field.
+     */
+    private fun pressEnterKey(editorAction: Int, multiline: Boolean) {
+        val done = editorAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        val submitted = synchronized(engineLock) {
+            val eng = _engine ?: return
+            val sent = eng.pressEnter()
+            if (done && !multiline) eng.blur()
+            drawFrameLocked(eng)
+            sent
+        }
+        nudgeLoop()
+        if (submitted || (done && !multiline)) {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.hideSoftInputFromWindow(windowToken, 0)
         }
     }
 

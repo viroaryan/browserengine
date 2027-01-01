@@ -354,6 +354,28 @@ class NirvanaEngine internal constructor(
             return nativeGetFocusedBounds(nativePtr)
         }
 
+    /**
+     * What the focused text field asks of the on-screen keyboard, as JSON
+     * (`{"tag","type","inputmode","enterkeyhint","autocomplete","multiline","in_form"}`),
+     * or null when no text field has focus (see [KeyboardSpec]).
+     */
+    val focusedInputInfo: String?
+        @Synchronized get() {
+            checkOpen()
+            return nativeFocusedInputInfo(nativePtr)
+        }
+
+    /**
+     * The keyboard's Enter, Go or Search key in the focused field: a new line in a
+     * textarea, otherwise the page's key events and its form's submission. True when a
+     * form was submitted.
+     */
+    @Synchronized
+    fun pressEnter(): Boolean {
+        checkOpen()
+        return nativePressEnter(nativePtr)
+    }
+
     /** Removes focus from any focused element. */
     @Synchronized
     fun blur() {
@@ -821,6 +843,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeDeleteBackward(enginePtr: Long)
     private external fun nativeGetFocusedText(enginePtr: Long): String?
     private external fun nativeGetFocusedBounds(enginePtr: Long): FloatArray?
+    private external fun nativeFocusedInputInfo(enginePtr: Long): String?
+    private external fun nativePressEnter(enginePtr: Long): Boolean
     private external fun nativeBlur(enginePtr: Long)
     private external fun nativeNavigate(enginePtr: Long, url: String): Boolean
     private external fun nativeGetCurrentUrl(enginePtr: Long): String?

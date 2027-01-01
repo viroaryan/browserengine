@@ -812,6 +812,38 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetFo
     result.unwrap_or(std::ptr::null_mut())
 }
 
+/// What the focused text field asks of the on-screen keyboard, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusedInputInfo(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match with_engine(engine_ptr, NirvanaEngine::focused_input_info).flatten() {
+            Some(t) => match env.new_string(t) {
+                Ok(js) => js.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            },
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The keyboard's Enter key in the focused field; true when it submitted a form.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativePressEnter(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, NirvanaEngine::press_enter).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
 /// Returns the screen bounds [x, y, width, height] of the currently focused element.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetFocusedBounds(
