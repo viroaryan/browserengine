@@ -240,3 +240,7 @@ path = "fuzz_targets/a11y_forms.rs"
 test = false
 doc = false
 bench = false
+
+# The AV1 decoder as the engine builds it (third_party/README.md), so fuzzing covers its fixes.
+[patch.crates-io]
+sqzer-rav1d = { path = "../third_party/sqzer-rav1d" }

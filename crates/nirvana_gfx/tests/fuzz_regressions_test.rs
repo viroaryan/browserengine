@@ -37,3 +37,10 @@ fn lossy_webp_with_huge_coefficients_decodes_without_overflow() {
     let bytes = std::fs::read(format!("{DIR}/webp_vp8_huge_coeffs.webp")).unwrap();
     let _ = nirvana_gfx::image::decode_image_with_animation(&bytes);
 }
+
+#[test]
+fn avif_whose_frame_fails_before_its_header_is_an_error_not_a_panic() {
+    // rav1d's frame error path read the frame header, which a damaged frame never got.
+    let bytes = std::fs::read(format!("{DIR}/avif_frame_error_without_header.avif")).unwrap();
+    let _ = nirvana_gfx::image::decode_image_with_animation(&bytes);
+}

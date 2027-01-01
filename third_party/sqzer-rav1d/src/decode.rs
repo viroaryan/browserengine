@@ -4898,7 +4898,9 @@ pub fn rav1d_submit_frame(c: &Rav1dContext, state: &mut Rav1dState) -> Rav1dResu
     ) {
         fc.task_thread.error.store(1, Ordering::Relaxed);
         let _ = mem::take(&mut *fc.in_cdf.try_write().unwrap());
-        if f.frame_hdr.as_ref().unwrap().refresh_context != 0 {
+        // A frame can fail before its header is parsed (damaged data); then there is no
+        // refresh_context to honour. (Upstream unwrapped here and panicked.)
+        if f.frame_hdr.as_ref().is_some_and(|h| h.refresh_context != 0) {
             let _ = mem::take(&mut f.out_cdf);
         }
         for i in 0..7 {

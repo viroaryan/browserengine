@@ -23,6 +23,7 @@ pub struct PlacedGlyph {
 
 fn pick_face<'a>(
     primary: &'a Arc<FontFace>,
+    siblings: &'a [Arc<FontFace>],
     fallback: &'a [Arc<FontFace>],
     c: char,
 ) -> &'a Arc<FontFace> {
@@ -35,7 +36,8 @@ fn pick_face<'a>(
     if primary.font.has_glyph(c) {
         return primary;
     }
-    for face in fallback {
+    // The family's other unicode-range subsets come before the system fallback.
+    for face in siblings.iter().chain(fallback) {
         if face.font.has_glyph(c) {
             return face;
         }
@@ -157,6 +159,7 @@ fn build_visual_bidi_runs(text: &str, base_rtl: bool) -> Vec<(String, bool)> {
 /// Splits a directional run into maximal contiguous spans sharing the same resolved `FontFace`.
 fn segment_by_face<'a>(
     primary: &'a Arc<FontFace>,
+    siblings: &'a [Arc<FontFace>],
     fallback: &'a [Arc<FontFace>],
     text: &str,
 ) -> Vec<(Arc<FontFace>, String)> {
@@ -169,7 +172,7 @@ fn segment_by_face<'a>(
         let ch = if c == '\u{00A0}' { ' ' } else { c };
         // A text-style symbol followed by VS16 (❤️, ☀️) asks for the emoji font.
         let emoji_face = if chars.peek() == Some(&'\u{FE0F}') && !primary.font.has_color() {
-            fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(ch))
+            siblings.iter().chain(fallback).find(|f| f.font.has_color() && f.font.has_glyph(ch))
         } else {
             None
         };
@@ -184,11 +187,14 @@ fn segment_by_face<'a>(
             prev_face.clone()
         } else if (is_combining_or_joiner(ch) || ch == ' ')
             && let Some((prev_face, _)) = spans.last()
+            // Not a space after an emoji: an emoji font's space is as wide as an emoji
+            // (Noto Color Emoji: 1.25em), which spread "😀 😍" three times wider than Chrome.
+            && !(ch == ' ' && prev_face.font.has_color() && primary.font.has_glyph(' '))
             && (ch == '\u{200C}' || ch == '\u{200D}' || prev_face.font.has_glyph(ch))
         {
             prev_face.clone()
         } else {
-            let picked = pick_face(primary, fallback, ch);
+            let picked = pick_face(primary, siblings, fallback, ch);
             if is_private_use(ch) && !picked.font.has_glyph(ch) {
                 continue;
             }
@@ -239,7 +245,11 @@ pub fn measure_run_directed(
 
     // Fast path for plain ASCII LTR: exact table advance + TrueType kerning in nanoseconds
     // (skipped when a subset/icon webfont lacks glyphs so per-character fallback rescues ASCII).
-    if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
+    if !base_rtl
+        && is_plain_ascii(text)
+        && resolved.face.font.covers_plain_ascii(text)
+        && !resolved.face.font.ligates_ascii(text)
+    {
         let mut width = resolved.face.font.ascii_run_width(text, font_size);
         let count = text.len();
         if count > 1 && letter_spacing.abs() > 0.0001 {
@@ -251,17 +261,18 @@ pub fn measure_run_directed(
     let mut reg = registry();
     reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
+    let siblings = reg.subset_siblings(&resolved.face);
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut total_width = 0.0f32;
     let mut glyph_count = 0usize;
 
     for (run_text, is_rtl) in visual_runs {
-        let mut segments = segment_by_face(&resolved.face, fallback, &run_text);
+        let mut segments = segment_by_face(&resolved.face, &siblings, fallback, &run_text);
         if is_rtl {
             segments.reverse();
         }
         for (face, seg) in segments {
-            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() {
+            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() && !face.font.ligates_ascii(&seg) {
                 total_width += face.font.ascii_run_width(&seg, font_size);
                 glyph_count += seg.len();
             } else if let Some(glyphs) = face.font.shaped_glyphs(&seg, is_rtl) {
@@ -323,7 +334,11 @@ pub fn rasterize_run_directed(
         return Vec::new();
     }
 
-    if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
+    if !base_rtl
+        && is_plain_ascii(text)
+        && resolved.face.font.covers_plain_ascii(text)
+        && !resolved.face.font.ligates_ascii(text)
+    {
         let face = &resolved.face;
         let inner = face.font.inner();
         let mut out = Vec::with_capacity(text.len());
@@ -353,17 +368,18 @@ pub fn rasterize_run_directed(
     let mut reg = registry();
     reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
+    let siblings = reg.subset_siblings(&resolved.face);
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut out = Vec::with_capacity(text.chars().count());
     let mut cursor = 0.0f32;
 
     for (run_text, is_rtl) in visual_runs {
-        let mut segments = segment_by_face(&resolved.face, fallback, &run_text);
+        let mut segments = segment_by_face(&resolved.face, &siblings, fallback, &run_text);
         if is_rtl {
             segments.reverse();
         }
         for (face, seg) in segments {
-            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() {
+            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() && !face.font.ligates_ascii(&seg) {
                 let inner = face.font.inner();
                 let mut prev: Option<char> = None;
                 for ch in seg.chars() {
@@ -426,7 +442,8 @@ pub fn font_for_char(resolved: &ResolvedFont, c: char) -> Arc<FontFace> {
     let mut buf = [0u8; 4];
     guard.ensure_script_fallbacks(c.encode_utf8(&mut buf));
     let fallback = guard.glyph_fallback_chain();
-    pick_face(&resolved.face, fallback, c).clone()
+    let siblings = guard.subset_siblings(&resolved.face);
+    pick_face(&resolved.face, &siblings, fallback, c).clone()
 }
 
 /// The font-relative lengths of CSS Values 4 §6.1.1 at `font_size`, in px, for the face
@@ -489,7 +506,8 @@ pub fn text_path(resolved: &ResolvedFont, text: &str, font_size: f32, letter_spa
         let mut reg = registry();
         reg.ensure_script_fallbacks(text);
         let fallback = reg.glyph_fallback_chain();
-        segment_by_face(&resolved.face, fallback, text)
+        let siblings = reg.subset_siblings(&resolved.face);
+        segment_by_face(&resolved.face, &siblings, fallback, text)
     };
     for (face, span) in &spans {
         let font = &face.font;

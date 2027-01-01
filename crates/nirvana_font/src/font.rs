@@ -119,6 +119,12 @@ pub struct Font {
     shaper: OnceLock<Option<Shaper>>,
     /// Whether each BMP character has a glyph, filled in as asked (see [`Font::has_glyph`]).
     coverage: OnceLock<Box<[AtomicU32]>>,
+    /// Pairs of printable ASCII characters that start a default-on GSUB ligature
+    /// (`liga`, `rlig`, `clig`): `pairs[a][b]` bit set when `a` followed by `b` may ligate.
+    /// `None` when no ligature starts with two ASCII characters. Icon fonts (Material Icons,
+    /// Material Symbols) draw each icon as the ligature of its name, so runs that may ligate
+    /// must be shaped, not drawn glyph by glyph.
+    ascii_ligatures: OnceLock<Option<Box<[u128; 95]>>>,
 }
 
 /// 65,536 characters at two bits each.
@@ -225,6 +231,7 @@ impl Font {
             shape_cache: Mutex::new(HashMap::new()),
             shaper: OnceLock::new(),
             coverage: OnceLock::new(),
+            ascii_ligatures: OnceLock::new(),
         })
     }
 
@@ -265,6 +272,20 @@ impl Font {
         }
         text.bytes()
             .all(|b| (0x20..0x7F).contains(&b) && (self.ascii_mask & (1u128 << (b - 0x20))) != 0)
+    }
+
+    /// Whether shaping `text` with this face may form a ligature from two ASCII characters,
+    /// so the glyph-by-glyph ASCII fast paths would draw it wrong (an icon font's `home`
+    /// drawn as four letters instead of the house icon).
+    pub fn ligates_ascii(&self, text: &str) -> bool {
+        let Some(pairs) = self.ascii_ligatures.get_or_init(|| ascii_ligature_pairs(&self.raw_bytes, self.collection_index))
+        else {
+            return false;
+        };
+        text.as_bytes().windows(2).any(|w| {
+            let (a, b) = (w[0].wrapping_sub(0x20), w[1].wrapping_sub(0x20));
+            a < 95 && b < 95 && pairs[usize::from(a)] & (1u128 << b) != 0
+        })
     }
 
     /// Returns the raw TTF/OTF bytes backing this face (used by `rustybuzz` shaping).
@@ -645,6 +666,53 @@ fn name_table_is_sound(data: &[u8], collection_index: u32) -> bool {
     }
     let units = b.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c));
     char::decode_utf16(units).all(|r| r.is_ok())
+}
+
+/// Reads the face's default-on ligature lookups (`liga`, `rlig`, `clig`) and records every
+/// pair of printable ASCII characters a ligature starts with (see `Font::ligates_ascii`).
+fn ascii_ligature_pairs(bytes: &[u8], index: u32) -> Option<Box<[u128; 95]>> {
+    use ttf_parser::gsub::SubstitutionSubtable;
+    let face = ttf_parser::Face::parse(bytes, index).ok()?;
+    let gsub = face.tables().gsub?;
+    let wanted = [b"liga", b"rlig", b"clig"].map(ttf_parser::Tag::from_bytes);
+    let mut lookups: Vec<u16> = Vec::new();
+    for feature in gsub.features {
+        if wanted.contains(&feature.tag) {
+            lookups.extend(feature.lookup_indices);
+        }
+    }
+    if lookups.is_empty() {
+        return None;
+    }
+    // Glyph of each printable ASCII character (0 = none), and back.
+    let glyphs: Vec<u16> = (0x20u8..0x7F).map(|b| face.glyph_index(char::from(b)).map_or(0, |g| g.0)).collect();
+    // Every character drawn by glyph `g` (Material Symbols draws `O` and `o` with one glyph).
+    let chars_of = |g: u16| {
+        glyphs.iter().enumerate().filter(|&(_, &x)| x == g && g != 0).fold(0u128, |m, (i, _)| m | 1u128 << i)
+    };
+    let mut pairs = Box::new([0u128; 95]);
+    let mut any = false;
+    lookups.sort_unstable();
+    lookups.dedup();
+    for li in lookups {
+        let Some(lookup) = gsub.lookups.get(li) else { continue };
+        for sub in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+            let SubstitutionSubtable::Ligature(lig) = sub else { continue };
+            for (a, &ga) in glyphs.iter().enumerate() {
+                if ga == 0 {
+                    continue;
+                }
+                let Some(set_index) = lig.coverage.get(ttf_parser::GlyphId(ga)) else { continue };
+                let Some(set) = lig.ligature_sets.get(set_index) else { continue };
+                for l in set {
+                    let next = l.components.get(0).map_or(0, |g| chars_of(g.0));
+                    pairs[a] |= next;
+                    any |= next != 0;
+                }
+            }
+        }
+    }
+    any.then_some(pairs)
 }
 
 #[cfg(test)]

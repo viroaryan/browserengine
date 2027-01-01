@@ -1,0 +1,52 @@
+//! Web fonts as real sites use them: icon fonts that draw an icon as the ligature of its
+//! name, families split into `unicode-range` files, and emoji next to text.
+
+use nirvana_font::{measure_run, rasterize_run, register_web_font, registry::resolve_font};
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/webfonts");
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{DIR}/{name}")).unwrap()
+}
+
+#[test]
+fn icon_font_ligature_draws_one_icon_not_the_letters() {
+    assert!(register_web_font("Test Material Icons", 400, false, &fixture("material_icons_home.woff2")));
+    let r = resolve_font(&["Test Material Icons".to_string()], 400, false);
+    assert!(r.face.font.ligates_ascii("home"));
+    let glyphs = rasterize_run(&r, "home", 24.0, 0.0);
+    assert_eq!(glyphs.len(), 1, "`home` is the house icon, one glyph");
+    assert!(glyphs[0].bitmap.width > 10, "the icon has ink");
+    // Layout measures what is drawn: one 24px icon, not four letters.
+    assert!((measure_run(&r, "home", 24.0, 0.0) - glyphs[0].advance).abs() < 0.01);
+    // Text that cannot ligate keeps the fast path.
+    assert!(!r.face.font.ligates_ascii("e h"));
+}
+
+#[test]
+fn every_unicode_range_subset_of_a_family_draws_its_own_characters() {
+    let family = "Test Lobster Subsets";
+    assert!(register_web_font(family, 400, false, &fixture("lobster_cyrillic_subset.woff2")));
+    assert!(register_web_font(family, 400, false, &fixture("lobster_latin_subset.woff2")));
+    let r = resolve_font(&[family.to_string()], 400, false);
+    assert!(r.face.font.has_glyph('H'), "the Latin subset is the face text resolves to");
+    let glyphs = rasterize_run(&r, "Hello Привет", 26.0, 0.0);
+    assert_eq!(glyphs.len(), 12);
+    for g in &glyphs {
+        assert_eq!(g.face.family, family, "every letter is drawn with the page's font, not a system fallback");
+    }
+}
+
+#[test]
+fn a_space_after_an_emoji_is_the_text_font_space() {
+    let r = resolve_font(&["sans-serif".to_string()], 400, false);
+    let emoji = nirvana_font::font_for_char(&r, '😀');
+    if !emoji.font.has_color() {
+        return; // no colour emoji font installed here
+    }
+    let glyphs = rasterize_run(&r, "😀 😍", 26.0, 0.0);
+    assert_eq!(glyphs.len(), 3);
+    assert_eq!(glyphs[1].face.family, r.face.family);
+    let space = measure_run(&r, " ", 26.0, 0.0);
+    assert!((glyphs[1].advance - space).abs() < 0.01);
+}

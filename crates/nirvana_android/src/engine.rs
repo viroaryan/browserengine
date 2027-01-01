@@ -9323,7 +9323,9 @@ fn fetch_web_fonts_from_sheets(
         .collect();
 
     let mut jobs: Vec<(String, u16, bool, Url)> = Vec::new();
-    let mut seen_faces: HashSet<(String, u16, bool)> = HashSet::new();
+    // (family, weight, italic, unicode-range)
+    type FaceKey = (String, u16, bool, Vec<(u32, u32)>);
+    let mut seen_faces: HashSet<FaceKey> = HashSet::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
     let mut aliases: Vec<(usize, String, u16, bool)> = Vec::new();
 
@@ -9356,7 +9358,9 @@ fn fetch_web_fonts_from_sheets(
             if jobs.len() >= MAX_WEB_FONTS {
                 break;
             }
-            let face_key = (ff.family.to_ascii_lowercase(), ff.weight, ff.italic);
+            // A face's `unicode-range` subsets (Google Fonts: latin, devanagari, ...; Noto
+            // Color Emoji: 11 files) are separate faces: each draws its own characters.
+            let face_key = (ff.family.to_ascii_lowercase(), ff.weight, ff.italic, ff.unicode_ranges.clone());
             if seen_faces.contains(&face_key) {
                 continue;
             }

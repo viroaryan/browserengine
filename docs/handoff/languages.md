@@ -416,6 +416,48 @@ run through the implicit-chain check and the per-script table. The chain only gr
 an 8 KB bitset (`fallbacks_done`) now skips repeats of BMP characters. Hindi test page
 layout 48 -> 44 ms, first paint about 64 ms.
 
+## Round 21 (Jan 1): icon fonts, emoji and Google Fonts subsets
+
+Checked with a test page built from the real files (Font Awesome 6 from npm, Material
+Icons, Material Symbols, Inter variable, Noto Color Emoji from Google Fonts and from
+fontsource), rendered with `nirvana-harness shot` at 412 px. Font Awesome and the Inter
+weights 300/400/600/800 were already right. Fixed:
+
+- **Icon fonts that draw an icon as the ligature of its name** (Material Icons,
+  Material Symbols: `<span class=material-icons>home</span>`). The plain-ASCII fast
+  paths in `run.rs` (measure and rasterize) drew glyph by glyph, so Material Icons showed
+  blank space and Material Symbols the words in capitals. `Font::ligates_ascii` reads the
+  face's `liga`/`rlig`/`clig` lookups once (`ascii_ligature_pairs`: every ASCII pair a
+  ligature starts with) and the fast paths step aside when a run contains such a pair.
+  Material Symbols maps `O` and `o` to one glyph, so the pair table keeps every character
+  of a component glyph. Text fonts with `fi`/`ff`/`tt` ligatures (Geist in the news corpus
+  page) now get them too, as in Chrome: news first-paint layout 3.7 -> 5.9 ms, the other
+  corpus pages unchanged.
+- **`unicode-range` subsets.** Google Fonts serves a family as several files (latin,
+  latin-ext, cyrillic, devanagari; Noto Color Emoji as 11). `fetch_web_fonts_from_sheets`
+  deduplicated by (family, weight, style) and `register_dynamic_face` kept one face per
+  style, so only one file was used: Tiro Devanagari Hindi drew Hindi as boxes, Lobster drew
+  Russian in a system font, and of the 11 emoji files one was used. Now every subset the
+  page's characters need is fetched (dedup key includes the ranges), all are registered
+  (Latin one first), and `FontRegistry::subset_siblings` gives `pick_face` the others
+  before the system fallback chain. `HAS_SUBSETS` keeps the lookup off until a family has
+  two files.
+- **The system fallback chain took page web fonts.** `ensure_script_fallbacks` and the
+  implicit chain resolved families through `resolve_in_family`, which looks at web fonts
+  first, so a page's one-subset "Noto Color Emoji" became the global emoji fallback (for
+  later pages too) and emoji turned into boxes. They now use `resolve_installed`.
+- **A space after an emoji** stayed in the emoji face, whose space is 1.25 em wide, so
+  `😀 😍` was three times wider than in Chrome. It now uses the text font's space.
+
+Not changed: SVG-in-OpenType emoji fonts (fontsource's Noto Color Emoji) draw their
+monochrome outlines, which is what Chrome does too (Chrome has no OpenType SVG).
+
+Tests: `crates/nirvana_font/tests/webfont_subsets_test.rs` with small subsets of
+Material Icons and Lobster in `tests/fixtures/webfonts/` (licences in its README).
+
+Also in this round: the `image_decode` fuzzer found a panic in the AV1 decoder on damaged
+AVIF files (`third_party/README.md`); fixed, with a regression test.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

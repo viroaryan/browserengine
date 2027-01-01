@@ -467,6 +467,13 @@ impl FontRegistry {
         {
             return Self::pick(&faces, weight, italic).map(|r| self.instantiate(r, weight));
         }
+        self.resolve_installed(key, weight, italic)
+    }
+
+    /// Like `resolve_in_family`, but only among installed faces. The fallback chain is
+    /// global and outlives the page, so a page's web font (one subset of a family named
+    /// like a system font, such as Google's "Noto Color Emoji") must never join it.
+    fn resolve_installed(&self, key: &str, weight: u16, italic: bool) -> Option<ResolvedFont> {
         let metas = self.folder_meta(key)?;
         let idx = Self::pick_index(metas.iter().map(|m| (m.weight, m.italic)), weight, italic)?;
         let chosen = &metas[idx];
@@ -725,7 +732,7 @@ impl FontRegistry {
                 let c = if c == '\u{FE0F}' { '\u{2764}' } else { c };
                 for family in families.iter() {
                     let key = normalize_family(family);
-                    if let Some(resolved) = self.resolve_in_family(&key, 400, false)
+                    if let Some(resolved) = self.resolve_installed(&key, 400, false)
                         && resolved.face.font.has_glyph(c)
                         && (!emoji || resolved.face.font.has_color())
                     {
@@ -744,7 +751,7 @@ impl FontRegistry {
     fn ensure_implicit_covers(&mut self, c: char) {
         while !self.implicit_pending.is_empty() && !self.fallback.iter().any(|f| f.font.has_glyph(c)) {
             let Some(key) = self.implicit_pending.pop_front() else { break };
-            if let Some(resolved) = self.resolve_in_family(&key, 400, false) {
+            if let Some(resolved) = self.resolve_installed(&key, 400, false) {
                 self.fallback.insert(self.implicit_loaded, resolved.face);
                 self.implicit_loaded += 1;
             }
@@ -758,7 +765,7 @@ impl FontRegistry {
         ];
         let mut rest = CHAIN.iter().map(|f| normalize_family(f));
         for key in rest.by_ref() {
-            if let Some(resolved) = self.resolve_in_family(&key, 400, false) {
+            if let Some(resolved) = self.resolve_installed(&key, 400, false) {
                 self.fallback.push(resolved.face);
                 self.implicit_loaded = 1;
                 break;
@@ -803,15 +810,20 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     let reg = registry();
     if let Ok(mut map) = reg.loaded.lock() {
         let entry = map.entry(normalized_key.to_string()).or_default();
-        if let Some(existing) = entry
-            .iter_mut()
-            .find(|f| f.weight == face.weight && f.italic == face.italic)
-        {
-            // If an earlier subset (e.g. Cyrillic) lacked Basic Latin and a Latin subset arrives,
-            // prefer the Latin-capable face as primary.
-            if !existing.font.has_glyph('a') && face.font.has_glyph('a') {
-                *existing = face;
+        let same_style = |f: &Arc<FontFace>| f.weight == face.weight && f.italic == face.italic;
+        if entry.iter().any(|f| same_style(f) && f.font.sfnt_data().0 == face.font.sfnt_data().0) {
+            // The same file again (listed twice, or under two family names).
+        } else if let Some(at) = entry.iter().position(same_style) {
+            // Another `unicode-range` subset of a face we have (Google Fonts serves a family
+            // as latin, latin-ext, cyrillic, devanagari, ... files; Noto Color Emoji as 11).
+            // Keep every subset: the first is the one text resolves to, the rest draw the
+            // characters it lacks (see `subset_siblings`). A Latin subset goes first.
+            if !entry[at].font.has_glyph('a') && face.font.has_glyph('a') {
+                entry.insert(at, face);
+            } else {
+                entry.insert(at + 1, face);
             }
+            HAS_SUBSETS.store(true, std::sync::atomic::Ordering::Release);
         } else {
             entry.push(face);
             entry.sort_by_key(|f| f.weight);
@@ -819,6 +831,32 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     }
     // Bumped after the face is in, so a reader that sees the new value also sees the face.
     FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Set once a web font family has more than one `unicode-range` subset registered.
+static HAS_SUBSETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl FontRegistry {
+    /// The other `unicode-range` subsets of the web font `face` was resolved from: faces
+    /// registered under the same family, style and weight, drawn with when `face` lacks a
+    /// character (before the system fallback chain, as CSS Fonts 4 §4.5 matches a family's
+    /// whole face set). Empty for installed faces and for web fonts of a single file.
+    pub fn subset_siblings(&self, face: &FontFace) -> Vec<Arc<FontFace>> {
+        if face.path.is_some() || !HAS_SUBSETS.load(std::sync::atomic::Ordering::Acquire) {
+            return Vec::new();
+        }
+        let Some(faces) = self.loaded.lock().ok().and_then(|m| m.get(&normalize_family(&face.family)).cloned()) else {
+            return Vec::new();
+        };
+        let bytes = face.font.sfnt_data().0;
+        // The registered weight nearest the face's (an instance of a variable font carries
+        // the weight asked for, not the registered one).
+        let pool = || faces.iter().filter(|f| f.italic == face.italic);
+        let Some(weight) = pool().map(|f| f.weight).min_by_key(|w| (i32::from(*w) - i32::from(face.weight)).abs()) else {
+            return Vec::new();
+        };
+        pool().filter(|f| f.weight == weight && !Arc::ptr_eq(f.font.sfnt_data().0, bytes)).cloned().collect()
+    }
 }
 
 /// Puts `face` in the registry, replacing a face already there with the same family,
