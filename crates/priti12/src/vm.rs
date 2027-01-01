@@ -949,7 +949,7 @@ impl Vm {
     }
 
     pub(crate) fn eval_v(&mut self, src: &str) -> Result<Val, String> {
-        let code = Self::precompile_script(src, self.script_name.as_deref())?;
+        let code = compile_script_cached(src, self.script_name.as_deref())?;
         self.eval_code_v(code)
     }
 
@@ -13169,4 +13169,64 @@ fn loose_eq_fast(a: &Val, b: &Val) -> Option<bool> {
     let an = matches!(a, Val::Undefined | Val::Null);
     let bn = matches!(b, Val::Undefined | Val::Null);
     (an || bn).then_some(an && bn)
+}
+
+/// A compiled classic script kept by [`compile_script_cached`].
+struct CachedScript {
+    hash: u64,
+    name: Option<Rc<str>>,
+    source: Rc<str>,
+    code: Rc<FunctionCode>,
+}
+
+/// Scripts shorter than this compile in well under a millisecond; not worth keeping.
+const SCRIPT_CACHE_MIN_BYTES: usize = 2048;
+/// Source bytes the cache may hold (compiled code is a few times that, plus the bodies of
+/// the functions that ran, which every copy shares).
+const SCRIPT_CACHE_BUDGET_BYTES: usize = 6 << 20;
+const SCRIPT_CACHE_MAX_ENTRIES: usize = 48;
+
+/// Compiles a classic script, reusing an earlier compilation of the same source and name
+/// on this thread (a code cache): a site's bundles are the same on every page of it and on
+/// every reload, and parsing and compiling them was about half of a big page's script
+/// time. Each run gets a `fresh_copy` with inline caches of its own; the lazily compiled
+/// function bodies are shared. The least recently used entries go first.
+fn compile_script_cached(src: &str, name: Option<&str>) -> Result<Rc<FunctionCode>, String> {
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<CachedScript>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if src.len() < SCRIPT_CACHE_MIN_BYTES || src.len() > SCRIPT_CACHE_BUDGET_BYTES / 2 {
+        return Vm::precompile_script(src, name);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    src.hash(&mut h);
+    name.hash(&mut h);
+    let hash = h.finish();
+    let hit = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let i = c.iter().position(|e| e.hash == hash && e.name.as_deref() == name && *e.source == *src)?;
+        let e = c.remove(i);
+        let code = e.code.fresh_copy();
+        c.push(e);
+        Some(code)
+    });
+    if let Some(code) = hit {
+        return Ok(code);
+    }
+    let source: Rc<str> = Rc::from(src);
+    let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
+    let code = crate::compiler::compile_script_with_source(&program, name, Rc::clone(&source))
+        .map_err(|e| format!("SyntaxError: {e}"))?;
+    let run = code.fresh_copy();
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.push(CachedScript { hash, name: name.map(Rc::from), source, code });
+        let mut total: usize = c.iter().map(|e| e.source.len()).sum();
+        while c.len() > SCRIPT_CACHE_MAX_ENTRIES || total > SCRIPT_CACHE_BUDGET_BYTES {
+            total -= c[0].source.len();
+            c.remove(0);
+        }
+    });
+    Ok(run)
 }

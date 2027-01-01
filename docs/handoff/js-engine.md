@@ -17,6 +17,24 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 47 (Jan 1 2027): code cache for classic scripts
+
+- `vm.rs` `compile_script_cached` (used by `Vm::eval`, so every page script the browser
+  runs): a classic script of 2 KB or more is parsed and compiled once per thread and kept,
+  keyed by source and script name (hash, then full compare), least recently used first
+  out, at most 48 scripts and 6 MB of source. Each run gets a `fresh_copy` (inline caches,
+  templates and lazy-compile slots of its own); lazily compiled function bodies are shared,
+  as the preludes already do. Syntax errors are not kept.
+- Page-load benchmark (warm = the page loaded once before in the same process, like a
+  reload or the next page of the same site; median of 5): `script` news 25.7 -> 7.5 ms,
+  wiki 15.7 -> 6.8, shop 27.6 -> 4.5, docs 10.8 -> 4.2, feed 24.3 -> 10.3, spa 52.7 ->
+  21.4; total of the six pages 625.9 -> 497.6 ms; peak RSS unchanged (114 to 146 MB).
+  A first visit is unchanged.
+- The test262 runner also reuses its harness files now (intl402 42 -> 24 s).
+
+Tests: `tests/round47_code_cache_test.rs` (same script in new realms and twice in one realm,
+syntax errors, different sources).
+
 ## Round 46 (Jan 1 2027): faster page script set-up, framework pages, event names
 
 Real sites cannot be fetched from the build machines (the network allows almost no
