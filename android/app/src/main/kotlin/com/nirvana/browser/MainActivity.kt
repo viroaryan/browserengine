@@ -906,7 +906,7 @@ class MainActivity : AppCompatActivity() {
                 suggestionsScroll.visibility = View.GONE
                 syncOmniboxVisibility()
                 if (!tab.isOnHome && !tab.isSearchSerp && tab.url.isNotEmpty()) {
-                    etUrl.setText(formatOmniboxDisplay(tab.url))
+                    etUrl.setText(omniboxText(tab.url))
                 }
             }
         }
@@ -982,7 +982,7 @@ class MainActivity : AppCompatActivity() {
                 val tab = currentTab()
                 if (!tab.isOnHome && url.isNotEmpty()) {
                     tab.url = url
-                    if (!etUrl.hasFocus()) etUrl.setText(formatOmniboxDisplay(url))
+                    if (!etUrl.hasFocus()) etUrl.setText(omniboxText(url))
                 }
             }
         }
@@ -1034,6 +1034,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
         navigateTo(watchUrl)
+    }
+
+    /**
+     * The address as the toolbar shows it while not typing: the site in full strength and
+     * the rest of the path dimmed, so it is clear at a glance which site this is.
+     */
+    private fun omniboxText(rawUrl: String): CharSequence {
+        val shown = formatOmniboxDisplay(rawUrl)
+        val cut = shown.indexOf('/')
+        if (cut <= 0) return shown
+        return android.text.SpannableString(shown).apply {
+            setSpan(
+                android.text.style.ForegroundColorSpan(currentPalette().secondaryText),
+                cut, shown.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
     }
 
     private fun formatOmniboxDisplay(rawUrl: String): String {
@@ -1253,7 +1269,7 @@ class MainActivity : AppCompatActivity() {
                     updateShieldBadge()
                     if (finalNavOk) {
                         nirvanaView.markContentLoaded()
-                        etUrl.setText(if (etUrl.hasFocus()) resolvedUrl else formatOmniboxDisplay(resolvedUrl))
+                        etUrl.setText(if (etUrl.hasFocus()) resolvedUrl else omniboxText(resolvedUrl))
                         nirvanaView.requestRender()
                         toolbarScrollBehavior.resetVisible()
                         nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
@@ -1288,7 +1304,7 @@ class MainActivity : AppCompatActivity() {
         val myGen = navGeneration.incrementAndGet()
         val targetTabId = tab.id
 
-        etUrl.setText(formatOmniboxDisplay(url))
+        etUrl.setText(omniboxText(url))
         etUrl.clearFocus()
         suggestionsScroll.visibility = View.GONE
         updateTabUiState()
@@ -1333,7 +1349,7 @@ class MainActivity : AppCompatActivity() {
                 updateShieldBadge()
                 if (success) {
                     nirvanaView.markContentLoaded()
-                    etUrl.setText(if (etUrl.hasFocus()) actualUrl else formatOmniboxDisplay(actualUrl))
+                    etUrl.setText(if (etUrl.hasFocus()) actualUrl else omniboxText(actualUrl))
                     nirvanaView.requestRender()
                     toolbarScrollBehavior.resetVisible()
                     nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
@@ -1356,7 +1372,7 @@ class MainActivity : AppCompatActivity() {
             tab.url = step.url
             tab.cachedHtml = step.cachedHtml
             tab.readerModeActive = false
-            etUrl.setText(if (step.isSearchSerp) step.searchQuery else formatOmniboxDisplay(step.url))
+            etUrl.setText(if (step.isSearchSerp) step.searchQuery else omniboxText(step.url))
             updateTabUiState()
             nirvanaView.loadHtml(step.cachedHtml, "")
         } else if (step.isSearchSerp && step.searchQuery.isNotEmpty()) {
@@ -1780,7 +1796,7 @@ class MainActivity : AppCompatActivity() {
         stopLoading()
         activeTabIndex = index
         val tab = currentTab()
-        etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else formatOmniboxDisplay(tab.url))
+        etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else omniboxText(tab.url))
         val needsRestore = nirvanaView.selectTab(tab.nativeId)
         toolbarScrollBehavior.resetVisible()
         updateTabUiState()
@@ -1853,7 +1869,7 @@ class MainActivity : AppCompatActivity() {
             activeTabIndex = tabs.indexOfFirst { it.nativeId == newActiveNative }
                 .coerceIn(0, tabs.lastIndex)
             val tab = currentTab()
-            etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else formatOmniboxDisplay(tab.url))
+            etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else omniboxText(tab.url))
             val needsRestore = nirvanaView.selectTab(tab.nativeId)
             if (tab.isOnHome) {
                 showHomeScreen()
