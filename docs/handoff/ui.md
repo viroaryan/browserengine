@@ -118,6 +118,10 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 42. Share sheet (`ui/sheets/ShareSheet.kt`) with a QR code from `data/QrCode.kt` (level M, byte
     mode, versions 1-40; checked module for module against a reference encoder for 4 inputs x 8
     masks, one pinned in `QrCodeTest`). Menu Share and the address bar's Share open it.
+43. Long-press a bookmark or history row: the link sheet (`BrowserListsSheet.withLongPress`).
+44. Swipe along the bottom bar to change tab (`ui/chrome/BarSwipeTabs.kt`, a touch listener on
+    every bar view that cancels the button once the finger moves sideways past 56dp);
+    `MainActivity.swipeToNeighbourTab` keeps to the same side (normal or private).
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
