@@ -130,7 +130,10 @@ data class HistoryStep(
     val url: String,
     val isSearchSerp: Boolean = false,
     val searchQuery: String = "",
-    val cachedHtml: String? = null
+    val cachedHtml: String? = null,
+    /** Where the page was scrolled when it was left: back returns there. */
+    val scrollX: Float = 0f,
+    val scrollY: Float = 0f,
 )
 
 /**

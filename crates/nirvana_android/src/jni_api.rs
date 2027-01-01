@@ -1081,6 +1081,20 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeZoomS
     .unwrap_or(-1.0)
 }
 
+/// Back or forward: the next page that loads opens scrolled to `(x, y)` (the same units as the scroll offset).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeRestoreScrollOnNextLoad(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.restore_scroll_on_next_load(x, y))
+    }));
+}
+
 /// A file the page asked to save (`<a download>`), once, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(

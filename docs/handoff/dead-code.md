@@ -1240,3 +1240,20 @@ What was fake or unused, and what it is now:
   clippy pass.
 - Screenshot: /mnt/project-files/browserengine-shots/round58-zoom-before-after.png.
 - Left: zoom is not animated; pinch below 1x (zooming out past fit) is not offered.
+
+## Round 59: back and forward return to where the page was scrolled (Jan 1)
+- **Fake:** the page's `history.scrollRestoration` setter accepted `auto` and `manual`,
+  but nothing ever restored a place: every back or forward opened the page at the top,
+  because each load zeroes the scroll and the app's history kept only the URL and HTML.
+- Engine: `restore_scroll_on_next_load(x, y)` is taken by the next page that loads (both
+  load paths); `apply_scroll_restore` after each render scrolls there, keeps trying while
+  the page grows (late pictures and fonts, up to ten seconds), and gives up when the user
+  starts a scroll gesture or the page set `history.scrollRestoration = "manual"`.
+- JNI `nativeRestoreScrollOnNextLoad`; Kotlin: `HistoryStep` keeps `scrollX`/`scrollY`
+  (back stack, forward stack and both directions), `restoreHistoryStep` passes them on.
+  Also removed the duplicate `pageScrollY` the new getter would have clashed with.
+- Tests: `scroll_restore_test.rs` (3). Suite 4137 pass, 1 known; Kotlin CI and aarch64
+  clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round59-back-scroll-before-after.png.
+- Left: the page's own history entries (`history.back()` inside a single-page app) still
+  keep the page's current place, as before.
