@@ -9,7 +9,6 @@ import android.view.Gravity
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.nirvana.browser.R
 import com.nirvana.browser.data.BrowserTab
@@ -122,7 +121,9 @@ object PageDialogs {
         f.body.addView(Ui.row(activity, p, R.drawable.ic_copy, "Copy link", iconWell = Ui.Wells.SLATE) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
-            Toast.makeText(activity, "Link copied", Toast.LENGTH_SHORT).show()
+            (activity.findViewById<android.view.View>(android.R.id.content) as? android.widget.FrameLayout)?.let {
+                com.nirvana.browser.ui.chrome.NoticePill(activity, it).show("Link copied", p)
+            }
             f.dialog.dismiss()
         })
         f.dialog.show()

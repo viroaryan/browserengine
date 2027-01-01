@@ -19,7 +19,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -698,7 +697,7 @@ class SettingsActivity : AppCompatActivity() {
         setOnLongClickListener {
             val cm = getSystemService(android.content.ClipboardManager::class.java)
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nirvana version", label.replace('\n', ' ')))
-            android.widget.Toast.makeText(this@SettingsActivity, "Version copied", android.widget.Toast.LENGTH_SHORT).show()
+            notice("Version copied")
             true
         }
     }
@@ -726,6 +725,15 @@ class SettingsActivity : AppCompatActivity() {
             }
         com.nirvana.browser.engine.EngineInfo.State.Old -> "Engine: an old build from before Jan 2027, rebuild it"
         com.nirvana.browser.engine.EngineInfo.State.Missing -> "Engine: not in this APK"
+    }
+
+    private val notices by lazy {
+        com.nirvana.browser.ui.chrome.NoticePill(this, findViewById(android.R.id.content))
+    }
+
+    /** A short confirmation in the app's pill (instead of a system toast). */
+    private fun notice(text: CharSequence) {
+        notices.show(text, pal, bottomMarginDp = 28)
     }
 
     // ---- search filter --------------------------------------------------------------------
@@ -777,7 +785,7 @@ class SettingsActivity : AppCompatActivity() {
                 if (rule.isNotEmpty()) {
                     prefs.addCustomAdRule(rule)
                     addedAdRule = rule
-                    Toast.makeText(this, "Rule added", Toast.LENGTH_SHORT).show()
+                    notice("Rule added")
                     rebuild()
                 }
             }
@@ -813,17 +821,13 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 prefs.googleCseApiKey = keyInput.text.toString().trim()
                 prefs.googleCseCx = cxInput.text.toString().trim()
-                Toast.makeText(
-                    this,
-                    if (prefs.hasGoogleCustomSearchConfig()) "Google Custom Search API enabled" else "Cleared API credentials",
-                    Toast.LENGTH_SHORT
-                ).show()
+                notice(if (prefs.hasGoogleCustomSearchConfig()) "Google Custom Search API enabled" else "Cleared API credentials")
                 rebuild()
             }
             .setNeutralButton("Clear") { _, _ ->
                 prefs.googleCseApiKey = ""
                 prefs.googleCseCx = ""
-                Toast.makeText(this, "Cleared Google API credentials", Toast.LENGTH_SHORT).show()
+                notice("Cleared Google API credentials")
                 rebuild()
             }
             .setNegativeButton("Cancel", null)
@@ -841,7 +845,7 @@ class SettingsActivity : AppCompatActivity() {
                 if (checked[1]) clearCookiesRequested = true
                 if (checked[2]) clearStorageRequested = true
                 if (checked[3]) clearCacheRequested = true
-                Toast.makeText(this, "Browsing data cleared", Toast.LENGTH_SHORT).show()
+                notice("Browsing data cleared")
             }
             .setNegativeButton("Cancel", null)
             .show()

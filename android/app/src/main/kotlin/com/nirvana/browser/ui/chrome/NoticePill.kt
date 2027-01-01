@@ -25,7 +25,13 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
     private var label: TextView? = null
     private val hide = Runnable { dismiss() }
 
-    fun show(text: CharSequence, palette: BrowserPalette, long: Boolean = false, iconRes: Int = R.drawable.ic_check) {
+    fun show(
+        text: CharSequence,
+        palette: BrowserPalette,
+        long: Boolean = false,
+        iconRes: Int = R.drawable.ic_check,
+        bottomMarginDp: Int = 84
+    ) {
         val p = palette
         fun dp(v: Int) = Ui.dp(activity, v)
         val view = pill ?: LinearLayout(activity).apply {
@@ -52,6 +58,12 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
                 marginEnd = dp(24)
             })
             pill = this
+        }
+        (view.layoutParams as? FrameLayout.LayoutParams)?.let {
+            if (it.bottomMargin != dp(bottomMarginDp)) {
+                it.bottomMargin = dp(bottomMarginDp)
+                view.layoutParams = it
+            }
         }
         // Inverted colours, like a toast: dark pill in light themes, light pill in dark ones.
         val bg = if (p.isDark) 0xFFECEEF2.toInt() else 0xFF1D2233.toInt()
