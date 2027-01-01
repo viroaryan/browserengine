@@ -8,8 +8,8 @@
 //! Policy: the same request filter (sandbox CSP `connect-src`, mixed content, ad blocker)
 //! that governs `fetch` vetoes a WebSocket URL — `ws:`/`wss:` are checked as their
 //! `http:`/`https:` equivalents, which makes mixed-content rules (no `ws:` from an
-//! `https:` page) fall out exactly right. A page opens at most [`MAX_WS_PER_PAGE`]
-//! sockets.
+//! `https:` page) fall out exactly right. A page has at most [`MAX_WS_PER_PAGE`]
+//! sockets open at once; a closed one frees its place.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,7 +26,7 @@ use priti12::{Value, Vm};
 use crate::host::{arg, arg_num, arg_str, eval_cached_prelude, get, global_get, global_set, host_fn, js_str, to_str};
 use crate::net::RequestFilter;
 
-/// Sockets one page may open (browsers cap similarly via file descriptors).
+/// Sockets one page may have open at once (browsers cap similarly via file descriptors).
 pub const MAX_WS_PER_PAGE: usize = 16;
 
 /// An event a socket produced, waiting for the script thread.
@@ -69,7 +69,6 @@ pub struct WsBridge {
     rng: Rc<Cell<u64>>,
     pub(crate) filter: Rc<RefCell<Option<RequestFilter>>>,
     pub(crate) current_url: Rc<RefCell<String>>,
-    opened: Rc<Cell<usize>>,
     connecting: Arc<AtomicUsize>,
 }
 
@@ -82,7 +81,6 @@ impl WsBridge {
             rng: Rc::new(Cell::new(0x9E3779B97F4A7C15)),
             filter,
             current_url,
-            opened: Rc::new(Cell::new(0)),
             connecting: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -108,7 +106,9 @@ impl WsBridge {
     /// Validates and starts one connection on a background thread. Called on the JS thread.
     fn open(&self, raw_url: &str, protocols: Vec<String>) -> Result<u32, String> {
         let url = nirvana_net::ws::parse_ws_url(raw_url)?;
-        if self.opened.get() >= MAX_WS_PER_PAGE {
+        // At most this many open at once; a closed socket frees its place, so a page that
+        // reconnects (chat, live scores) keeps working however often it does.
+        if self.live.borrow().len() >= MAX_WS_PER_PAGE {
             return Err("WebSocket limit reached".to_string());
         }
 
@@ -134,7 +134,6 @@ impl WsBridge {
 
         let id = self.next_id.get();
         self.next_id.set(id + 1);
-        self.opened.set(self.opened.get() + 1);
 
         // Origin header: exactly what a browser sends for a WebSocket handshake.
         let mut extra: Vec<(String, String)> = Vec::new();

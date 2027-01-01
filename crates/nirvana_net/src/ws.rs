@@ -607,6 +607,11 @@ fn parse_close_payload(payload: &[u8]) -> (u16, String) {
 
 /// DNS with a timeout (the system resolver can block far too long), then TCP.
 pub(crate) fn dial(host: &str, port: u16, connect_timeout: Duration, deadline: Instant) -> Result<TcpStream, String> {
+    // Through the network's proxy, as page loads go (`crate::proxy`).
+    if let Some(proxy) = crate::proxy::proxy_for(host) {
+        let by = (Instant::now() + connect_timeout).min(deadline);
+        return crate::proxy::connect_tunnel(&proxy, host.trim_start_matches('[').trim_end_matches(']'), port, by);
+    }
     let addrs: Vec<SocketAddr> = if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse() {
         vec![SocketAddr::new(ip, port)]
     } else {

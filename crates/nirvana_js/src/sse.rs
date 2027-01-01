@@ -29,7 +29,7 @@ use priti12::{Value, Vm};
 use crate::host::{arg, arg_num, arg_str, eval_cached_prelude, global_get, global_set, host_fn, js_str};
 use crate::net::RequestFilter;
 
-/// Event sources one page may open.
+/// Event sources one page may have open at once (a closed one frees its place).
 pub const MAX_SSE_PER_PAGE: usize = 16;
 /// Reconnect waits are clamped to this (a hostile `retry:` can't park a thread for days
 /// or spin it with 0).
@@ -52,7 +52,6 @@ pub struct SseBridge {
     next_id: Rc<Cell<u32>>,
     live: Rc<RefCell<HashMap<u32, Arc<AtomicBool>>>>,
     events: Arc<Mutex<Vec<SseJsEvent>>>,
-    opened: Rc<Cell<usize>>,
     pub(crate) filter: Rc<RefCell<Option<RequestFilter>>>,
     pub(crate) current_url: Rc<RefCell<String>>,
     pub(crate) cookie_jar: Rc<RefCell<Rc<RefCell<CookieJar>>>>,
@@ -72,7 +71,6 @@ impl SseBridge {
             next_id: Rc::new(Cell::new(1)),
             live: Rc::new(RefCell::new(HashMap::new())),
             events: Arc::new(Mutex::new(Vec::new())),
-            opened: Rc::new(Cell::new(0)),
             filter,
             current_url,
             cookie_jar,
@@ -91,7 +89,8 @@ impl SseBridge {
         if url.scheme() != "http" && url.scheme() != "https" {
             return Err(format!("the URL '{raw_url}' is not http(s)"));
         }
-        if self.opened.get() >= MAX_SSE_PER_PAGE {
+        // Open at once, not ever: a closed stream frees its place.
+        if self.live.borrow().len() >= MAX_SSE_PER_PAGE {
             return Err("EventSource limit reached".into());
         }
         match self.filter.borrow().as_ref() {
@@ -124,7 +123,6 @@ impl SseBridge {
 
         let id = self.next_id.get();
         self.next_id.set(id + 1);
-        self.opened.set(self.opened.get() + 1);
         let alive = Arc::new(AtomicBool::new(true));
         self.live.borrow_mut().insert(id, alive.clone());
         let events = self.events.clone();

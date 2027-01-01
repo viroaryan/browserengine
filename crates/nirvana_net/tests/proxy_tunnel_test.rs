@@ -75,6 +75,13 @@ fn origin() -> u16 {
         for c in l.incoming().flatten() {
             let mut c = c;
             let head = read_head(&mut c);
+            if let Some(key) = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")) {
+                let accept = nirvana_net::ws::accept_key(key.trim());
+                let _ = c.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes());
+                let _ = c.write_all(&[0x81, 0x02, b'h', b'i']);
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
             let host = head.lines().find_map(|l| l.strip_prefix("Host: ")).unwrap_or("").to_string();
             let body = format!("hello via tunnel, host={host}");
             let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
@@ -100,6 +107,14 @@ fn requests_tunnel_through_the_proxy_and_refusals_are_errors() {
     let heads = seen.lock().unwrap().clone();
     assert_eq!(heads.len(), 1);
     assert!(heads[0].contains("Host: site.test:80\r\n") && heads[0].contains("Proxy-Authorization: Basic dTpw\r\n"), "{}", heads[0]);
+
+    // A WebSocket goes through the same tunnel (chat and live pages on a proxied network).
+    let ws = nirvana_net::ws::parse_ws_url("ws://site.test/live").unwrap();
+    let (mut wsc, _) = nirvana_net::ws::WsClient::connect(&ws, &[], &[], Duration::from_secs(2), Duration::from_secs(3)).unwrap();
+    let msg = wsc.read_message(1 << 16);
+    assert!(format!("{msg:?}").contains("hi"), "{msg:?}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    seen.lock().unwrap().truncate(1);
 
     // The proxy says no: a connect error, the page's "can't reach" path.
     let err = client.send("GET", &Url::parse("http://other.test/").unwrap(), &[], None, &opts()).unwrap_err();

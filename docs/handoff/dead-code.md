@@ -1392,3 +1392,17 @@ What was fake or unused, and what it is now:
   of 1200 in a minute is refused, and allowed again a minute later). Suite 4175 pass,
   1 known; clippy clean.
 - No screenshot: the fix shows only after a page has been used for a while.
+
+## Round 66: chat and live pages keep their connections (Jan 1)
+- **Forced-in limit:** `MAX_WS_PER_PAGE` and `MAX_SSE_PER_PAGE` (16 each) counted every
+  WebSocket or EventSource a page ever opened, so the 17th reconnect failed and a chat,
+  live score or socket.io page went quiet for good after a few network drops. Now they
+  count sockets and streams open at once (the bridges' `live` maps); a closed one frees
+  its place.
+- **Missing:** `ws::dial` (used by WebSocket and EventSource) connected directly, so on a
+  proxied network (round 63) both failed while page loads worked. It now tunnels through
+  `proxy::proxy_for`, as `Client::connect` does.
+- Tests: `ws_reconnect_test.rs` (24 reconnects in a row all open; 20 at once still refuse
+  the 4 past the limit), `proxy_tunnel_test.rs` (a WebSocket through the tunnel).
+  Suite 4181 pass, 1 known; clippy clean.
+- No screenshot: the change shows after a page reconnects many times, or on a proxy.
