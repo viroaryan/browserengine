@@ -86,6 +86,7 @@
   ev('KeyboardEvent', UIEvent, { key: '', code: '', keyCode: 0, charCode: 0, which: 0, location: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false, isComposing: false });
   ev('FocusEvent', UIEvent, { relatedTarget: null });
   ev('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
+  ev('CompositionEvent', UIEvent, { data: '', locale: '' });
   ev('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [] });
   ev('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
   ev('PopStateEvent', Event, { state: null });
@@ -2301,8 +2302,8 @@
     e.isTrusted = true;
     return e;
   }
-  function userInput(type, inputType, data) {
-    var e = new g.InputEvent(type, { inputType: inputType, data: data, bubbles: true, cancelable: type === 'beforeinput', composed: true });
+  function userInput(type, inputType, data, composing) {
+    var e = new g.InputEvent(type, { inputType: inputType, data: data, isComposing: !!composing, bubbles: true, cancelable: type === 'beforeinput', composed: true });
     e.isTrusted = true;
     return e;
   }
@@ -2331,13 +2332,21 @@
     committed.el = to;
     committed.value = textControl(to) ? to.value : null;
   };
-  g.__nirvanaBeforeUserEdit = function (el, inputType, data) {
+  // `composing` is "1" while the keyboard is still composing the word (the underlined
+  // word of a predictive keyboard).
+  g.__nirvanaBeforeUserEdit = function (el, inputType, data, composing) {
     el.dispatchEvent(userKey('keydown', 'Unidentified', '', 229));
-    return el.dispatchEvent(userInput('beforeinput', inputType, data));
+    return el.dispatchEvent(userInput('beforeinput', inputType, data, composing));
   };
-  g.__nirvanaAfterUserEdit = function (el, inputType, data) {
-    el.dispatchEvent(userInput('input', inputType, data));
+  g.__nirvanaAfterUserEdit = function (el, inputType, data, composing) {
+    el.dispatchEvent(userInput('input', inputType, data, composing));
     el.dispatchEvent(userKey('keyup', 'Unidentified', '', 229));
+  };
+  // compositionstart / compositionupdate / compositionend around a composed word.
+  g.__nirvanaUserComposition = function (el, type, data) {
+    var e = new g.CompositionEvent(type, { data: data || '', bubbles: true, cancelable: type === 'compositionstart', composed: true });
+    e.isTrusted = true;
+    el.dispatchEvent(e);
   };
   // The keyboard's Enter / Go / Search key. In a single-line field it submits the form
   // (HTML §4.10.21.2 implicit submission): a click on the form's default button, or,

@@ -957,3 +957,29 @@ What was fake or unused, and what it is now:
 - Left: `enterkeyhint=next/previous` (focus the next field) is not supported and shows
   Go/Done; composition (`setComposingText`) is still not shown as it is typed (only
   committed text reaches the field), and `inputmode=none` still shows a keyboard.
+
+## Round 46: the keyboard's word in progress (Jan 1)
+- **A predictive keyboard's word never reached the field while it was typed.** Gboard and
+  most Android keyboards send each word with `setComposingText` and commit it at the
+  space. `NirvanaView`'s input connection left composing text in
+  `BaseInputConnection`'s own hidden buffer, so the field showed nothing until the word
+  was committed, and `finishComposingText` (the keyboard closing, a tap elsewhere)
+  dropped the last word altogether. The keyboard also read an empty field around the
+  caret (no suggestions from context, no capital at a sentence start).
+- Engine: `set_composing_text` (replaces the word so far, or the selection, caret after
+  it), `commit_text` (replaces and ends the word, or types), `finish_composing_text`,
+  `focused_caret`; the word ends on focus moves, typing, Backspace, Enter and
+  navigation. The page gets `compositionstart`/`compositionupdate`/`compositionend` and
+  `beforeinput`/`input` with `inputType` "insertCompositionText" and `isComposing`.
+  Prelude gains the `CompositionEvent` constructor (it was missing; `createEvent` listed
+  it). JNI `nativeSetComposingText`/`nativeCommitText`/`nativeFinishComposingText`/
+  `nativeFocusedCaret`.
+- Painting: `FormState::composition`; the word is underlined in the text colour
+  (`browserengine-shots/round46-keyboard-word-before-after.png`).
+- Kotlin: `setComposingText`, `finishComposingText`, `getTextBeforeCursor`,
+  `getTextAfterCursor` (UTF-16 offsets from the engine's character caret).
+- Tests: `typing_events_test.rs` +3 (10). Suite 4044 pass, 1 known (Devanagari font);
+  Kotlin compile/tests/lint and aarch64 clippy pass on CI (wip/deadcode-round-46).
+- Left: the underline is not drawn in textareas' multi-line layout beyond the first line
+  position used for inputs (it follows the same single-line text path), and
+  `getExtractedText`/`setSelection` from the keyboard are not wired.

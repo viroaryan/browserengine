@@ -781,6 +781,68 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeInser
     }));
 }
 
+/// The keyboard's word in progress replaces the one composed so far.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetComposingText(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    text: JString,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text_str: String = match env.get_string(&text) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        let _ = with_engine_mut(engine_ptr, |engine| engine.set_composing_text(&text_str));
+    }));
+}
+
+/// Text the keyboard commits: replaces and ends the word in progress, or is typed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommitText(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    text: JString,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text_str: String = match env.get_string(&text) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        let _ = with_engine_mut(engine_ptr, |engine| engine.commit_text(&text_str));
+    }));
+}
+
+/// Ends the keyboard's word in progress where it stands.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFinishComposingText(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::finish_composing_text);
+    }));
+}
+
+/// The caret's position in the focused field, in characters, or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusedCaret(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jint {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine(engine_ptr, NirvanaEngine::focused_caret)
+            .flatten()
+            .and_then(|c| jint::try_from(c).ok())
+            .unwrap_or(-1)
+    }));
+    result.unwrap_or(-1)
+}
+
 /// Deletes the character before the caret in the currently focused form element.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDeleteBackward(
