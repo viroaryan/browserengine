@@ -332,6 +332,9 @@ pub struct Vm {
     /// die, so `CreateArguments` can build later ones in one step, and `apply` can read an
     /// unmodified one's elements straight from its slots.
     args_shapes: [[u32; ARGS_SHAPE_MAX]; 3],
+    /// Shapes of [`Vm::new_host_object_with`] templates: the template name, the property
+    /// names and attributes it was built for, and the shape at its end.
+    host_shapes: Vec<(&'static str, HostLayout, ShapeId)>,
     /// Shape of a fresh built-in function object (`length`, then `name`, both read-only,
     /// configurable), or `0` before the first one is made.
     builtin_fn_shape: u32,
@@ -837,6 +840,7 @@ impl Vm {
             frames: Vec::new(),
             args_pool: Vec::with_capacity(32),
             args_shapes: [[0; ARGS_SHAPE_MAX]; 3],
+            host_shapes: Vec::new(),
             builtin_fn_shape: 0,
             inherited_lookup: [(0, 0, 0, 0); 2],
             empty_str: Rc::from(""),
@@ -12094,6 +12098,61 @@ impl Vm {
     // -----------------------------------------------------------------------
     // Host handles & Precise Mark-Sweep Garbage Collector
 
+    /// A host object with the own properties `props`, in that order, made in one step: every
+    /// object built from the same `template` (and the same names and kinds of property)
+    /// shares one shape, found once, instead of adding the properties one by one (which
+    /// was most of the cost of wrapping a DOM node). `Hidden` is a non-enumerable,
+    /// writable, configurable data property (`define_hidden`); `Accessor` is an
+    /// enumerable, configurable accessor (`define_host_accessor`).
+    pub fn new_host_object_with(
+        &mut self,
+        host_id: u32,
+        proto: Option<ObjRef>,
+        template: &'static str,
+        props: Vec<(&'static str, HostProp)>,
+    ) -> ObjRef {
+        let prop_of = |p: HostProp| match p {
+            HostProp::Hidden(v) => Property::hidden(Val::from_value(v)),
+            HostProp::Accessor(get, set) => {
+                Property { slot: Slot::Accessor { get, set }, enumerable: true, writable: false, configurable: true }
+            }
+        };
+        let props: Vec<(&'static str, Property)> = props.into_iter().map(|(k, p)| (k, prop_of(p))).collect();
+        let same = |l: &[(&'static str, crate::heap::PropAttrs)]| {
+            l.len() == props.len()
+                && l.iter().zip(&props).all(|((k, a), (pk, p))| (std::ptr::eq(*k, *pk) || *k == *pk) && *a == crate::heap::PropAttrs::from_prop(p))
+        };
+        let cached = self.host_shapes.iter().find(|(t, l, _)| *t == template && same(l)).map(|e| e.2);
+        let shape = match cached {
+            Some(s) => Some(s),
+            None => {
+                let layout: HostLayout =
+                    props.iter().map(|(k, p)| (*k, crate::heap::PropAttrs::from_prop(p))).collect();
+                let mut s = crate::heap::ROOT_SHAPE;
+                for (k, a) in &layout {
+                    s = self.heap.transition_shape(s, Rc::from(*k), *a);
+                }
+                // Too many properties for a shape: build the object the slow way.
+                (s != DICT_SHAPE && self.heap.shape(s).entries.len() == layout.len()).then(|| {
+                    self.host_shapes.push((template, layout, s));
+                    s
+                })
+            }
+        };
+        let p = proto.or(Some(self.realm.object_proto));
+        let mut obj = Object::new(p, ObjectKind::Host(host_id));
+        if let Some(s) = shape {
+            obj.shape = s;
+            obj.slots = props.into_iter().map(|(_, p)| p.slot).collect();
+            return self.heap.alloc(obj);
+        }
+        let o = self.heap.alloc(obj);
+        for (k, p) in props {
+            self.heap.insert_prop(o, Rc::from(k), p);
+        }
+        o
+    }
+
     pub fn new_host_object(&mut self, host_id: u32, proto: Option<ObjRef>) -> ObjRef {
         let p = proto.or(Some(self.realm.object_proto));
         self.heap.alloc(Object::new(p, ObjectKind::Host(host_id)))
@@ -13229,4 +13288,15 @@ fn compile_script_cached(src: &str, name: Option<&str>) -> Result<Rc<FunctionCod
         }
     });
     Ok(run)
+}
+
+/// Property names and attributes of a [`Vm::new_host_object_with`] template.
+type HostLayout = Vec<(&'static str, crate::heap::PropAttrs)>;
+
+/// One own property of an object made by [`Vm::new_host_object_with`].
+pub enum HostProp {
+    /// A non-enumerable, writable, configurable data property.
+    Hidden(Value),
+    /// An enumerable, configurable accessor with these getter and setter.
+    Accessor(Option<ObjRef>, Option<ObjRef>),
 }

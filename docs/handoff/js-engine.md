@@ -17,6 +17,21 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 49 (Jan 1 2027): element wrappers built in one step
+
+- New `Vm::new_host_object_with(host_id, proto, template, props)` (priti12, exported with
+  `HostProp`): makes a host object with its own properties in one step. The first object
+  of a template walks the shape transitions once; later ones with the same names and
+  property kinds get that shape and their slots directly (`Vm::host_shapes`). A layout
+  that no longer matches the template builds its own; one too big for a shape falls back
+  to adding the properties one by one.
+- `element::create_element_object` uses it for the adopted (normal) case: `__nodeId`,
+  `nodeType`, `ownerDocument` and, on elements, the lazy `style`/`classList`/`dataset`
+  accessors. Dashboard page script 80.7M -> 76.8M instructions (defining the wrapper's
+  properties 11.5M -> 5.7M).
+
+Tests: `tests/round49_host_object_test.rs`.
+
 ## Round 48 (Jan 1 2027): cheaper element wrappers
 
 - Wrapping a new DOM node (`element::create_element_object`) called the prelude's

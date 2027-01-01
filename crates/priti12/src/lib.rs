@@ -60,4 +60,4 @@ pub use token::{Token, TokenKind};
 pub use value::Value;
 pub use heap::ObjRef;
 pub use shared_memory::SharedMemory;
-pub use vm::{ModuleHost, RootProvider, Vm};
+pub use vm::{HostProp, ModuleHost, RootProvider, Vm};

@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use nirvana_dom::{DomTree, NodeId, NodeType};
-use priti12::{ObjRef, Value, Vm};
+use priti12::{HostProp, ObjRef, Value, Vm};
 
 use crate::dom::helpers::{
     clone_node_with_templates, collect_text_content, get_style_property,
@@ -119,23 +119,27 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
     let raw_id = node_id.raw();
     let kind = node_type_num(&handle, node_id);
 
-    let element = vm.new_host_object(raw_id, None);
-    // Cache first: the helpers below call back into JS, which may ask for this node again.
-    handle.node_wrappers.borrow_mut().insert(node_id, element);
-
-    vm.define_hidden(element, "__nodeId", Value::Number(raw_id as f64));
-    vm.define_hidden(element, "nodeType", Value::Number(kind as f64));
     let owner_doc = global_get(vm, "document");
-    vm.define_hidden(element, "ownerDocument", owner_doc);
-
+    let mut props = vec![
+        ("__nodeId", HostProp::Hidden(Value::Number(raw_id as f64))),
+        ("nodeType", HostProp::Hidden(Value::Number(kind as f64))),
+        ("ownerDocument", HostProp::Hidden(owner_doc)),
+    ];
     // `style`, `classList` and `dataset` exist on elements only, and are built on first
     // use: most nodes a page creates never have them read, and building them eagerly
     // made every createElement call several times slower.
     if kind == 1 {
-        vm.define_host_accessor(element, "style", Some(natives.lazy_style.0), Some(natives.lazy_style.1));
-        vm.define_host_accessor(element, "classList", Some(natives.lazy_class_list.0), Some(natives.lazy_class_list.1));
-        vm.define_host_accessor(element, "dataset", Some(natives.lazy_dataset), None);
+        props.extend([
+            ("style", HostProp::Accessor(Some(natives.lazy_style.0), Some(natives.lazy_style.1))),
+            ("classList", HostProp::Accessor(Some(natives.lazy_class_list.0), Some(natives.lazy_class_list.1))),
+            ("dataset", HostProp::Accessor(Some(natives.lazy_dataset), None)),
+        ]);
     }
+    // One step with a shared layout per kind of node (see `Vm::new_host_object_with`).
+    let template = if kind == 1 { "nirvana:element" } else { "nirvana:node" };
+    let element = vm.new_host_object_with(raw_id, None, template, props);
+    // Cache first: the helpers below call back into JS, which may ask for this node again.
+    handle.node_wrappers.borrow_mut().insert(node_id, element);
 
     if !natives.adopted.get() {
         for (name, f) in &natives.methods {
