@@ -70,6 +70,22 @@ tap() {
     return 1
 }
 
+# Like tap, but scrolls the screen down a little between tries, for rows below the fold.
+tap_scrolling() {
+    for _ in 1 2 3 4 5; do
+        local xy
+        if xy=$(dump | find_node "$1" "$2"); then
+            adb shell input tap $xy
+            log "tap $1=$2 at $xy"
+            return 0
+        fi
+        adb shell input swipe 540 1600 540 1000 300
+        sleep 1
+    done
+    log "MISSING $1=$2"
+    return 1
+}
+
 back() { adb shell input keyevent KEYCODE_BACK; sleep 1; }
 
 adb install -r -g "$APK" || { log "install failed"; exit 1; }
@@ -111,7 +127,7 @@ if tap id btnMenu && sleep 2 && tap text "Settings"; then
     shot 08_settings_scrolled 2
     adb shell input swipe 540 600 540 1900 300
     sleep 1
-    if tap text "Dark"; then
+    if tap_scrolling text "Dark"; then
         shot 09_settings_dark 3
     fi
     back
