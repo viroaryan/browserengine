@@ -113,6 +113,11 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 40. Tab switcher Close all (second tap confirms) for the side shown: `MainActivity.closeAllTabs`.
     CI: the emulator's Pixel Launcher kept showing "isn't responding" over the app after cold
     boots; the script disables it on CI only and names any dialog it dismisses.
+41. Menu text size row (60-160% in 10% steps, live via `NirvanaView.userZoomFactor`, same pref
+    as Settings > Text size); shown on pages only.
+42. Share sheet (`ui/sheets/ShareSheet.kt`) with a QR code from `data/QrCode.kt` (level M, byte
+    mode, versions 1-40; checked module for module against a reference encoder for 4 inputs x 8
+    masks, one pinned in `QrCodeTest`). Menu Share and the address bar's Share open it.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
