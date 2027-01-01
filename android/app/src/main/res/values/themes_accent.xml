@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Laid over the app theme at runtime (BrowserTheme.accentOverlay) so dialogs, switches,
+         text handles and cursors use the accent picked in Settings. -->
+    <style name="ThemeOverlay.Nirvana.Accent.Indigo" parent="">
+        <item name="colorPrimary">@color/accent_indigo</item>
+        <item name="colorAccent">@color/accent_indigo</item>
+        <item name="colorSecondary">@color/accent_indigo</item>
+        <item name="colorControlActivated">@color/accent_indigo</item>
+        <item name="nirvanaAccent">@color/accent_indigo</item>
+    </style>
+    <style name="ThemeOverlay.Nirvana.Accent.Ocean" parent="">
+        <item name="colorPrimary">@color/accent_ocean</item>
+        <item name="colorAccent">@color/accent_ocean</item>
+        <item name="colorSecondary">@color/accent_ocean</item>
+        <item name="colorControlActivated">@color/accent_ocean</item>
+        <item name="nirvanaAccent">@color/accent_ocean</item>
+    </style>
+    <style name="ThemeOverlay.Nirvana.Accent.Teal" parent="">
+        <item name="colorPrimary">@color/accent_teal</item>
+        <item name="colorAccent">@color/accent_teal</item>
+        <item name="colorSecondary">@color/accent_teal</item>
+        <item name="colorControlActivated">@color/accent_teal</item>
+        <item name="nirvanaAccent">@color/accent_teal</item>
+    </style>
+    <style name="ThemeOverlay.Nirvana.Accent.Rose" parent="">
+        <item name="colorPrimary">@color/accent_rose</item>
+        <item name="colorAccent">@color/accent_rose</item>
+        <item name="colorSecondary">@color/accent_rose</item>
+        <item name="colorControlActivated">@color/accent_rose</item>
+        <item name="nirvanaAccent">@color/accent_rose</item>
+    </style>
+    <style name="ThemeOverlay.Nirvana.Accent.Amber" parent="">
+        <item name="colorPrimary">@color/accent_amber</item>
+        <item name="colorAccent">@color/accent_amber</item>
+        <item name="colorSecondary">@color/accent_amber</item>
+        <item name="colorControlActivated">@color/accent_amber</item>
+        <item name="nirvanaAccent">@color/accent_amber</item>
+    </style>
+    <style name="ThemeOverlay.Nirvana.Accent.Violet" parent="">
+        <item name="colorPrimary">@color/accent_violet</item>
+        <item name="colorAccent">@color/accent_violet</item>
+        <item name="colorSecondary">@color/accent_violet</item>
+        <item name="colorControlActivated">@color/accent_violet</item>
+        <item name="nirvanaAccent">@color/accent_violet</item>
+    </style>
+</resources>

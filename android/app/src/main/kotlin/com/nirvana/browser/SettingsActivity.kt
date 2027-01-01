@@ -83,6 +83,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BrowserTheme.applyAccentTheme(this)
         prefs = BrowserPrefs(this)
         storage = BrowserStorage(this)
 
@@ -489,6 +490,7 @@ class SettingsActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (prefs.accent == a.key) return@setOnClickListener
                     prefs.accent = a.key
+                    BrowserTheme.applyAccentTheme(this@SettingsActivity)
                     rebuild()
                 }
             }

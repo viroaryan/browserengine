@@ -3,6 +3,7 @@ package com.nirvana.browser.ui.theme
 import android.content.Context
 import android.content.res.Configuration
 import androidx.appcompat.app.AppCompatDelegate
+import com.nirvana.browser.R
 
 /**
  * Colour tokens for the browser chrome in one theme.
@@ -197,9 +198,26 @@ object BrowserTheme {
         )
     }
 
-    fun resolveForContext(context: Context, appTheme: String, isIncognito: Boolean): BrowserPalette {
-        val accentKey = context.getSharedPreferences("nirvana_prefs", Context.MODE_PRIVATE)
+    fun resolveForContext(context: Context, appTheme: String, isIncognito: Boolean): BrowserPalette =
+        withAccent(resolvePalette(appTheme, isSystemNight(context), isIncognito), accentKeyFor(context))
+
+    /** The accent picked in Settings (stored by BrowserPrefs.accent). */
+    fun accentKeyFor(context: Context): String =
+        context.getSharedPreferences("nirvana_prefs", Context.MODE_PRIVATE)
             .getString("accent", DEFAULT_ACCENT) ?: DEFAULT_ACCENT
-        return withAccent(resolvePalette(appTheme, isSystemNight(context), isIncognito), accentKey)
+
+    /** The theme overlay that gives dialogs, switches and text handles the [key] accent. */
+    fun accentOverlay(key: String): Int = when (accent(key).key) {
+        "ocean" -> R.style.ThemeOverlay_Nirvana_Accent_Ocean
+        "teal" -> R.style.ThemeOverlay_Nirvana_Accent_Teal
+        "rose" -> R.style.ThemeOverlay_Nirvana_Accent_Rose
+        "amber" -> R.style.ThemeOverlay_Nirvana_Accent_Amber
+        "violet" -> R.style.ThemeOverlay_Nirvana_Accent_Violet
+        else -> R.style.ThemeOverlay_Nirvana_Accent_Indigo
+    }
+
+    /** Lays the picked accent over [activity]'s theme; later dialogs and sheets pick it up. */
+    fun applyAccentTheme(activity: android.app.Activity) {
+        activity.theme.applyStyle(accentOverlay(accentKeyFor(activity)), true)
     }
 }

@@ -34,4 +34,11 @@ class AccentTest {
         assertEquals("indigo", BrowserTheme.accent("no-such-colour").key)
         assertEquals(6, BrowserTheme.ACCENTS.map { it.key }.toSet().size)
     }
+
+    @Test
+    fun everyAccentHasItsOwnThemeOverlay() {
+        val overlays = BrowserTheme.ACCENTS.map { BrowserTheme.accentOverlay(it.key) }
+        assertEquals(BrowserTheme.ACCENTS.size, overlays.toSet().size)
+        assertEquals(BrowserTheme.accentOverlay("indigo"), BrowserTheme.accentOverlay("unknown"))
+    }
 }

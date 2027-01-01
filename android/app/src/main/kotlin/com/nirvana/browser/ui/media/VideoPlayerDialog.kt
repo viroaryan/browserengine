@@ -50,6 +50,7 @@ import com.nirvana.browser.engine.MseBridge
 import com.nirvana.browser.engine.MseOrHttpDataSource
 import com.nirvana.browser.ui.icons.SiteIcons
 import com.nirvana.browser.ui.kit.Ui
+import com.nirvana.browser.ui.theme.BrowserTheme
 import com.nirvana.browser.ui.theme.TextRole
 import com.nirvana.browser.ui.theme.Type
 import org.json.JSONObject
@@ -207,7 +208,7 @@ object VideoPlayerDialog {
         }
         private val spinner = ProgressBar(activity).apply {
             isIndeterminate = true
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFFA5B4FC.toInt())
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(BrowserTheme.accent(BrowserTheme.accentKeyFor(activity)).dark)
         }
         private var errorPanel: LinearLayout? = null
         private var errorDetailView: TextView? = null
@@ -641,7 +642,7 @@ object VideoPlayerDialog {
             // The seek bar in Nirvana's colours: accent for what's played, a soft white for
             // what's loaded, and a white scrubber.
             video.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
-                setPlayedColor(0xFFA5B4FC.toInt())
+                setPlayedColor(BrowserTheme.accent(BrowserTheme.accentKeyFor(activity)).dark)
                 setScrubberColor(Color.WHITE)
                 setBufferedColor(0x66FFFFFF)
                 setUnplayedColor(0x33FFFFFF)

@@ -305,6 +305,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BrowserTheme.applyAccentTheme(this)
         setContentView(R.layout.activity_main)
 
         rootLayout = findViewById(R.id.rootLayout)
@@ -662,6 +663,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        BrowserTheme.applyAccentTheme(this)
         JsDialogs.attach(this)
         if (tabs.isNotEmpty()) {
             applyThemeStyling()

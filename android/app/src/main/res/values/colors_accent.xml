@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Accent colours the user can pick in Settings; must match BrowserTheme.ACCENTS. -->
+    <color name="accent_indigo">#4F46E5</color>
+    <color name="accent_ocean">#0284C7</color>
+    <color name="accent_teal">#0D9488</color>
+    <color name="accent_rose">#E11D48</color>
+    <color name="accent_amber">#D97706</color>
+    <color name="accent_violet">#7C3AED</color>
+</resources>
