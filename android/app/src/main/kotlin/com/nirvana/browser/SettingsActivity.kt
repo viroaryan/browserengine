@@ -124,11 +124,17 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** Rows settle into place just after the window has grown open. */
+    /** The top card and each section rise into place one after another. */
     private fun playEntrance() {
-        column.alpha = 0f
-        column.translationY = Ui.dp(this, 14).toFloat()
-        column.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(260)
-            .setInterpolator(DecelerateInterpolator(2f)).start()
+        val rise = Ui.dp(this, 18).toFloat()
+        for (i in 0 until column.childCount) {
+            val v = column.getChildAt(i)
+            if (v.visibility != View.VISIBLE) continue
+            v.alpha = 0f
+            v.translationY = rise
+            v.animate().alpha(1f).translationY(0f).setStartDelay(90L + 28L * i.coerceAtMost(12)).setDuration(320)
+                .setInterpolator(DecelerateInterpolator(2f)).start()
+        }
     }
 
     // ---- layout ---------------------------------------------------------------------------
