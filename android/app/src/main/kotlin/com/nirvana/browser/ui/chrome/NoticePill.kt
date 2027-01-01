@@ -23,6 +23,7 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
     private var pill: LinearLayout? = null
     private var icon: ImageView? = null
     private var label: TextView? = null
+    private var actionView: TextView? = null
     private val hide = Runnable { dismiss() }
 
     fun show(
@@ -30,7 +31,9 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
         palette: BrowserPalette,
         long: Boolean = false,
         iconRes: Int = R.drawable.ic_check,
-        bottomMarginDp: Int = 84
+        bottomMarginDp: Int = 84,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
     ) {
         val p = palette
         fun dp(v: Int) = Ui.dp(activity, v)
@@ -45,10 +48,16 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
                 layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
             }
             val tv = Ui.text(activity, TextRole.BODY_STRONG, 0, "", 2)
+            val act = Ui.text(activity, TextRole.LABEL, 0, "", 1).apply {
+                setPadding(dp(16), dp(6), dp(4), dp(6))
+                visibility = View.GONE
+            }
             addView(iv)
             addView(tv)
+            addView(act)
             icon = iv
             label = tv
+            actionView = act
             host.addView(this, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -75,6 +84,24 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
         icon?.setImageResource(iconRes)
         icon?.setColorFilter(if (p.isDark) p.accentColor.darken() else com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey).dark)
         view.contentDescription = text
+        // An optional action at the pill's end, such as Undo, in the accent.
+        actionView?.let { a ->
+            if (actionLabel != null && onAction != null) {
+                a.visibility = View.VISIBLE
+                a.text = actionLabel
+                a.setTextColor(if (p.isDark) com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey).light
+                    else com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey).dark)
+                a.contentDescription = actionLabel
+                a.setOnClickListener {
+                    onAction()
+                    dismiss()
+                }
+            } else {
+                a.visibility = View.GONE
+                a.setOnClickListener(null)
+                a.isClickable = false
+            }
+        }
         view.bringToFront()
 
         view.removeCallbacks(hide)
@@ -88,7 +115,7 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
         }
         view.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(200)
             .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
-        view.postDelayed(hide, if (long) 3500L else 2000L)
+        view.postDelayed(hide, if (actionLabel != null) 4500L else if (long) 3500L else 2000L)
     }
 
     fun dismiss() {

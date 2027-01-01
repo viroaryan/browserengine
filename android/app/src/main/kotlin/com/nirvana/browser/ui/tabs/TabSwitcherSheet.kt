@@ -29,6 +29,9 @@ object TabSwitcherSheet {
 
         /** A card was swiped away and its tab closed; the switcher can be shown again. */
         fun onSwipedClosed() {}
+
+        /** Reopen closed tab was tapped. */
+        fun onReopenClosed() {}
     }
 
     fun show(
@@ -36,7 +39,8 @@ object TabSwitcherSheet {
         tabs: List<BrowserTab>,
         activeIndex: Int,
         palette: BrowserPalette,
-        callbacks: Callbacks
+        callbacks: Callbacks,
+        closedTitle: String? = null
     ) {
         val title = if (tabs.size == 1) "1 tab" else "${tabs.size} tabs"
         val f = BrowserListsSheet.frame(activity, palette, title, fullHeight = tabs.size > 2)
@@ -54,6 +58,37 @@ object TabSwitcherSheet {
             }
         }
         f.body.addView(segTrack)
+
+        // The last closed tab, one tap from coming back.
+        val reopen = if (closedTitle == null) null else LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val r = dp(18).toFloat()
+            background = Ui.ripple(palette, Ui.rounded(palette.accentSoftBg, r), r)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(16), 0, dp(16), dp(12))
+            }
+            contentDescription = "Reopen closed tab, $closedTitle"
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_undo)
+                setColorFilter(palette.accentColor)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) }
+            })
+            addView(Ui.text(activity, TextRole.BODY_STRONG, palette.accentColor, "Reopen closed tab", 1))
+            addView(Ui.text(activity, TextRole.SUPPORTING, palette.secondaryText, closedTitle, 1).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) }
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            setOnClickListener {
+                f.dialog.dismiss()
+                callbacks.onReopenClosed()
+            }
+        }
+        reopen?.let {
+            Ui.pressScale(it, 0.97f)
+            f.body.addView(it)
+        }
 
         val gap = dp(12)
         val grid = LinearLayout(activity).apply {
@@ -125,6 +160,7 @@ object TabSwitcherSheet {
             segTrack.removeAllViews()
             segTrack.addView(segment("Tabs", tabs.size - privateCount, R.drawable.ic_grid, false))
             segTrack.addView(segment("Private", privateCount, R.drawable.ic_incognito, true))
+            reopen?.visibility = if (showPrivate) View.GONE else View.VISIBLE
             newTabLabel.text = if (showPrivate) activity.getString(R.string.new_private_tab) else "New tab"
             newTab.contentDescription = newTabLabel.text
             grid.removeAllViews()

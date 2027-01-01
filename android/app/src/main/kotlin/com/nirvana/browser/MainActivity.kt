@@ -2005,6 +2005,7 @@ class MainActivity : AppCompatActivity() {
         if (index !in tabs.indices) return
         stopLoading()
         val closing = tabs[index]
+        if (rememberClosed(closing)) notice("Tab closed", actionLabel = "Undo") { reopenClosedTab() }
         TabThumbnailStore.remove(closing.id)
         // Private tabs never outlive their jar: wipe cookies/storage before closing.
         if (closing.isIncognito) nirvanaView.clearTabData(closing.nativeId)
@@ -2066,7 +2067,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onSwipedClosed() {
                     if (tabs.size > 1) showTabsSheet()
                 }
-            }
+                override fun onReopenClosed() = reopenClosedTab()
+            },
+            closedTitle = closedTabs.firstOrNull()?.let { it.title.ifBlank { SiteIcons.hostOf(it.url) ?: it.url } }
         )
     }
 
@@ -2317,12 +2320,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A short confirmation in a pill above the bottom bar (instead of a system toast). */
-    private fun notice(text: CharSequence, long: Boolean = false) {
+    private fun notice(text: CharSequence, long: Boolean = false, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
         // Something that didn't happen gets an info mark instead of a tick.
         val t = text.toString()
         val problem = listOf("Couldn't", "Unable", "failed", "unavailable", "first", "Wait", "Stopped")
             .any { t.contains(it, ignoreCase = false) }
-        notices.show(text, currentPalette(), long, if (problem) R.drawable.ic_info else R.drawable.ic_check)
+        notices.show(text, currentPalette(), long, if (problem) R.drawable.ic_info else R.drawable.ic_check,
+            actionLabel = actionLabel, onAction = onAction)
+    }
+
+    /** A closed normal tab, kept so Undo or Reopen closed tab can bring it back. */
+    private class ClosedTab(
+        val title: String,
+        val url: String,
+        val isSearchSerp: Boolean,
+        val searchQuery: String,
+        val back: List<HistoryStep>,
+        val desktopMode: Boolean
+    )
+
+    private val closedTabs = kotlin.collections.ArrayDeque<ClosedTab>()
+
+    /** True when [tab] was kept (private tabs and the start page are not). */
+    private fun rememberClosed(tab: BrowserTab): Boolean {
+        if (tab.isIncognito || tab.isOnHome || tab.url.isEmpty()) return false
+        closedTabs.addFirst(ClosedTab(tab.title, tab.url, tab.isSearchSerp, tab.searchQuery, tab.backStack.toList(), tab.desktopMode))
+        while (closedTabs.size > 10) closedTabs.removeLast()
+        return true
+    }
+
+    /** Opens the most recently closed tab again, where it was and with its back history. */
+    private fun reopenClosedTab() {
+        val c = closedTabs.removeFirstOrNull() ?: return
+        createNewTab(false)
+        val tab = currentTab()
+        tab.desktopMode = c.desktopMode
+        if (c.isSearchSerp && c.searchQuery.isNotEmpty()) performSearch(c.searchQuery, recordHistoryStep = false)
+        else navigateTo(c.url)
+        tab.backStack.addAll(0, c.back)
+        notice("Reopened ${c.title.ifBlank { SiteIcons.hostOf(c.url) ?: "tab" }}")
     }
 
     /** The sheet for a long-pressed link. */
