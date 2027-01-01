@@ -1,6 +1,6 @@
 package com.nirvana.browser.engine
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
 import android.content.Context
 import org.json.JSONObject
 
