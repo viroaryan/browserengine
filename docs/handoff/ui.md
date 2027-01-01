@@ -93,6 +93,11 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
     the list (download manager id, or content uri for page-made files); `Downloads.start/save`
     take optional callbacks. Private tabs record nothing. Menu's Clear data became a red row.
 30. What's new `EDITION = 2`; emulator script shoots Downloads and the teal accent.
+31. Back to top (`ui/chrome/BackToTopButton.kt`, `NirvanaView.smoothScrollToTop` using the
+    abs-scroll path of `scheduleScrollRender`; a touch cancels it).
+32. Undo a closed tab: `MainActivity.closedTabs` (10, normal tabs only, with back history),
+    `NoticePill.show(actionLabel, onAction)`, Reopen closed tab row in `TabSwitcherSheet`.
+33. Download pills get a View action that opens the Downloads sheet.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.

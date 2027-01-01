@@ -31,6 +31,8 @@ object WhatsNewSheet {
             "Settings, Appearance: six accent colours. Bars, buttons, dialogs and the start page follow it."),
         Item(R.drawable.ic_download, Ui.Wells.TEAL, "Downloads in the menu",
             "Every file you saved, with live progress, ready to open with a tap."),
+        Item(R.drawable.ic_undo, Ui.Wells.ORANGE, "Undo a closed tab",
+            "Closed one by mistake? Tap Undo, or Reopen closed tab in the tab switcher."),
         Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
             "Deep in a long page, scroll up a little and a round button glides you to the top."),
         Item(R.drawable.ic_home, Ui.Wells.INDIGO, "A new start page",
@@ -41,7 +43,7 @@ object WhatsNewSheet {
             "Swipe a tab card sideways to close it, and switch between normal and private tabs."),
         Item(R.drawable.ic_share, Ui.Wells.BLUE, "Long-press any link",
             "Open it in a new or private tab, copy it, share it or add it to your start page."),
-        Item(R.drawable.ic_more, Ui.Wells.ORANGE, "A quicker menu",
+        Item(R.drawable.ic_more, Ui.Wells.SLATE, "A quicker menu",
             "Everything in one grid, with Reader, Desktop and Dark pages as one-tap switches.")
     )
 

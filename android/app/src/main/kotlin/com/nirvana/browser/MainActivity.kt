@@ -1063,7 +1063,8 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (bytes == null) {
                     val name = com.nirvana.browser.engine.Downloads.start(this, offer, cookie) { id -> logDownload(offer, currentTab().isIncognito, managerId = id) }
-                    notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
+                    if (name != null) notice("Downloading $name", actionLabel = if (currentTab().isIncognito) null else "View") { showDownloadsSheet() }
+                    else notice("Couldn't start the download", long = true)
                 } else {
                     val incognito = currentTab().isIncognito
                     Thread {
@@ -1071,7 +1072,8 @@ class MainActivity : AppCompatActivity() {
                             logDownload(offer, incognito, contentUri = uri?.toString().orEmpty(), size = bytes.size.toLong())
                         }
                         runOnUiThread {
-                            notice(if (name != null) "Saved $name to Downloads" else "Couldn't save the file", long = name == null)
+                            if (name != null) notice("Saved $name to Downloads", actionLabel = if (incognito) null else "View") { showDownloadsSheet() }
+                            else notice("Couldn't save the file", long = true)
                         }
                     }.start()
                 }
@@ -1451,7 +1453,8 @@ class MainActivity : AppCompatActivity() {
                     setLoadingState(false)
                     etUrl.setText(if (before.isSearchSerp) before.searchQuery else omniboxText(before.url))
                     val name = com.nirvana.browser.engine.Downloads.start(this, download, cookie) { id -> logDownload(download, currentTab().isIncognito, managerId = id) }
-                    notice(if (name != null) "Downloading $name" else "Couldn't start the download", long = name == null)
+                    if (name != null) notice("Downloading $name", actionLabel = if (currentTab().isIncognito) null else "View") { showDownloadsSheet() }
+                    else notice("Couldn't start the download", long = true)
                     updateTabUiState()
                 }
                 return@submit
