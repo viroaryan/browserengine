@@ -26,6 +26,24 @@ pub struct FormState {
     /// The word the keyboard is still composing: the field, and the word's start and
     /// length in characters. It is underlined, as browsers show it.
     pub composition: Option<(NodeId, usize, usize)>,
+    /// How far the focused one-line field's text is scrolled left, in CSS px, so the caret
+    /// stays in view when the text is longer than the box (see [`keep_caret_in_view`]).
+    pub field_scroll_x: f32,
+}
+
+/// The focused one-line field's text scroll after the caret moved: unchanged while the
+/// caret is in view, otherwise just far enough to show it (with `margin` px past it when
+/// there is text there), never past the start or leaving space after the text's end.
+pub fn keep_caret_in_view(prev: f32, caret_x: f32, text_w: f32, box_w: f32) -> f32 {
+    const CARET_W: f32 = 2.0;
+    let max = (text_w + CARET_W - box_w).max(0.0);
+    let mut scroll = prev.clamp(0.0, max);
+    if caret_x < scroll {
+        scroll = caret_x;
+    } else if caret_x + CARET_W > scroll + box_w {
+        scroll = caret_x + CARET_W - box_w;
+    }
+    scroll.clamp(0.0, max)
 }
 
 /// Builds a `DisplayList` by traversing the layout tree in CSS 2.1 Appendix E painting order.
@@ -1895,6 +1913,8 @@ fn paint_box_self(
                 .unwrap_or_else(nirvana_font::default_resolved);
             let letter_spacing = style.map(|s| s.letter_spacing).unwrap_or(0.0);
             let text_color = style.map(|s| s.painted_color()).unwrap_or(Rgba::new(0, 0, 0, 255));
+            // The focused one-line field's text scrolls to keep the caret in view.
+            let field_scroll = if is_focused && is_input && !is_button { form_state.field_scroll_x } else { 0.0 };
 
             // Selection Highlight (a textarea's is drawn per line with its text)
             if let Some((sel_start, sel_end)) = selection_opt.filter(|_| !is_textarea) {
@@ -1903,8 +1923,8 @@ fn paint_box_self(
                 if start != end {
                     let pre_str: String = display_text.chars().take(start).collect();
                     let sel_str: String = display_text.chars().skip(start).take(end - start).collect();
-                    let sel_x =
-                        layout_box.dimensions.content.origin.x + nirvana_font::measure_run(&font, &pre_str, font_size, letter_spacing);
+                    let sel_x = layout_box.dimensions.content.origin.x - field_scroll
+                        + nirvana_font::measure_run(&font, &pre_str, font_size, letter_spacing);
                     let sel_w = nirvana_font::measure_run(&font, &sel_str, font_size, letter_spacing);
                     list.push(DisplayCommand::TextSelection {
                         rect: Rect::new(
@@ -2013,7 +2033,8 @@ fn paint_box_self(
                     content_rect.origin.x + (content_rect.width() - text_w) * 0.5
                 } else {
                     content_rect.origin.x
-                } + text_indent;
+                } + text_indent
+                    - field_scroll;
                 if text_x + text_w > clip_rect.x() && text_x < clip_rect.right() {
                     list.push(DisplayCommand::Text {
                         text: display_text.clone(),
@@ -2084,7 +2105,8 @@ fn paint_box_self(
                 } else {
                     let prefix: String = display_text.chars().take(bounded_idx).collect();
                     (
-                        layout_box.dimensions.content.origin.x + nirvana_font::measure_run(&font, &prefix, font_size, letter_spacing),
+                        layout_box.dimensions.content.origin.x - field_scroll
+                            + nirvana_font::measure_run(&font, &prefix, font_size, letter_spacing),
                         layout_box.dimensions.content.origin.y + 2.0,
                         (layout_box.dimensions.content.height() - 4.0).max(14.0),
                     )
@@ -2369,7 +2391,7 @@ fn paint_list_marker(
 /// the index (in chars of `text`) where it starts. Breaks at `\n`, and past the width after
 /// the last space on the line (spaces hang at its end), or inside a word that does not fit
 /// a line by itself.
-pub(crate) fn wrap_textarea_text(text: &str, width: f32, char_w: impl Fn(char) -> f32) -> Vec<(usize, String)> {
+pub fn wrap_textarea_text(text: &str, width: f32, char_w: impl Fn(char) -> f32) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut base = 0usize;
     for para in text.split('\n') {

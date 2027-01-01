@@ -285,6 +285,9 @@ pub struct NirvanaEngine {
     /// The scroll place the scroll anchor was picked at, for the layout now on screen; a
     /// new pick is needed once the page scrolls or is laid out again.
     anchor_picked_at: Option<(f32, f32)>,
+    /// The focused one-line field and how far its text is scrolled left (CSS px), so the
+    /// caret stays in view while typing past the box's width.
+    field_scroll: (Option<NodeId>, f32),
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
@@ -645,6 +648,7 @@ impl NirvanaEngine {
             scroll_restore_next: None,
             scroll_restore: None,
             anchor_picked_at: None,
+            field_scroll: (None, 0.0),
             open_value_picker: None,
             slider_drag: None,
             wake_lock_on: false,
@@ -3593,11 +3597,13 @@ impl NirvanaEngine {
         self.last_metrics.layout_reused = layout_reused;
 
         let raster_start = std::time::Instant::now();
+        let field_scroll_x = self.update_field_scroll(layout_root.as_ref(), style_tree, &dom);
         let form_state = FormState {
             focused_node: self.focused_element,
             inputs: self.input_buffers.clone(),
             scroll_offsets: self.element_scroll.clone(),
             composition: self.composition,
+            field_scroll_x,
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
@@ -5271,7 +5277,7 @@ impl NirvanaEngine {
                 })
             });
             if is_text_input {
-                let cursor_idx = self.field_index_at(focus_node, screen_x);
+                let cursor_idx = self.field_index_at(focus_node, screen_x, screen_y);
                 self.focus(focus_node, cursor_idx);
             } else {
                 self.blur();
@@ -5543,6 +5549,12 @@ impl NirvanaEngine {
     }
 
     /// Where the caret is in the focused field, in characters.
+    /// How far the focused one-line field's text is scrolled left to keep the caret in
+    /// view, in CSS px (0 when it fits or no such field is focused).
+    pub fn focused_field_scroll(&self) -> f32 {
+        if self.field_scroll.0 == self.focused_element { self.field_scroll.1 } else { 0.0 }
+    }
+
     pub fn focused_caret(&self) -> Option<usize> {
         let node = self.focused_element?;
         let (value, cursor, _) = self.get_input_state(node);
@@ -5974,30 +5986,106 @@ impl NirvanaEngine {
 
     /// The character of the field `node` under the screen point's `x`, as a caret place
     /// (before the character when the point is on its left half).
-    fn field_index_at(&self, node: NodeId, screen_x: f32) -> usize {
-        let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
-        let rel_x = if let Some(ref root) = self.layout_root
-            && let Some(lbox) = find_box_for_node(root, node)
-        {
-            (doc_x - lbox.dimensions.content.origin.x).max(0.0)
+    fn field_index_at(&self, node: NodeId, screen_x: f32, screen_y: f32) -> usize {
+        let scale = self.render_scale();
+        let (doc_x, doc_y) = (screen_x / scale + self.scroll_x, screen_y / scale + self.scroll_y);
+        let (Some(root), Some(styles)) = (self.layout_root.as_ref(), self.style_tree.as_deref()) else {
+            return self.get_input_state(node).0.chars().count();
+        };
+        let Some(lbox) = find_box_for_node(root, node) else {
+            return self.get_input_state(node).0.chars().count();
+        };
+        let content = lbox.dimensions.content;
+        let (text, font, size, spacing) = self.field_paint_text(node, styles);
+        let measure = |s: &str| nirvana_font::measure_run(&font, s, size, spacing);
+        // The character nearest `x` on a line (before it when `x` is on its left half).
+        let index_in = |line: &str, x: f32| {
+            let mut prev = 0.0;
+            for (i, _) in line.chars().enumerate() {
+                let next = measure(&line.chars().take(i + 1).collect::<String>());
+                if x < (prev + next) / 2.0 {
+                    return i;
+                }
+                prev = next;
+            }
+            line.chars().count()
+        };
+        let textarea = self.dom.as_ref().is_some_and(|d| d.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("textarea")));
+        if !textarea {
+            let scroll = if self.field_scroll.0 == Some(node) { self.field_scroll.1 } else { 0.0 };
+            return index_in(&text, doc_x - content.origin.x + scroll);
+        }
+        // A textarea: the wrapped line under the point (as painted), then the character.
+        let style = styles.get_style(node);
+        let face = &font.face.font;
+        let glyph_h = face.rounded_ascent(size) + face.rounded_descent(size);
+        let line_h = style.map(|s| s.line_height).filter(|lh| *lh > 0.0).unwrap_or_else(|| glyph_h.max(size * 1.15));
+        let lines = nirvana_gfx::builder::wrap_textarea_text(&text, content.width(), |c| {
+            nirvana_font::measure_run(&font, c.encode_utf8(&mut [0u8; 4]), size, spacing)
+        });
+        if lines.is_empty() {
+            return 0;
+        }
+        let (_, caret, _) = self.get_input_state(node);
+        let caret_line = lines.iter().rposition(|(start, _)| *start <= caret).unwrap_or(0);
+        let ta_scroll = if self.focused_element == Some(node) {
+            ((caret_line as f32 + 1.0) * line_h - content.height()).max(0.0)
         } else {
             0.0
         };
-        let style = self.style_tree.as_ref().and_then(|st| st.get_style(node));
-        let font_size = style.map(|s| s.font_size).unwrap_or(16.0);
+        let row = (((doc_y - content.origin.y + ta_scroll) / line_h).floor().max(0.0) as usize).min(lines.len() - 1);
+        let (start, line) = &lines[row];
+        // A line that wrapped ends before its last space, so a tap past its end lands
+        // before the break, not on the next line.
+        let n = line.chars().count();
+        let wrapped = lines.get(row + 1).is_some_and(|(next, _)| *next == start + n);
+        let at = index_in(line, (doc_x - content.origin.x).max(0.0));
+        start + if wrapped && at == n && n > 0 { n - 1 } else { at }
+    }
+
+    /// The text of `node` as painted (bullets for a password), its font, size and
+    /// letter spacing.
+    fn field_paint_text(
+        &self,
+        node: NodeId,
+        style_tree: &StyleTree,
+    ) -> (String, nirvana_font::ResolvedFont, f32, f32) {
+        let style = style_tree.get_style(node);
         let font = style.map(|s| s.font.clone()).unwrap_or_else(nirvana_font::default_resolved);
+        let size = style.map(|s| s.font_size).unwrap_or(16.0);
+        let spacing = style.map(|s| s.letter_spacing).unwrap_or(0.0);
         let text = self.get_input_state(node).0;
-        let password = self.is_password_field(node);
-        let mut accum = 0.0;
-        for (i, c) in text.chars().enumerate() {
-            let shown = if password { "•".to_string() } else { c.to_string() };
-            let w = nirvana_font::measure_run(&font, &shown, font_size, 0.0);
-            if rel_x < accum + (w / 2.0) {
-                return i;
-            }
-            accum += w;
-        }
-        text.chars().count()
+        let text = if self.is_password_field(node) { "\u{2022}".repeat(text.chars().count()) } else { text };
+        (text, font, size, spacing)
+    }
+
+    /// Keeps the focused one-line field's caret in view: returns (and remembers) how far
+    /// its text is scrolled left for this frame.
+    fn update_field_scroll(&mut self, root: Option<&LayoutBox>, style_tree: &StyleTree, dom: &DomTree) -> f32 {
+        let one_line = |n: NodeId| {
+            dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+                && !dom.get_attribute(n, "type").is_some_and(|t| {
+                    matches!(t.trim().to_ascii_lowercase().as_str(), "submit" | "button" | "reset" | "image")
+                })
+        };
+        let Some((node, lbox)) = self
+            .focused_element
+            .filter(|&n| one_line(n))
+            .and_then(|n| root.and_then(|r| find_box_for_node(r, n)).map(|b| (n, b)))
+        else {
+            self.field_scroll = (None, 0.0);
+            return 0.0;
+        };
+        let box_w = lbox.dimensions.content.width();
+        let (text, font, size, spacing) = self.field_paint_text(node, style_tree);
+        let caret = self.get_input_state(node).1.min(text.chars().count());
+        let prefix: String = text.chars().take(caret).collect();
+        let caret_x = nirvana_font::measure_run(&font, &prefix, size, spacing);
+        let text_w = nirvana_font::measure_run(&font, &text, size, spacing);
+        let prev = if self.field_scroll.0 == Some(node) { self.field_scroll.1 } else { 0.0 };
+        let scroll = nirvana_gfx::builder::keep_caret_in_view(prev, caret_x, text_w, box_w);
+        self.field_scroll = (Some(node), scroll);
+        scroll
     }
 
     fn is_password_field(&self, node: NodeId) -> bool {
@@ -6020,7 +6108,7 @@ impl NirvanaEngine {
         if !self.is_keyboard_field(node) {
             return None;
         }
-        let at = self.field_index_at(node, screen_x);
+        let at = self.field_index_at(node, screen_x, screen_y);
         self.focus(node, at);
         let (text, _, _) = self.get_input_state(node);
         let chars: Vec<char> = text.chars().collect();
@@ -8068,6 +8156,7 @@ impl NirvanaEngine {
                     inputs: self.input_buffers.clone(),
                     scroll_offsets: HashMap::new(),
                     composition: None,
+                    field_scroll_x: 0.0,
                 };
                 let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images.borrow(), &form_state, Size::new(css_w, doc_h));
                 strip_viewport_clips(&mut list, css_h, doc_h);

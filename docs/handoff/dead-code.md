@@ -1303,3 +1303,22 @@ What was fake or unused, and what it is now:
   toolbar is drawn by Android; the picture marks where it shows).
 - Left: no drag handles inside a field (the keyboard's cursor keys and space-bar swipe
   move the selection); read-only fields cannot be selected for copying yet.
+
+## Round 62: long text in a text box stays in view; textarea taps land on the right line (Jan 1)
+- **Missing:** a one-line field painted its text from the box's left edge with no
+  sideways scroll, so typing past the box's width hid what was typed and the caret (it
+  went off the right edge). A tap in a textarea used only the finger's x, so a tap on any
+  line put the caret on the first line.
+- Builder: `FormState::field_scroll_x` shifts the focused one-line field's text,
+  selection and caret; `keep_caret_in_view` (pure) keeps the scroll while the caret is
+  visible and moves it just enough otherwise, never past the start or the text's end.
+  `wrap_textarea_text` is now public for hit testing.
+- Engine: `update_field_scroll` remembers the focused field's scroll each frame
+  (`field_scroll`, reset when focus moves); `field_index_at(node, x, y)` measures the
+  painted text (bullets for passwords, letter spacing) with the scroll added, and in a
+  textarea picks the wrapped line under the finger (with the textarea's own scroll) and
+  keeps a tap past a wrapped line's end on that line. `focused_field_scroll` for tests.
+- Tests: `field_scroll_test.rs` (2). Suite 4147 pass, 1 known; clippy clean.
+- Screenshot: /mnt/project-files/browserengine-shots/round62-long-text-in-box.png.
+- Left: no drag-to-scroll inside a field; `text-align: right/center` inputs still paint
+  from the left.
