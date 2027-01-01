@@ -50,6 +50,10 @@ pub struct ResolvedFont {
     /// character the chosen face lacks, before the system fallback chain (CSS Fonts 4
     /// §5.1). `None` when nothing follows.
     pub later: Option<Arc<LaterFamilies>>,
+    /// The family asked for first is a web font still in its block period (see
+    /// `begin_font_block`): the text is laid out with this fallback face but not drawn,
+    /// so an icon font's `home` does not flash up as a word before the icon arrives.
+    pub hidden: bool,
 }
 
 /// The rest of a `font-family` list and the style it was asked in (see `ResolvedFont::later`).
@@ -499,6 +503,7 @@ impl FontRegistry {
                 synthetic_italic: italic && !chosen.italic,
                 face,
                 later: None,
+                hidden: false,
             },
             weight,
         ))
@@ -606,6 +611,7 @@ impl FontRegistry {
             synthetic_bold,
             synthetic_italic,
             later: None,
+            hidden: false,
         })
     }
 
@@ -671,8 +677,14 @@ impl FontRegistry {
     ///
     /// Always succeeds: the embedded default face is the terminal fallback.
     pub fn resolve(&self, families: &[String], weight: u16, italic: bool) -> ResolvedFont {
+        let mut hidden = false;
         for (i, family) in families.iter().enumerate() {
+            if ANY_FONT_BLOCKS.load(std::sync::atomic::Ordering::Acquire) && self.in_font_block(family) {
+                hidden = true;
+                continue;
+            }
             if let Some(mut resolved) = self.resolve_one(family, weight, italic) {
+                resolved.hidden = hidden;
                 let rest: Vec<String> = families[i + 1..]
                     .iter()
                     .filter(|f| {
@@ -687,15 +699,24 @@ impl FontRegistry {
                 return resolved;
             }
         }
-        if let Some(resolved) = self.lookup_family("arial", weight, italic) {
+        if let Some(mut resolved) = self.lookup_family("arial", weight, italic) {
+            resolved.hidden = hidden;
             return resolved;
         }
         ResolvedFont {
+            hidden,
             face: self.embedded_default(),
             synthetic_bold: weight >= 600,
             synthetic_italic: italic,
             later: None,
         }
+    }
+
+    /// Whether `family` is a web font in its block period that has no face yet.
+    fn in_font_block(&self, family: &str) -> bool {
+        let key = normalize_family(family.trim().trim_matches(['"', '\'']));
+        let blocked = FONT_BLOCKS.lock().is_ok_and(|b| b.iter().any(|(k, _)| *k == key));
+        blocked && !self.loaded.lock().is_ok_and(|m| m.get(&key).is_some_and(|f| !f.is_empty()))
     }
 
     /// The face one entry of a `font-family` list names, if any.
@@ -885,6 +906,65 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     }
     // Bumped after the face is in, so a reader that sees the new value also sees the face.
     FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Web font families in their block period: normalized family and when it started.
+static FONT_BLOCKS: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+static ANY_FONT_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long text set in a blocked web font stays invisible at most (CSS Fonts 4
+/// `font-display: block`, as Chrome: 3 s), after which the fallback face shows.
+pub const FONT_BLOCK_PERIOD: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Starts the block period of a web font `family` that is still downloading: until it
+/// arrives (or the period ends) text asking for it first is laid out in the fallback
+/// face but not drawn. Meant for icon fonts, whose fallback text is the icon's name.
+pub fn begin_font_block(family: &str) {
+    let key = normalize_family(family.trim().trim_matches(['"', '\'']));
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut b) = FONT_BLOCKS.lock() {
+        if !b.iter().any(|(k, _)| *k == key) {
+            b.push((key, std::time::Instant::now()));
+        }
+        ANY_FONT_BLOCKS.store(true, std::sync::atomic::Ordering::Release);
+    }
+    FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Ends block periods: of `family`, or of every family when `None` (downloads over, or
+/// a new page). Ended periods older than [`FONT_BLOCK_PERIOD`] go too. Returns whether
+/// any ended, so the caller lays text out (and draws it) again.
+pub fn end_font_blocks(family: Option<&str>) -> bool {
+    let key = family.map(|f| normalize_family(f.trim().trim_matches(['"', '\''])));
+    let Ok(mut b) = FONT_BLOCKS.lock() else { return false };
+    let before = b.len();
+    b.retain(|(k, at)| key.as_ref().is_some_and(|key| key != k) && at.elapsed() < FONT_BLOCK_PERIOD);
+    ANY_FONT_BLOCKS.store(!b.is_empty(), std::sync::atomic::Ordering::Release);
+    let ended = b.len() != before;
+    drop(b);
+    if ended {
+        FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    ended
+}
+
+/// Ends the block periods older than [`FONT_BLOCK_PERIOD`]; true when any ended.
+pub fn expire_font_blocks() -> bool {
+    if !ANY_FONT_BLOCKS.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let Ok(mut b) = FONT_BLOCKS.lock() else { return false };
+    let before = b.len();
+    b.retain(|(_, at)| at.elapsed() < FONT_BLOCK_PERIOD);
+    ANY_FONT_BLOCKS.store(!b.is_empty(), std::sync::atomic::Ordering::Release);
+    let ended = b.len() != before;
+    drop(b);
+    if ended {
+        FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    ended
 }
 
 /// Set once a web font family has more than one `unicode-range` subset registered.

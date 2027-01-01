@@ -330,6 +330,31 @@ pub fn rasterize_run_directed(
     letter_spacing: f32,
     base_rtl: bool,
 ) -> Vec<PlacedGlyph> {
+    let mut glyphs = place_run(resolved, text, font_size, letter_spacing, base_rtl);
+    if resolved.hidden {
+        // Block period of the font asked for: same positions, no ink.
+        for g in &mut glyphs {
+            g.bitmap = Arc::new(crate::rasterizer::GlyphBitmap {
+                width: 0,
+                height: 0,
+                xmin: 0,
+                ymin: 0,
+                advance_width: g.bitmap.advance_width,
+                alpha_mask: Vec::new(),
+                color: None,
+            });
+        }
+    }
+    glyphs
+}
+
+fn place_run(
+    resolved: &ResolvedFont,
+    text: &str,
+    font_size: f32,
+    letter_spacing: f32,
+    base_rtl: bool,
+) -> Vec<PlacedGlyph> {
     if text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
         return Vec::new();
     }

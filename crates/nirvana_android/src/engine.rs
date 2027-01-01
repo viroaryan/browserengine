@@ -4041,16 +4041,20 @@ impl NirvanaEngine {
     /// Registers web fonts that arrived since the last tick; true when any did (the font
     /// generation in the style key then makes the next frame lay text out again).
     fn drain_late_web_fonts(&mut self) -> bool {
-        let Some(rx) = self.late_web_fonts.as_ref() else { return false };
-        let mut added = false;
+        // An icon font's block period (see `fetch_web_fonts_from_sheets`) ends after 3 s.
+        let mut added = nirvana_font::registry::expire_font_blocks();
+        let Some(rx) = self.late_web_fonts.as_ref() else { return added };
         loop {
             match rx.try_recv() {
                 Ok((family, weight, italic, bytes)) => {
                     added |= nirvana_font::register_web_font(&family, weight, italic, &bytes);
+                    added |= nirvana_font::registry::end_font_blocks(Some(&family));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // Downloads are over: a font that never came shows its fallback text.
                     self.late_web_fonts = None;
+                    added |= nirvana_font::registry::end_font_blocks(None);
                     break;
                 }
             }
@@ -9629,6 +9633,14 @@ fn fetch_web_fonts_from_sheets(
     // Downloads run on their own thread and hand each face over as it lands, so the
     // first paint waits at most `FONT_BLOCK` and later faces swap in on a later frame
     // (`font-display: swap`, which is what most sites ask for).
+    // A new page: earlier block periods are over.
+    nirvana_font::registry::end_font_blocks(None);
+    let mut icon_families: Vec<String> = Vec::new();
+    for (family, ..) in &jobs {
+        if is_icon_font_family(family) && !icon_families.iter().any(|f| f.eq_ignore_ascii_case(family)) {
+            icon_families.push(family.clone());
+        }
+    }
     let (tx, rx) = std::sync::mpsc::channel::<WebFont>();
     let loader = loader.clone();
     let gate = gate.clone();
@@ -9673,13 +9685,21 @@ fn fetch_web_fonts_from_sheets(
     });
 
     let deadline = std::time::Instant::now() + FONT_BLOCK;
-    let mut results = Vec::new();
+    let mut results: Vec<WebFont> = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         match rx.recv_timeout(left) {
             Ok(font) => results.push(font),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return (results, None),
+        }
+    }
+    // An icon font still downloading: its text is the icons' names ("home", "search"), so
+    // the first paint lays it out but does not draw it until the font lands (at most 3 s,
+    // as Chrome does for `font-display: block`, which icon font CSS asks for).
+    for family in &icon_families {
+        if !results.iter().any(|(f, ..)| f.eq_ignore_ascii_case(family)) {
+            nirvana_font::registry::begin_font_block(family);
         }
     }
     if std::env::var_os("NIRVANA_DEBUG_FONTS").is_some() {

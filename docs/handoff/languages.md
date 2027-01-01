@@ -474,6 +474,27 @@ wins over the system emoji font for emoji, as in Chrome.
 
 Test: `a_character_the_first_family_lacks_comes_from_the_next_family_listed`.
 
+## Round 23 (Jan 1): icon fonts stay invisible while they load
+
+The first paint waits 500 ms (`FONT_BLOCK`) for web fonts, then draws with fallback
+faces and swaps fonts in as they land. For an icon font that meant the icons' names
+("home search menu favorite settings shopping_cart") showed as words until the font
+arrived. Chrome hides that text (`font-display: block`, which icon-font CSS asks for, for
+up to 3 s). Now `fetch_web_fonts_from_sheets` calls `registry::begin_font_block` for each
+icon font family (`is_icon_font_family`) not in time for the first paint; while a family
+is blocked and has no face, `resolve` sets `ResolvedFont::hidden`, and
+`rasterize_run_directed` keeps the fallback glyph positions but drops their ink. The
+block ends when the font lands (it is in the registry), when the downloads end
+(`end_font_blocks(None)` on the channel's disconnect), after `FONT_BLOCK_PERIOD` (3 s,
+`expire_font_blocks` in `drain_late_web_fonts`), or on the next page. Text fonts keep
+the swap behaviour. Checked with a test server that delays the icon fonts 2 s.
+
+`font-display` itself is not parsed (`FontFaceRule` has no field for it); icon fonts
+are recognised by family name.
+
+Tests: `text_in_an_icon_font_still_loading_takes_its_space_but_is_not_drawn`,
+`a_font_that_never_arrives_shows_its_fallback_text_when_downloads_end`.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

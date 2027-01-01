@@ -67,3 +67,33 @@ fn a_character_the_first_family_lacks_comes_from_the_next_family_listed() {
     let drawn: f32 = glyphs.iter().map(|g| g.advance).sum();
     assert!((measure_run(&r, "Hello Привет", 26.0, 0.0) - drawn).abs() < 0.05);
 }
+
+#[test]
+fn text_in_an_icon_font_still_loading_takes_its_space_but_is_not_drawn() {
+    use nirvana_font::registry::{begin_font_block, end_font_blocks};
+    let list = ["Test Icons Still Loading", "sans-serif"].map(String::from);
+    begin_font_block("Test Icons Still Loading");
+    let r = resolve_font(&list, 400, false);
+    assert!(r.hidden);
+    let glyphs = rasterize_run(&r, "home", 24.0, 0.0);
+    assert_eq!(glyphs.len(), 4, "laid out in the fallback face");
+    assert!(glyphs.iter().all(|g| g.bitmap.width == 0 && g.advance > 0.0), "space kept, no ink");
+    // The font arrives: drawn as the icon.
+    assert!(register_web_font("Test Icons Still Loading", 400, false, &fixture("material_icons_home.woff2")));
+    let r = resolve_font(&list, 400, false);
+    assert!(!r.hidden);
+    assert_eq!(rasterize_run(&r, "home", 24.0, 0.0).len(), 1);
+    assert!(end_font_blocks(Some("Test Icons Still Loading")));
+}
+
+#[test]
+fn a_font_that_never_arrives_shows_its_fallback_text_when_downloads_end() {
+    use nirvana_font::registry::{begin_font_block, end_font_blocks};
+    let list = ["Test Icons Never Loaded", "sans-serif"].map(String::from);
+    begin_font_block("Test Icons Never Loaded");
+    assert!(resolve_font(&list, 400, false).hidden);
+    assert!(end_font_blocks(Some("Test Icons Never Loaded")));
+    let r = resolve_font(&list, 400, false);
+    assert!(!r.hidden);
+    assert!(rasterize_run(&r, "home", 24.0, 0.0).iter().any(|g| g.bitmap.width > 0));
+}
