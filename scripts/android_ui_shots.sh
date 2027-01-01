@@ -26,13 +26,17 @@ shot() {
 }
 
 dump() {
+    local err=""
     for _ in 1 2 3 4; do
-        if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; then
+        if err=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1) && ! echo "$err" | grep -qi "error"; then
             adb exec-out cat /sdcard/ui.xml
             return 0
         fi
         sleep 1
     done
+    # A screen that never goes idle (an endless animation) makes every dump fail; say so once
+    # per step, so the MISSING lines after it aren't mistaken for missing buttons.
+    log "MISSING ui dump failed: $(echo "$err" | tr '\n' ' ' | cut -c1-160)" >&2
     return 1
 }
 
