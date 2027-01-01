@@ -5,4 +5,4 @@ pub mod error;
 pub mod parser;
 
 pub use error::UrlError;
-pub use parser::Url;
+pub use parser::{Url, UrlComponent};

@@ -34,6 +34,7 @@ pub fn install_web_apis(vm: &mut Vm) {
         Ok(priti12::typed_array::new_array_buffer(vm, out))
     });
     crate::host::global_set(vm, "__nirvanaCryptoFill", Value::Object(rand_fn));
+    install_url_natives(vm);
     if let Err(e) = crate::host::eval_cached_prelude!(vm, DOMEXCEPTION_PRELUDE, "nirvana:domexception") {
         eprintln!("nirvana_js: DOMException prelude failed: {e}");
     }
@@ -46,6 +47,75 @@ pub fn install_web_apis(vm: &mut Vm) {
     geometry::install(vm);
     compression::install(vm);
     font_loading::install(vm);
+}
+
+/// The `URL` class's parser is nirvana_url's, the one the engine loads pages with:
+/// `__nirvanaUrlParse(input, base?)` and `__nirvanaUrlSet(href, component, value)` return
+/// `[href, protocol, username, password, host, hostname, port, pathname, search, hash,
+/// origin]`, or null when the input is not a URL (`__nirvanaUrlSet` returns the URL
+/// unchanged when the value doesn't fit, as the setters do).
+fn install_url_natives(vm: &mut Vm) {
+    fn parts(vm: &mut Vm, u: &nirvana_url::Url) -> Value {
+        let opt = |o: Option<&str>, mark: char| match o {
+            Some(v) if !v.is_empty() => format!("{mark}{v}"),
+            _ => String::new(),
+        };
+        let fields = [
+            u.as_str(),
+            format!("{}:", u.scheme()),
+            u.username().to_string(),
+            u.password().to_string(),
+            u.host_port(),
+            u.host().unwrap_or("").to_string(),
+            u.explicit_port().map(|p| p.to_string()).unwrap_or_default(),
+            u.path().to_string(),
+            opt(u.query(), '?'),
+            opt(u.fragment(), '#'),
+            u.origin(),
+        ];
+        let vals = fields.iter().map(|f| crate::host::js_str(f)).collect();
+        crate::host::array(vm, vals)
+    }
+    let parse = crate::host::host_fn(vm, "__nirvanaUrlParse", 2, |vm, _this, args, _| {
+        let input = crate::host::arg_str(vm, args, 0)?;
+        let base = match args.get(1) {
+            Some(v) if !v.is_nullish() => {
+                let b = vm.to_string(v)?;
+                match nirvana_url::Url::parse(&b) {
+                    Ok(u) => Some(u),
+                    Err(_) => return Ok(Value::Null),
+                }
+            }
+            _ => None,
+        };
+        Ok(match nirvana_url::Url::parse_with_base(&input, base.as_ref()) {
+            Ok(u) => parts(vm, &u),
+            Err(_) => Value::Null,
+        })
+    });
+    crate::host::global_set(vm, "__nirvanaUrlParse", Value::Object(parse));
+    let set = crate::host::host_fn(vm, "__nirvanaUrlSet", 3, |vm, _this, args, _| {
+        use nirvana_url::UrlComponent as C;
+        let href = crate::host::arg_str(vm, args, 0)?;
+        let which = crate::host::arg_str(vm, args, 1)?;
+        let value = crate::host::arg_str(vm, args, 2)?;
+        let Ok(mut u) = nirvana_url::Url::parse(&href) else { return Ok(Value::Null) };
+        let comp = match &*which {
+            "protocol" => C::Protocol,
+            "username" => C::Username,
+            "password" => C::Password,
+            "host" => C::Host,
+            "hostname" => C::Hostname,
+            "port" => C::Port,
+            "pathname" => C::Pathname,
+            "search" => C::Search,
+            "hash" => C::Hash,
+            _ => return Ok(Value::Null),
+        };
+        let _ = u.set(comp, &value);
+        Ok(parts(vm, &u))
+    });
+    crate::host::global_set(vm, "__nirvanaUrlSet", Value::Object(set));
 }
 
 const STREAMS_PRELUDE: &str = include_str!("streams_prelude.js");
@@ -1294,118 +1364,55 @@ const WEBAPI_SHIM: &str = r#"
             };
         }
         if (typeof g.URL === 'undefined') {
-            function normalizeUrlPath(path) {
-                if (!path) return '/';
-                var segs = String(path).split('/');
-                var out = [];
-                for (var i = 0; i < segs.length; i++) {
-                    var s = segs[i];
-                    if (s === '.' || (s === '' && i > 0 && i < segs.length - 1)) continue;
-                    if (s === '..') { if (out.length > 1) out.pop(); }
-                    else out.push(s);
-                }
-                var res = out.join('/');
-                return res[0] === '/' ? res : '/' + res;
-            }
-            function parseUrlInto(self, raw) {
-                var m = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
-                if (m) {
-                    self._proto = m[1].toLowerCase();
-                    self._host = m[2];
-                    self._hasSlashes = true;
-                    self._path = normalizeUrlPath((m[3] || '/').replace(/ /g, '%20'));
-                    self._search = m[4] && m[4] !== '?' ? m[4] : '';
-                    self._hash = m[5] && m[5] !== '#' ? m[5] : '';
-                } else {
-                    var mo = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?$/);
-                    if (!mo) throw new TypeError('Invalid URL: ' + raw);
-                    self._proto = mo[1].toLowerCase();
-                    self._host = '';
-                    self._hasSlashes = false;
-                    self._path = mo[2] || '';
-                    self._search = mo[3] && mo[3] !== '?' ? mo[3] : '';
-                    self._hash = mo[4] && mo[4] !== '#' ? mo[4] : '';
-                }
-                self._params = null;
+            // The parser is the engine's own (nirvana_url, the URL Standard's state
+            // machine): the page and the browser agree on what every URL means.
+            var URL_FIELDS = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
+            function urlApply(self, p) {
+                self._p = p;
+                self._search = p[8];
             }
             g.URL = function URL(input, base) {
-                var raw = String(input === undefined ? '' : input);
-                if (base !== undefined) {
-                    var b = base instanceof g.URL ? base : new g.URL(base);
-                    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
-                        if (raw === '') {
-                            raw = b.href;
-                        } else if (raw.startsWith('//')) {
-                            raw = b._proto + raw;
-                        } else if (raw.startsWith('/')) {
-                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + raw;
-                        } else if (raw.startsWith('?')) {
-                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + b._path + raw;
-                        } else if (raw.startsWith('#')) {
-                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + b._path + b._search + raw;
-                        } else {
-                            var dir = b._path.replace(/[^\/]*$/, '');
-                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + dir + raw;
-                        }
-                    }
-                }
-                parseUrlInto(this, raw);
+                if (!(this instanceof g.URL)) throw new TypeError("Failed to construct 'URL': Please use the 'new' operator.");
+                if (arguments.length < 1) throw new TypeError("Failed to construct 'URL': 1 argument required, but only 0 present.");
+                var p = g.__nirvanaUrlParse(String(input), base === undefined ? null : String(base));
+                if (!p) throw new TypeError("Failed to construct 'URL': Invalid URL");
+                urlApply(this, p);
+                this._params = null;
             };
             var UP = g.URL.prototype;
-            Object.defineProperty(UP, 'href', {
-                // The query is kept as written ("?a" stays "?a"); only a change through
-                // searchParams re-serializes it (URL Standard §6.2 "update steps").
-                get: function() {
-                    return this._proto + (this._hasSlashes ? '//' + this._host : '') + this._path + this._search + this._hash;
-                },
-                set: function(v) { parseUrlInto(this, String(v)); },
-                configurable: true, enumerable: true
+            URL_FIELDS.forEach(function (name, i) {
+                var desc = {
+                    get: function() {
+                        // A change through searchParams rewrote the query (URL Standard §6.2).
+                        if (name === 'search' || name === 'href') return name === 'search' ? this._search : this._hrefWithSearch();
+                        return this._p[i];
+                    },
+                    configurable: true, enumerable: true
+                };
+                if (name === 'href') {
+                    desc.set = function(v) {
+                        var p = g.__nirvanaUrlParse(String(v), null);
+                        if (!p) throw new TypeError("Failed to set the 'href' property on 'URL': Invalid URL");
+                        urlApply(this, p);
+                        this._params = null;
+                    };
+                } else if (name !== 'origin') {
+                    desc.set = function(v) {
+                        var p = g.__nirvanaUrlSet(this._hrefWithSearch(), name, String(v));
+                        if (p) { urlApply(this, p); if (name === 'search') this._params = null; }
+                    };
+                }
+                Object.defineProperty(UP, name, desc);
             });
-            Object.defineProperty(UP, 'protocol', {
-                get: function() { return this._proto; },
-                set: function(v) { var p = String(v).replace(/:$/, '').toLowerCase(); if (/^[a-z][a-z0-9+.-]*$/.test(p)) this._proto = p + ':'; },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'host', {
-                get: function() { return this._host; },
-                set: function(v) { this._host = String(v); },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'hostname', {
-                get: function() { return this._host.split(':')[0] || ''; },
-                set: function(v) { var p = this.port; this._host = String(v).split(':')[0] + (p ? ':' + p : ''); },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'port', {
-                get: function() { var i = this._host.indexOf(':'); return i >= 0 ? this._host.slice(i + 1) : ''; },
-                set: function(v) { var h = this.hostname; var p = String(v).replace(/\D/g, ''); this._host = p ? (h + ':' + p) : h; },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'origin', {
-                get: function() { return this._hasSlashes && this._host ? (this._proto + '//' + this._host) : 'null'; },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'pathname', {
-                get: function() { return this._path; },
-                set: function(v) {
-                    var s = String(v).replace(/ /g, '%20');
-                    this._path = this._hasSlashes ? normalizeUrlPath(s[0] === '/' ? s : '/' + s) : s;
-                },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'search', {
-                get: function() { return this._search; },
-                set: function(v) {
-                    var s = String(v);
-                    this._search = s && s !== '?' ? (s[0] === '?' ? s : '?' + s) : '';
-                    this._params = null;
-                },
-                configurable: true, enumerable: true
-            });
-            Object.defineProperty(UP, 'hash', {
-                get: function() { return this._hash; },
-                set: function(v) { var s = String(v); this._hash = s && s !== '#' ? (s[0] === '#' ? s : '#' + s) : ''; },
-                configurable: true, enumerable: true
+            Object.defineProperty(UP, '_hrefWithSearch', {
+                value: function() {
+                    if (this._search === this._p[8]) return this._p[0];
+                    // searchParams changed the query: the URL with the new one.
+                    var p = g.__nirvanaUrlSet(this._p[0], 'search', this._search);
+                    if (p) this._p = p;
+                    this._search = this._p[8];
+                    return this._p[0];
+                }
             });
             Object.defineProperty(UP, 'searchParams', {
                 get: function() {
@@ -1429,6 +1436,9 @@ const WEBAPI_SHIM: &str = r#"
                 },
                 configurable: true, enumerable: true
             });
+            g.URL.parse = function(input, base) {
+                try { return new g.URL(input, base); } catch (_) { return null; }
+            };
             UP.toString = function() { return this.href; };
             UP.toJSON = function() { return this.href; };
             g.URL.canParse = function(input, base) {

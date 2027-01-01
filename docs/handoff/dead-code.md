@@ -823,3 +823,37 @@ What was fake or unused, and what it is now:
 - Left: `createImageBitmap(video)` rejects (video frames aren't readable from script
   yet); `ImageBitmapRenderingContext` (`getContext('bitmaprenderer')`) is absent; an
   OffscreenCanvas in a worker is not supported.
+
+## Round 42: one URL parser, the URL Standard's
+
+- **Script's `URL` was a regular expression** (`webapi/mod.rs`, about 150 lines): `host`
+  kept `user:pass@`, `bücher.de` stayed in Unicode, `0x7f.1` and `2130706433` weren't
+  IPv4 addresses, `[0:0::1]` wasn't compressed, spaces and `é` stayed raw in `href`,
+  `http://ex ample.com` parsed, and setters wrote strings without checking them
+  (`u.hostname = 'bad host'` stuck). Sites that build, compare or send URLs (routers,
+  API clients, OAuth redirects, analytics) got different strings than in any browser.
+- **`nirvana_url` (the engine's own parser) wasn't the URL Standard either**, despite its
+  doc comment: it dropped credentials, collapsed `//` in paths, lost port 0, didn't
+  normalize IPv4/IPv6 or IDN hosts, didn't percent-encode, rejected `a b`, and resolved
+  relative references with string concatenation.
+- `crates/nirvana_url/src/parser.rs` is now the standard's basic URL parser state
+  machine (§4.4) with the host parser (§3.5: IPv4 in all number forms, IPv6 with
+  compression and embedded IPv4, opaque hosts, forbidden code points), Punycode for
+  non-ASCII labels (UTS 46 mapping reduced to lowercasing, full-stop variants and
+  removal of soft hyphens and zero-width joiners; no NFC), every percent-encode set, dot
+  segments including `%2e`, Windows drive letters in `file:` URLs, opaque paths, and the
+  state overrides the setters use (`Url::set(UrlComponent, value)`). New accessors:
+  `username`, `password`, `explicit_port`, `host_port`, `origin`, `has_opaque_path`,
+  `is_special`, `parse_with_base`. `port()` still returns the default port when none
+  is written; `host()` is still `None` for an empty (`file:`) host.
+- The JS realm's `URL` reads and sets through natives (`__nirvanaUrlParse`,
+  `__nirvanaUrlSet`), so page script and the engine agree on every URL; `URL.parse` is
+  added; `searchParams` still writes back to the query.
+- One old test changed: `url_test.rs` expected `base.join("z:/foo/bar.css")` to be
+  path-relative; every browser (and the standard) reads `z:` as a scheme.
+- Tests: `nirvana_url/tests/whatwg_url_test.rs` (5 test sets, 110 inputs with the
+  standard's results, RFC 3986 reference resolution, setters),
+  `nirvana_android/tests/js_url_whatwg_test.rs` (3). Suite: 4004 pass, 1 known failure.
+- Left: full UTS 46 (NFC, mapping tables, the disallowed list) and `xn--` label
+  validation; URLSearchParams is still its own JS implementation (correct for the
+  common cases).

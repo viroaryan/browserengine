@@ -109,10 +109,10 @@ fn test_url_join_drive_letter_not_scheme() {
     let abs_http = base.join("https://other.org/style.css").unwrap();
     assert_eq!(abs_http.as_str(), "https://other.org/style.css");
 
-    // Drive letters like z: should not be parsed as scheme "z"
+    // A one-letter scheme is a scheme, as in every browser (URL Standard: `new URL(
+    // "z:/foo/bar.css", "https://example.com/app/")` is `z:/foo/bar.css`).
     let joined_drive = base.join("z:/foo/bar.css").unwrap();
-    // It is treated as path-relative: /app/z:/foo/bar.css
-    assert_eq!(joined_drive.scheme(), "https");
-    assert_eq!(joined_drive.host(), Some("example.com"));
+    assert_eq!(joined_drive.scheme(), "z");
+    assert_eq!(joined_drive.as_str(), "z:/foo/bar.css");
 }
 
