@@ -435,3 +435,11 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   bar; scrolling news, article, shop and Wikipedia pages in `NirvanaEngine` (sticky and
   fixed bars hold, 0 panics); Hindi, Arabic and emoji text; images with `object-fit`,
   `object-position`, round avatars, `background: center/cover` and `srcset`.
+- SVG `<text>` drew nothing (inline SVG and SVG images alike), so chart labels and words
+  in SVG logos were missing. `svg.rs` `render_text` now shapes each run with rustybuzz
+  (`nirvana_font` `Font::text_outline`, new) and fills/strokes the glyph outlines like
+  any path: `x`/`y`/`dx`/`dy` (first value of a list), `text-anchor` per chunk,
+  `<tspan>` in source order (character data inside `<text>`/`<tspan>` is kept as
+  ordered `#text` children, `push_char_data`), whitespace collapsing, and inherited
+  `font-size`/`font-family`/`font-weight`/`font-style`. Not done: per-glyph `x`/`y`
+  lists, `textPath`, `dominant-baseline`, `letter-spacing`. `svg_text_test.rs`.
