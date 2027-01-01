@@ -326,6 +326,29 @@ Measured and not kept this round: PNG row-by-row inflate/unfilter (same pixels o
 files, no faster: the image crate's lead is skipping the RGBA expansion) and LZW strings
 written without a stack for GIF (no faster; GIF is level with the image crate).
 
+## Round 15 (Jan 1): the display downscaler
+
+Images a bit larger than the plan (a 2560-wide hero photo on a phone plans 2048) are
+decoded and then resampled by `RgbaDownscaleKernel::downscale_separable`. That took
+95 of the 110 ms for a 2560x1440 JPEG: one core, a 94 MB `[i64; 4]` intermediate, the
+colour-mode branch inside the inner loop and three 64-bit divides per pixel.
+
+- Both passes run rows on the thread pool for big images (rows are independent).
+- The intermediate is `[i32; 4]` (the sums after `>> 12` stay under 2^21).
+- The colour mode is matched once per row; the vertical pass sums whole rows, a loop the
+  compiler vectorises.
+- `(n + d/2) / d` goes through f64, which is exact for |n| < 2^53 and cheaper.
+
+Output is byte-identical (hashes on the test set; the downscale tests pass unchanged).
+
+| Phone plan, x86-64, 4 cores | before | after |
+|---|---|---|
+| 2560x1440 JPEG | 110 ms | 40-46 ms |
+| 2560x1440 PNG | 162 ms | 88-97 ms |
+| 2560x1440 WebP | 180 ms | 104-108 ms |
+
+One core: 2560x1440 JPEG 95 ms (the downscale's instructions fell by a third).
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

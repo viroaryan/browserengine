@@ -4771,12 +4771,13 @@ impl RgbaDownscaleKernel {
         let h_taps = build_separable_taps(sw, dw, self.kind);
         let v_taps = build_separable_taps(sh, dh, self.kind);
 
-        // Intermediate buffer stores [R_acc, G_acc, B_acc, A_acc] per pixel after horizontal pass.
-        // Using flat Vec<[i64; 4]> of size `dw * sh` keeps memory contiguous & cache-friendly.
+        // Intermediate [R, G, B, A] sums per pixel after the horizontal pass, already
+        // scaled down by Q12: they stay within i32 (at most 4095 * 255 * 1.3 * 4096 >> 12),
+        // so the buffer is 16 bytes a pixel instead of 32.
         let inter_len = dw
             .checked_mul(sh)
             .ok_or_else(|| "intermediate resample buffer overflow".to_string())?;
-        let mut inter = vec![[0i64; 4]; inter_len];
+        let mut inter = vec![[0i32; 4]; inter_len];
 
         let luts = if self.color_mode == DownscaleColorMode::PremultipliedLinearApprox {
             Some(linear_luts())
@@ -4784,107 +4785,118 @@ impl RgbaDownscaleKernel {
             None
         };
         let premul = self.color_mode != DownscaleColorMode::StraightRgba;
+        let narrow = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
 
-        // Pass 1: Horizontal resampling (src [sw x sh] -> inter [dw x sh]).
-        for y in 0..sh {
-            let srow = y * sw * 4;
-            let irow = y * dw;
-            for (dx, tap) in h_taps.iter().enumerate() {
-                let mut ar = 0i64;
-                let mut ag = 0i64;
-                let mut ab = 0i64;
-                let mut aa = 0i64;
-
-                let base = srow + tap.start * 4;
-                for (k, &wq) in tap.weights_q12.iter().enumerate() {
-                    let w = i64::from(wq);
-                    let p = base + k * 4;
-                    let r = i64::from(src[p]);
-                    let g = i64::from(src[p + 1]);
-                    let b = i64::from(src[p + 2]);
-                    let a = i64::from(src[p + 3]);
-
-                    if let Some(lut) = luts {
-                        let rl = i64::from(lut.srgb_to_lin_q12[r as usize]);
-                        let gl = i64::from(lut.srgb_to_lin_q12[g as usize]);
-                        let bl = i64::from(lut.srgb_to_lin_q12[b as usize]);
-                        ar += rl * a * w;
-                        ag += gl * a * w;
-                        ab += bl * a * w;
-                        aa += a * w;
-                    } else if premul {
-                        ar += r * a * w;
-                        ag += g * a * w;
-                        ab += b * a * w;
-                        aa += a * w;
-                    } else {
-                        ar += r * w;
-                        ag += g * w;
-                        ab += b * w;
-                        aa += a * w;
+        // Pass 1: Horizontal resampling (src [sw x sh] -> inter [dw x sh]), one source row
+        // at a time; rows are independent, so big images run them on the thread pool.
+        // The colour mode is fixed for the call, so it is matched once per row, leaving
+        // each inner loop free of branches.
+        let h_row = |y: usize, irow: &mut [[i32; 4]]| {
+            let srow = &src[y * sw * 4..(y + 1) * sw * 4];
+            for (tap, slot) in h_taps.iter().zip(irow.iter_mut()) {
+                let (mut ar, mut ag, mut ab, mut aa) = (0i64, 0i64, 0i64, 0i64);
+                let px = srow[tap.start * 4..].as_chunks::<4>().0.iter().zip(&tap.weights_q12);
+                if let Some(lut) = luts {
+                    for (p, &wq) in px {
+                        let aw = i64::from(p[3]) * i64::from(wq);
+                        ar += i64::from(lut.srgb_to_lin_q12[usize::from(p[0])]) * aw;
+                        ag += i64::from(lut.srgb_to_lin_q12[usize::from(p[1])]) * aw;
+                        ab += i64::from(lut.srgb_to_lin_q12[usize::from(p[2])]) * aw;
+                        aa += aw;
+                    }
+                } else if premul {
+                    for (p, &wq) in px {
+                        let aw = i64::from(p[3]) * i64::from(wq);
+                        ar += i64::from(p[0]) * aw;
+                        ag += i64::from(p[1]) * aw;
+                        ab += i64::from(p[2]) * aw;
+                        aa += aw;
+                    }
+                } else {
+                    for (p, &wq) in px {
+                        let w = i64::from(wq);
+                        ar += i64::from(p[0]) * w;
+                        ag += i64::from(p[1]) * w;
+                        ab += i64::from(p[2]) * w;
+                        aa += i64::from(p[3]) * w;
                     }
                 }
-
                 // Scale down by Q12 before storing intermediate so vertical pass stays bounded.
-                inter[irow + dx] = [
-                    (ar + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT,
-                    (ag + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT,
-                    (ab + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT,
-                    (aa + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT,
+                *slot = [
+                    narrow((ar + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT),
+                    narrow((ag + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT),
+                    narrow((ab + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT),
+                    narrow((aa + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT),
                 ];
             }
+        };
+        let parallel = dw.saturating_mul(sh.max(dh)) >= 1 << 16;
+        if parallel {
+            use rayon::prelude::*;
+            inter.par_chunks_mut(dw).enumerate().for_each(|(y, irow)| h_row(y, irow));
+        } else {
+            inter.chunks_mut(dw).enumerate().for_each(|(y, irow)| h_row(y, irow));
         }
 
-        // Pass 2: Vertical resampling (inter [dw x sh] -> out [dw x dh]).
+        // Pass 2: Vertical resampling (inter [dw x sh] -> out [dw x dh]), one output row
+        // at a time, also on the thread pool for big images.
         let mut out = vec![0u8; dw * dh * 4];
-        for (dy, vtap) in v_taps.iter().enumerate() {
-            let drow = dy * dw * 4;
-            for dx in 0..dw {
-                let mut ar = 0i64;
-                let mut ag = 0i64;
-                let mut ab = 0i64;
-                let mut aa = 0i64;
-
-                for (k, &wq) in vtap.weights_q12.iter().enumerate() {
-                    let w = i64::from(wq);
-                    let px = inter[(vtap.start + k) * dw + dx];
-                    ar += px[0] * w;
-                    ag += px[1] * w;
-                    ab += px[2] * w;
-                    aa += px[3] * w;
+        // (n + d/2) / d rounded toward zero, as integer division does, through f64: exact
+        // here because |n| < 2^53 (the quotient's error stays under the 1/d gap to the
+        // next integer), and several times cheaper than a 64-bit divide per channel.
+        let div = |n: i64, d: i64| -> i64 { ((n + d / 2) as f64 / d as f64) as i64 };
+        let v_row = |vtap: &SeparableTapRow, orow: &mut [u8]| {
+            // Sum whole intermediate rows (a loop the compiler can vectorise), then finish
+            // each pixel.
+            let mut acc = vec![[0i64; 4]; dw];
+            for (k, &wq) in vtap.weights_q12.iter().enumerate() {
+                let w = i64::from(wq);
+                let row = &inter[(vtap.start + k) * dw..(vtap.start + k + 1) * dw];
+                for (a, p) in acc.iter_mut().zip(row) {
+                    a[0] += i64::from(p[0]) * w;
+                    a[1] += i64::from(p[1]) * w;
+                    a[2] += i64::from(p[2]) * w;
+                    a[3] += i64::from(p[3]) * w;
                 }
-
+            }
+            for (dx, &[ar, ag, ab, aa]) in acc.iter().enumerate() {
                 let a_val = ((aa + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
-                let di = drow + dx * 4;
+                let di = dx * 4;
 
                 if let Some(lut) = luts {
                     if aa <= 0 {
-                        out[di..di + 4].copy_from_slice(&[0, 0, 0, 0]);
+                        orow[di..di + 4].copy_from_slice(&[0, 0, 0, 0]);
                     } else {
-                        let lr = ((ar + aa / 2) / aa).clamp(0, 4095) as usize;
-                        let lg = ((ag + aa / 2) / aa).clamp(0, 4095) as usize;
-                        let lb = ((ab + aa / 2) / aa).clamp(0, 4095) as usize;
-                        out[di] = lut.lin_q12_to_srgb[lr];
-                        out[di + 1] = lut.lin_q12_to_srgb[lg];
-                        out[di + 2] = lut.lin_q12_to_srgb[lb];
-                        out[di + 3] = a_val;
+                        let lr = div(ar, aa).clamp(0, 4095) as usize;
+                        let lg = div(ag, aa).clamp(0, 4095) as usize;
+                        let lb = div(ab, aa).clamp(0, 4095) as usize;
+                        orow[di] = lut.lin_q12_to_srgb[lr];
+                        orow[di + 1] = lut.lin_q12_to_srgb[lg];
+                        orow[di + 2] = lut.lin_q12_to_srgb[lb];
+                        orow[di + 3] = a_val;
                     }
                 } else if premul {
                     if aa <= 0 {
-                        out[di..di + 4].copy_from_slice(&[0, 0, 0, 0]);
+                        orow[di..di + 4].copy_from_slice(&[0, 0, 0, 0]);
                     } else {
-                        out[di] = ((ar + aa / 2) / aa).clamp(0, 255) as u8;
-                        out[di + 1] = ((ag + aa / 2) / aa).clamp(0, 255) as u8;
-                        out[di + 2] = ((ab + aa / 2) / aa).clamp(0, 255) as u8;
-                        out[di + 3] = a_val;
+                        orow[di] = div(ar, aa).clamp(0, 255) as u8;
+                        orow[di + 1] = div(ag, aa).clamp(0, 255) as u8;
+                        orow[di + 2] = div(ab, aa).clamp(0, 255) as u8;
+                        orow[di + 3] = a_val;
                     }
                 } else {
-                    out[di] = ((ar + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
-                    out[di + 1] = ((ag + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
-                    out[di + 2] = ((ab + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
-                    out[di + 3] = a_val;
+                    orow[di] = ((ar + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
+                    orow[di + 1] = ((ag + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
+                    orow[di + 2] = ((ab + WEIGHT_Q12_HALF) >> WEIGHT_Q12_SHIFT).clamp(0, 255) as u8;
+                    orow[di + 3] = a_val;
                 }
             }
+        };
+        if parallel {
+            use rayon::prelude::*;
+            out.par_chunks_mut(dw * 4).zip(v_taps.par_iter()).for_each(|(orow, vtap)| v_row(vtap, orow));
+        } else {
+            out.chunks_mut(dw * 4).zip(v_taps.iter()).for_each(|(orow, vtap)| v_row(vtap, orow));
         }
 
         Ok(out)
