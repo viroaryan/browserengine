@@ -196,6 +196,10 @@ tap id btnMenu && sleep 2 && tap text "Share" && shot 04d_share_qr 2 && back
 tap id btnMenu && shot 05_menu 2 && back
 tap id btnMenu && sleep 2 && tap text "Downloads" && shot 05b_downloads 2 && back
 
+# Swipe along the bottom bar: back to the previous tab (the Wikipedia page opened a second one,
+# or nothing happens at the end).
+adb shell input swipe 800 2229 250 2229 250 && shot 05c_bar_swipe 1
+
 # 5. Tab switcher.
 tap id btnTabs && shot 06_tabs 2 && back
 

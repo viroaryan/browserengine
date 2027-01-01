@@ -36,8 +36,8 @@ object WhatsNewSheet {
             "Tap it to copy or share the page you're on, paste and go, or jump back to a recent site."),
         Item(R.drawable.ic_undo, Ui.Wells.ORANGE, "Undo a closed tab",
             "Closed one by mistake? Tap Undo, or Reopen closed tab in the tab switcher."),
-        Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
-            "Deep in a long page, scroll up a little and a round button glides you to the top."),
+        Item(R.drawable.ic_grid, Ui.Wells.BLUE, "Swipe between tabs",
+            "Swipe left or right along the bottom bar to move to the next tab."),
         Item(R.drawable.ic_share, Ui.Wells.INDIGO, "Share with a QR code",
             "Share shows a code a friend can scan to open the page, plus Copy link.")
     )

@@ -475,6 +475,7 @@ class MainActivity : AppCompatActivity() {
         etUrl.typeface = Type.face(this, 400)
         etFindQuery.typeface = Type.face(this, 400)
 
+        com.nirvana.browser.ui.chrome.BarSwipeTabs.attach(bottomNavBar) { dir -> swipeToNeighbourTab(dir) }
         toolbarScrollBehavior = ToolbarScrollBehavior(this, bottomNavBar)
         toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
         nirvanaView.onScrollDeltaListener = { dy ->
@@ -2301,6 +2302,35 @@ class MainActivity : AppCompatActivity() {
         if (isIncognito) notice(if (count == 1) "Private tab closed" else "$count private tabs closed, their data is gone")
         else notice(if (count == 1) "1 tab closed" else "$count tabs closed",
             actionLabel = if (closedTabs.isNotEmpty()) "Reopen one" else null) { reopenClosedTab() }
+    }
+
+    /**
+     * Bottom bar swipe: the next ([dir] +1) or previous tab on the same side (normal or
+     * private), with the page sliding in from that side; at either end the bar nudges.
+     */
+    private fun swipeToNeighbourTab(dir: Int) {
+        val private = currentTab().isIncognito
+        val side = tabs.indices.filter { tabs[it].isIncognito == private }
+        val pos = side.indexOf(activeTabIndex)
+        val target = side.getOrNull(pos + dir)
+        val shift = Ui.dp(this, 48).toFloat()
+        if (target == null) {
+            bottomNavBar.animate().cancel()
+            bottomNavBar.animate().translationX(-dir * shift / 4).setDuration(90).withEndAction {
+                bottomNavBar.animate().translationX(0f).setDuration(160).start()
+            }.start()
+            return
+        }
+        bottomNavBar.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        switchToTab(target)
+        val page = if (currentTab().isOnHome) homeContainer else nirvanaView
+        page.animate().cancel()
+        page.translationX = dir * shift
+        page.alpha = 0.6f
+        page.animate().translationX(0f).alpha(1f).setDuration(220)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        val title = currentTab().let { if (it.isOnHome) (if (it.isIncognito) "Private tab" else "New tab") else it.title.ifBlank { SiteIcons.hostOf(it.url) ?: it.url } }
+        notice("Tab ${side.indexOf(target) + 1} of ${side.size}: $title")
     }
 
     private fun closeActiveTab() {
