@@ -39,7 +39,11 @@ jobs:
         with:
           key: apk-aarch64-linux-android
 
+      # A broken engine build still lets the app compile and its unit tests run below, so
+      # app errors and engine errors are reported separately; the job fails at the end.
       - name: Build libnirvana_engine.so (arm64)
+        id: engine
+        continue-on-error: true
         run: |
           NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
@@ -83,6 +87,12 @@ jobs:
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk "../out/nirvana-$(git rev-parse --short HEAD).apk"
           ls -la ../out
+
+      - name: Fail when the engine didn't build (the APK above has no engine)
+        if: steps.engine.outcome != 'success'
+        run: |
+          echo "::error::The arm64 engine library failed to build, so no APK was published. See the engine step's annotations."
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
