@@ -827,6 +827,41 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFinis
     }));
 }
 
+/// The focused field's `<datalist>` suggestions for what is typed, as JSON, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDatalistSuggestions(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match with_engine(engine_ptr, NirvanaEngine::datalist_suggestions).flatten() {
+            Some(t) => match env.new_string(t) {
+                Ok(js) => js.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            },
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Fills the focused field with the `<datalist>` suggestion the user picked.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeChooseDatalistSuggestion(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    value: JString,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(v) = env.get_string(&value) else { return false };
+        let v: String = v.into();
+        with_engine_mut(engine_ptr, |engine| engine.choose_datalist_suggestion(&v)).unwrap_or(false)
+    }));
+    jboolean::from(result.unwrap_or(false))
+}
+
 /// The caret's position in the focused field, in characters, or -1.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusedCaret(
