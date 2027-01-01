@@ -1275,3 +1275,31 @@ What was fake or unused, and what it is now:
   "before" panel is the same page with `overflow-anchor: none`, which is what every page
   did before this round).
 - Left: scrollable boxes inside the page (`overflow: auto` divs) are not anchored yet.
+
+## Round 61: editing in text fields (Cut, Copy, Paste, Select all, keyboard selection) (Jan 1)
+- **Missing:** a long press on a text field did nothing (`onLongPress` returned for
+  inputs); the keyboard connection had no `setSelection`, `getSelectedText` or
+  `performContextMenuAction`, so the space-bar cursor swipe, the keyboard's Select all
+  and its Cut/Copy/Paste did nothing; the engine's `set_selection` had no caller and left
+  the caret behind; backspace ignored a selection (after Select all it removed one
+  letter).
+- Engine: `field_long_press` (focuses the field with the caret under the finger, selects
+  the word there; not in password fields), `field_menu` JSON (`box` in screen px,
+  `selected`, `copy`), `field_selection`, `field_select_all`, `field_selected_text` and
+  `field_cut` (never from a password field), `field_paste` (`insertFromPaste`; a line
+  break is a space in one-line fields), `delete_field_selection` used by cut
+  (`deleteByCut`) and by backspace. The tap's caret-from-point code became
+  `field_index_at`, shared. `set_selection` puts the caret at the range's end.
+- JNI: `nativeFieldLongPress`, `nativeFieldMenu`, `nativeFieldSelectAll`,
+  `nativeFieldSelectedText`, `nativeFieldCut`, `nativeFieldPaste`,
+  `nativeFieldSetSelection`, `nativeFieldSelectionRange`.
+- Kotlin: new `engine/FieldEditMenu.kt` (floating toolbar; Paste only with something on
+  the clipboard, Cut and Copy only with a selection in a non-password field);
+  `NirvanaView` long press on a field shows it and the keyboard; a tap or scroll hides it;
+  the input connection converts the keyboard's UTF-16 offsets to characters.
+- Tests: `field_edit_menu_test.rs` (2). Suite 4145 pass, 1 known; Kotlin CI and aarch64
+  clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round61-field-edit-menu.png (the
+  toolbar is drawn by Android; the picture marks where it shows).
+- Left: no drag handles inside a field (the keyboard's cursor keys and space-bar swipe
+  move the selection); read-only fields cannot be selected for copying yet.

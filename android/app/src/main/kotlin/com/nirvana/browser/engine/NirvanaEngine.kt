@@ -857,6 +857,54 @@ class NirvanaEngine internal constructor(
         if (nativePtr != 0L) nativeClearTextSelection(nativePtr)
     }
 
+    /**
+     * A long press on a text field: focuses it and selects the word there. Returns the
+     * edit menu (`{"box":[l,t,r,b],"selected":bool,"copy":bool}`), or null when the point
+     * is not on a field that takes typing.
+     */
+    @Synchronized
+    fun fieldLongPress(x: Float, y: Float): String? {
+        if (nativePtr == 0L) return null
+        return nativeFieldLongPress(nativePtr, x, y)
+    }
+
+    /** The focused field's edit menu JSON, or null. */
+    @Synchronized
+    fun fieldMenu(): String? = if (nativePtr == 0L) null else nativeFieldMenu(nativePtr)
+
+    /** Select all in the focused field; the edit menu JSON. */
+    @Synchronized
+    fun fieldSelectAll(): String? = if (nativePtr == 0L) null else nativeFieldSelectAll(nativePtr)
+
+    /** The focused field's selected text (never a password's), or null. */
+    @Synchronized
+    fun fieldSelectedText(): String? = if (nativePtr == 0L) null else nativeFieldSelectedText(nativePtr)
+
+    /** Cut in the focused field: the text that left it, or null. */
+    @Synchronized
+    fun fieldCut(): String? = if (nativePtr == 0L) null else nativeFieldCut(nativePtr)
+
+    /** Pastes [text] into the focused field, over its selection. */
+    @Synchronized
+    fun fieldPaste(text: String) {
+        if (nativePtr != 0L) nativeFieldPaste(nativePtr, text)
+    }
+
+    /** The keyboard sets the focused field's selection, in characters (`start == end` is the caret). */
+    @Synchronized
+    fun fieldSetSelection(start: Int, end: Int) {
+        if (nativePtr != 0L) nativeFieldSetSelection(nativePtr, start, end)
+    }
+
+    /** The focused field's selection as (start, end) in characters, or null. */
+    @Synchronized
+    fun fieldSelectionRange(): Pair<Int, Int>? {
+        if (nativePtr == 0L) return null
+        val v = nativeFieldSelectionRange(nativePtr)
+        if (v < 0) return null
+        return Pair((v ushr 32).toInt(), (v and 0xffffffffL).toInt())
+    }
+
     /** The selected text as a reader sees it, or null. */
     @Synchronized
     fun selectedText(): String? {
@@ -1117,6 +1165,14 @@ class NirvanaEngine internal constructor(
     private external fun nativeSelectAllText(enginePtr: Long)
     private external fun nativeClearTextSelection(enginePtr: Long)
     private external fun nativeSelectedText(enginePtr: Long): String?
+    private external fun nativeFieldLongPress(enginePtr: Long, x: Float, y: Float): String?
+    private external fun nativeFieldMenu(enginePtr: Long): String?
+    private external fun nativeFieldSelectAll(enginePtr: Long): String?
+    private external fun nativeFieldSelectedText(enginePtr: Long): String?
+    private external fun nativeFieldCut(enginePtr: Long): String?
+    private external fun nativeFieldPaste(enginePtr: Long, text: String)
+    private external fun nativeFieldSetSelection(enginePtr: Long, start: Int, end: Int)
+    private external fun nativeFieldSelectionRange(enginePtr: Long): Long
     private external fun nativeSelectionHandles(enginePtr: Long): String?
     private external fun nativeTakeScriptDownload(enginePtr: Long): String?
     private external fun nativeTakeScriptDownloadBytes(enginePtr: Long): ByteArray?

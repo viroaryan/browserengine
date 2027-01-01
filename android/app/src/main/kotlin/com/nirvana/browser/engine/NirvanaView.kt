@@ -265,6 +265,35 @@ class NirvanaView @JvmOverloads constructor(
     }
     private var selectionScrollX = Float.NaN
     private var selectionScrollY = Float.NaN
+
+    /** Cut, Copy, Paste and Select all over a text field after a long press. */
+    private val fieldMenu by lazy {
+        FieldEditMenu(this, object : FieldEditMenu.Actions {
+            override fun selectedText(): String? = synchronized(engineLock) { _engine?.fieldSelectedText() }
+
+            override fun cut(): String? = fieldEdit { it.fieldCut() }
+
+            override fun paste(text: String) {
+                fieldEdit { it.fieldPaste(text) }
+            }
+
+            override fun selectAll(): String? = fieldEdit { it.fieldSelectAll() }
+        })
+    }
+
+    /** Runs an edit on the focused field, draws it and tells the keyboard the text changed. */
+    private fun <T> fieldEdit(edit: (NirvanaEngine) -> T): T? {
+        val out = synchronized(engineLock) {
+            val eng = _engine ?: return null
+            val r = edit(eng)
+            drawFrameLocked(eng)
+            r
+        }
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        imm?.restartInput(this)
+        refreshDatalist()
+        return out
+    }
     /**
      * Called with the page's file chooser request (JSON: accept, multiple, capture) when
      * a tap asks for files. The app answers once with [deliverChosenFiles].
@@ -848,6 +877,7 @@ class NirvanaView @JvmOverloads constructor(
                 distanceY: Float
             ): Boolean {
                 if (pinching) return true
+                if (fieldMenu.isActive) fieldMenu.dismiss()
                 // A list of suggestions would stay behind while its field scrolls away.
                 datalistPopup.dismiss()
                 // The page sees the drag (touch and pointer events) when it listens for
@@ -959,8 +989,17 @@ class NirvanaView @JvmOverloads constructor(
                     listener(href?.let { resolveUrl(base, it) }, hit?.text, image)
                     return
                 }
-                // Text: select the word under the finger (fields keep their own handling).
-                if (hit?.tag == "input" || hit?.tag == "textarea") return
+                // A text field: focus it, select the word there, and offer Cut, Copy, Paste.
+                if (hit?.tag == "input" || hit?.tag == "textarea") {
+                    val menu = fieldEdit { it.fieldLongPress(e.x * RENDER_SCALE, e.y * RENDER_SCALE) } ?: return
+                    if (selectionUi.isActive) selectionUi.dismiss()
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    requestFocus()
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                    imm?.showSoftInput(this@NirvanaView, 0)
+                    fieldMenu.show(menu)
+                    return
+                }
                 val handles = synchronized(engineLock) {
                     val eng = _engine ?: return
                     if (!eng.selectWordAt(e.x * RENDER_SCALE, e.y * RENDER_SCALE)) return
@@ -996,6 +1035,8 @@ class NirvanaView @JvmOverloads constructor(
                 if (cachedDoubleTapZooms) true else tap(e)
 
             private fun tap(e: MotionEvent): Boolean {
+                // A tap puts the field's caret where it lands; the edit toolbar goes.
+                if (fieldMenu.isActive) fieldMenu.dismiss()
                 // A tap while text is selected ends the selection, as in other browsers.
                 if (selectionUi.isActive) {
                     selectionUi.dismiss()
@@ -1241,6 +1282,38 @@ class NirvanaView @JvmOverloads constructor(
                 return true
             }
 
+            // The keyboard moves the caret or selects (cursor keys, a swipe on the space
+            // bar, its own Select all). Its offsets count UTF-16 units; the engine counts
+            // characters.
+            override fun setSelection(start: Int, end: Int): Boolean {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    val text = eng.focusedText.orEmpty()
+                    eng.fieldSetSelection(charIndex(text, start), charIndex(text, end))
+                    drawFrameLocked(eng)
+                }
+                return true
+            }
+
+            override fun getSelectedText(flags: Int): CharSequence? =
+                synchronized(engineLock) { _engine?.fieldSelectedText() }
+
+            override fun performContextMenuAction(id: Int): Boolean {
+                val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                when (id) {
+                    android.R.id.selectAll -> fieldEdit { it.fieldSelectAll() }
+                    android.R.id.copy -> synchronized(engineLock) { _engine?.fieldSelectedText() }
+                        ?.let { clip?.setPrimaryClip(android.content.ClipData.newPlainText("text", it)) }
+                    android.R.id.cut -> fieldEdit { it.fieldCut() }
+                        ?.let { clip?.setPrimaryClip(android.content.ClipData.newPlainText("text", it)) }
+                    android.R.id.paste, android.R.id.pasteAsPlainText ->
+                        clip?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                            ?.let { text -> fieldEdit { it.fieldPaste(text) } }
+                    else -> return false
+                }
+                return true
+            }
+
             override fun performEditorAction(editorAction: Int): Boolean {
                 pressEnterKey(editorAction, multiline)
                 return true
@@ -1279,6 +1352,9 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     /** The UTF-16 offset in [text] of the caret, which the engine counts in characters. */
+    /** A UTF-16 offset in [text] as a character (code point) index, for the engine. */
+    private fun charIndex(text: String, utf16: Int): Int = text.codePointCount(0, utf16.coerceIn(0, text.length))
+
     private fun caretOffset(text: String, caret: Int): Int {
         if (caret <= 0) return 0
         val cps = text.codePointCount(0, text.length)

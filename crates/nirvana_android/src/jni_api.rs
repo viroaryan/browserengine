@@ -1081,6 +1081,133 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeZoomS
     .unwrap_or(-1.0)
 }
 
+/// A long press on a text field: focuses it and selects the word there. The edit
+/// menu's JSON, or null when the point is not on a field that takes typing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldLongPress(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.field_long_press(x, y)).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The focused field's edit menu JSON (`box`, `selected`, `copy`), or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldMenu(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.field_menu()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Select all in the focused field; the edit menu's JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldSelectAll(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.field_select_all()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// The focused field's selected text (never a password's), or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldSelectedText(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.field_selected_text()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Cut in the focused field: the text that left it, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldCut(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine_mut(engine_ptr, |engine| engine.field_cut()).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Paste `text` into the focused field, over its selection.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldPaste(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    text: JString,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(t) = env.get_string(&text) else { return };
+        let t: String = t.into();
+        with_engine_mut(engine_ptr, |engine| engine.field_paste(&t));
+    }));
+}
+
+/// The keyboard sets the focused field's selection (`start == end` is the caret).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldSetSelection(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    start: jint,
+    end: jint,
+) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.set_selection(start.max(0) as usize, end.max(0) as usize))
+    }));
+}
+
+/// The focused field's selection as `start * 2^32 + end` (characters), or -1.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFieldSelectionRange(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jlong {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine(engine_ptr, |engine| engine.field_selection())
+            .flatten()
+            .map_or(-1, |(_, a, b)| ((a as i64) << 32) | (b as i64 & 0xffff_ffff))
+    }))
+    .unwrap_or(-1)
+}
+
 /// Back or forward: the next page that loads opens scrolled to `(x, y)` (the same units as the scroll offset).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeRestoreScrollOnNextLoad(
