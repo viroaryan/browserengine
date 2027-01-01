@@ -59,3 +59,15 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
    (`omniboxText`).
 8. "Jump back in" recent pages on the start page (`HomeController.recentPages/renderRecent`).
 9. Start page fades out when a page opens; reload/stop icon spins between states.
+10. Page alerts/confirm/prompt, `<select>` and value pickers use AppCompat's AlertDialog (themed);
+    one-time `WhatsNewSheet` (bump `EDITION` for the next set of visible changes); tab switcher
+    Tabs/Private segments.
+11. Add to start page sheet with live preview (`PageDialogs.showAddShortcutSheet`).
+12. Reader view style laid over the engine's reader page (`ui/pages/ReaderStyle.kt`).
+13. Wide screens: 560dp start page column, 520dp bottom bar (`MainActivity.applyWideLayout`).
+14. Settings header.
+15. Android 12+ launch screen (`values-v31/themes.xml`, `Theme.NirvanaBrowser` now extends
+    `Base.Theme.NirvanaBrowser`); private-tab counter in the accent.
+
+Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
+engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
