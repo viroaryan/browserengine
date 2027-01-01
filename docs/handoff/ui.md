@@ -69,5 +69,11 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 15. Android 12+ launch screen (`values-v31/themes.xml`, `Theme.NirvanaBrowser` now extends
     `Base.Theme.NirvanaBrowser`); private-tab counter in the accent.
 
+16. `ui/chrome/NoticePill.kt`: themed message pill replaces Toasts in MainActivity (`notice()`),
+    SettingsActivity and PageDialogs; video seek bar colours.
+17. Menu contents settle in with a stagger.
+18-19. History search (`BrowserListsSheet.matchesHistory`).
+20. Shortcut long-press sheet (`HomeController.showShortcutActions`) with edit.
+
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
