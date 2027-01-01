@@ -635,6 +635,112 @@ fn list(s: &TimelineState, only: Option<u32>, now: f64) -> String {
     out
 }
 
+/// A time as `getComputedStyle` writes it: seconds, shortest form (`0.15s`, `1s`).
+fn seconds_css(ms: f64) -> String {
+    let s = ms / 1000.0;
+    let mut t = format!("{s:.4}");
+    while t.contains('.') && (t.ends_with('0') || t.ends_with('.')) {
+        t.pop();
+    }
+    if t == "-0" {
+        t = "0".into();
+    }
+    format!("{t}s")
+}
+
+/// The `i`th entry of a computed list, repeating the list as CSS does when it is shorter
+/// than the property list it pairs with; `fallback` is the initial value.
+fn nth<T: Clone>(list: &[T], i: usize, fallback: T) -> T {
+    if list.is_empty() { fallback } else { list[i % list.len()].clone() }
+}
+
+/// `getComputedStyle()` values of the `transition-*` and `animation-*` properties
+/// (CSS Transitions 1 §2, CSS Animations 1 §3), from the computed lists. `None` for any
+/// other property. Pages read these to time their own code, for example Vue's
+/// `<Transition>` waits for `transition-duration` plus `transition-delay`.
+pub fn timing_css(cv: &crate::values::ComputedValues, prop: &str) -> Option<String> {
+    let join = |v: Vec<String>| v.join(", ");
+    if let Some(rest) = prop.strip_prefix("transition") {
+        let t = cv.transition.as_deref();
+        let props: Vec<String> = t.map(|t| t.properties.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| vec!["all".into()]);
+        let durs = t.map(|t| t.durations_ms.clone()).unwrap_or_default();
+        let delays = t.map(|t| t.delays_ms.clone()).unwrap_or_default();
+        let easings = t.map(|t| t.easings.clone()).unwrap_or_default();
+        let n = props.len();
+        let own = |list_len: usize| list_len.max(1);
+        return Some(match rest {
+            "-property" => join(props),
+            "-duration" => join((0..own(durs.len())).map(|i| seconds_css(nth(&durs, i, 0.0))).collect()),
+            "-delay" => join((0..own(delays.len())).map(|i| seconds_css(nth(&delays, i, 0.0))).collect()),
+            "-timing-function" => join((0..own(easings.len())).map(|i| nth(&easings, i, Easing::ease()).css_text()).collect()),
+            "-behavior" => join((0..n).map(|_| "normal".to_string()).collect()),
+            "" => join(
+                (0..n)
+                    .map(|i| {
+                        format!(
+                            "{} {} {} {}",
+                            props[i],
+                            seconds_css(nth(&durs, i, 0.0)),
+                            nth(&easings, i, Easing::ease()).css_text(),
+                            seconds_css(nth(&delays, i, 0.0))
+                        )
+                    })
+                    .collect(),
+            ),
+            _ => return None,
+        });
+    }
+    let rest = prop.strip_prefix("animation")?;
+    let a = cv.animation.as_deref();
+    let names: Vec<String> = a.map(|a| a.names.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| vec!["none".into()]);
+    let n = names.len();
+    let list = |f: &dyn Fn(usize) -> String| join((0..n).map(f).collect());
+    let dur = |i: usize| match a {
+        Some(a) if nth(&a.duration_auto, i, false) && a.durations_ms.is_empty() => "auto".to_string(),
+        Some(a) => seconds_css(nth(&a.durations_ms, i, 0.0)),
+        None => "0s".to_string(),
+    };
+    let delay = |i: usize| seconds_css(a.map_or(0.0, |a| nth(&a.delays_ms, i, 0.0)));
+    let easing = |i: usize| a.map_or_else(Easing::ease, |a| nth(&a.easings, i, Easing::ease())).css_text();
+    let count = |i: usize| {
+        let c = a.map_or(1.0, |a| nth(&a.iterations, i, 1.0));
+        if c.is_infinite() { "infinite".to_string() } else { format!("{c}") }
+    };
+    let direction = |i: usize| {
+        match a.map_or(AnimationDirection::Normal, |a| nth(&a.directions, i, AnimationDirection::Normal)) {
+            AnimationDirection::Normal => "normal",
+            AnimationDirection::Reverse => "reverse",
+            AnimationDirection::Alternate => "alternate",
+            AnimationDirection::AlternateReverse => "alternate-reverse",
+        }
+        .to_string()
+    };
+    let fill = |i: usize| {
+        match a.map_or(FillMode::None, |a| nth(&a.fills, i, FillMode::None)) {
+            FillMode::None => "none",
+            FillMode::Forwards => "forwards",
+            FillMode::Backwards => "backwards",
+            FillMode::Both => "both",
+        }
+        .to_string()
+    };
+    let state = |i: usize| if a.is_some_and(|a| nth(&a.paused, i, false)) { "paused" } else { "running" }.to_string();
+    Some(match rest {
+        "-name" => join(names),
+        "-duration" => list(&dur),
+        "-delay" => list(&delay),
+        "-timing-function" => list(&easing),
+        "-iteration-count" => list(&count),
+        "-direction" => list(&direction),
+        "-fill-mode" => list(&fill),
+        "-play-state" => list(&state),
+        "" => list(&|i: usize| {
+            format!("{} {} {} {} {} {} {} {}", dur(i), easing(i), delay(i), count(i), direction(i), fill(i), state(i), names[i])
+        }),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

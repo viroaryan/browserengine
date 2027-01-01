@@ -125,6 +125,8 @@
     if (type === 'input' || type === 'beforeinput') return g.InputEvent;
     if (type.lastIndexOf('composition', 0) === 0) return g.CompositionEvent;
     if (type === 'submit') return g.SubmitEvent;
+    if (type.lastIndexOf('transition', 0) === 0) return g.TransitionEvent;
+    if (type.lastIndexOf('animation', 0) === 0) return g.AnimationEvent;
     return Event;
   }
   g.__nirvanaAdoptEvent = function (e, type) {

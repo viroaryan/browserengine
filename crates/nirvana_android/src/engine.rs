@@ -7438,7 +7438,14 @@ impl NirvanaEngine {
                     let call = format!("typeof __nirvanaAnimNotify === 'function' && __nirvanaAnimNotify({:?}, 'finish')", ev.name);
                     let _ = js.eval(&call);
                 } else {
-                    let _ = js.dispatch_event(NodeId::from_raw(ev.target.0), ev.kind);
+                    let pseudo = match ev.target.1 {
+                        1 => "::before",
+                        2 => "::after",
+                        3 => "::placeholder",
+                        4 => "::marker",
+                        _ => "",
+                    };
+                    let _ = js.dispatch_css_animation_event(NodeId::from_raw(ev.target.0), ev.kind, &ev.name, ev.elapsed_s, pseudo);
                 }
             }
             if self.css_timeline.take_dirty() {
@@ -11037,7 +11044,10 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         "translate" => format_individual_transform(&s.indiv_translate),
         "rotate" => format_individual_transform(&s.indiv_rotate),
         "scale" => format_individual_transform(&s.indiv_scale),
-        _ => return nirvana_style::scroll_timeline::computed_css(s, prop),
+        _ => {
+            return nirvana_style::web_animations::timing_css(s, prop)
+                .or_else(|| nirvana_style::scroll_timeline::computed_css(s, prop));
+        }
     };
     Some(val)
 }

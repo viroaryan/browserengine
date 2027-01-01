@@ -1190,7 +1190,29 @@ impl JsRuntime {
     ///
     /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, true, None)
+        self.dispatch_event_impl(target_node, event_type, true, None, &[])
+    }
+
+    /// Dispatches a CSS animation or transition event (`transitionend`, `animationstart`,
+    /// ...): it bubbles, cannot be cancelled, is a `TransitionEvent` or `AnimationEvent`,
+    /// and carries `propertyName` or `animationName`, `elapsedTime` in seconds and
+    /// `pseudoElement` (CSS Transitions 1 §6, CSS Animations 1 §4).
+    pub fn dispatch_css_animation_event(
+        &mut self,
+        target_node: NodeId,
+        event_type: &str,
+        name: &str,
+        elapsed_s: f64,
+        pseudo_element: &str,
+    ) -> Result<bool, String> {
+        let name_key = if event_type.starts_with("transition") { "propertyName" } else { "animationName" };
+        let extra = [
+            ("cancelable", Value::Bool(false)),
+            (name_key, js_str(name)),
+            ("elapsedTime", Value::Number(elapsed_s)),
+            ("pseudoElement", js_str(pseudo_element)),
+        ];
+        self.dispatch_event_impl(target_node, event_type, true, None, &extra)
     }
 
     /// Dispatches a bubbling pointer, mouse or touch event carrying the tap position.
@@ -1205,12 +1227,12 @@ impl JsRuntime {
         client: (f32, f32),
         page: (f32, f32),
     ) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, true, Some(PointerInfo { client, page }))
+        self.dispatch_event_impl(target_node, event_type, true, Some(PointerInfo { client, page }), &[])
     }
 
     /// Dispatches a non-bubbling DOM event (e.g. `<script>` / `<link>` `load` or `error`) directly on `target_node`.
     pub fn dispatch_event_non_bubbling(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, false, None)
+        self.dispatch_event_impl(target_node, event_type, false, None, &[])
     }
 
     fn dispatch_event_impl(
@@ -1219,6 +1241,7 @@ impl JsRuntime {
         event_type: &str,
         bubbles: bool,
         pointer: Option<PointerInfo>,
+        extra: &[(&'static str, Value)],
     ) -> Result<bool, String> {
         let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
@@ -1340,6 +1363,13 @@ impl JsRuntime {
                     ("targetTouches", target_touches),
                     ("changedTouches", changed),
                 ]);
+            }
+        }
+        // Fields of the event's own interface, over the defaults above.
+        for (key, value) in extra {
+            match props.iter_mut().find(|(k, _)| *k == *key) {
+                Some(slot) => slot.1 = value.clone(),
+                None => props.push((key, value.clone())),
             }
         }
         let _pin_props = self.roots.pin(props.iter().filter_map(|(_, v)| v.as_object()));

@@ -1460,3 +1460,23 @@ What was fake or unused, and what it is now:
 - Tests: `search_check_flow_test.rs` (2; the hidden-text one fails on the old code),
   `BrowserModelsTest.aRealGoogleResultsPageIsNotTakenForAWall`. Probe:
   `examples/search_nav_probe.rs`. Suite 4191 pass, 1 known; clippy, Android CI clean.
+
+## Round 69: animation and transition events say what happened (Jan 1)
+- **Fake events:** the engine sent `transitionend`, `animationstart` and the rest as bare
+  `Event`s: no `propertyName` / `animationName`, no `elapsedTime`, no `pseudoElement`,
+  and not `instanceof TransitionEvent` / `AnimationEvent`. The style engine had all of it
+  (`AnimationEvent { name, elapsed_s }`) and the dispatch dropped it. Menus, drawers and
+  carousels that wait for `e.propertyName === 'transform'` never finished.
+  `JsRuntime::dispatch_css_animation_event` now carries the fields (bubbles, not
+  cancelable), and `__nirvanaAdoptEvent` gives the right interface.
+- **Missing events:** `transitionstart` went out when a transition was created, even with
+  a delay, and `transitionrun` and `transitioncancel` never fired. Now `transitionrun`
+  fires on creation, `transitionstart` when the delay ends (`TransitionRecord.started`),
+  and `transitioncancel` when a running transition is replaced, its property stops
+  transitioning, or the element stops transitioning (`cancel_event`).
+- **Missing values:** `getComputedStyle` had no `transition-*` or `animation-*`
+  (duration read "0s" whatever the CSS said). `web_animations::timing_css` now writes
+  them from the computed lists (`0.15s`, `cubic-bezier(...)`, `infinite`, longhands and
+  both shorthands).
+- Tests: `css_animation_events_test.rs` (4; all fail on the old code). Suite 4197 pass,
+  1 known; clippy clean.

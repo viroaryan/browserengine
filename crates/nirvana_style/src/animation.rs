@@ -1377,6 +1377,8 @@ pub(crate) struct TransitionRecord {
     pub easing: Easing,
     /// Start order, for `document.getAnimations()`.
     pub seq: u64,
+    /// Whether `transitionstart` went out (it waits for the delay to pass).
+    pub started: bool,
 }
 
 /// An animation a script made with `element.animate()` (Web Animations 1 §6.6).
@@ -2139,6 +2141,20 @@ fn covered_properties(list: &TransitionList) -> Vec<&'static str> {
         .collect()
 }
 
+/// `transitioncancel` for a transition that stopped before its end (CSS Transitions 2
+/// §6.1): its value changed again, its property stopped transitioning, or the element
+/// stopped transitioning anything. A transition a script cancelled already said so.
+fn cancel_event(target: AnimTarget, prop: &str, rec: &TransitionRecord, now: f64) -> Option<AnimationEvent> {
+    if rec.ctl.cancelled {
+        return None;
+    }
+    let elapsed = (rec.ctl.clock.local(now) - rec.delay_ms).clamp(0.0, rec.duration_ms);
+    if elapsed >= rec.duration_ms {
+        return None;
+    }
+    Some(AnimationEvent { target, kind: "transitioncancel", name: prop.to_string(), elapsed_s: elapsed / 1000.0 })
+}
+
 fn progress_of(rec: &TransitionRecord, now: f64) -> Option<AnimValue> {
     let local = rec.ctl.clock.local(now) - rec.delay_ms;
     if local < 0.0 {
@@ -2157,7 +2173,10 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
     let now = frame.now_ms;
     let Some(list) = computed.transition.clone() else {
         // The element no longer transitions anything.
-        s.transitions.remove(&target);
+        if let Some(el) = s.transitions.remove(&target) {
+            let gone: Vec<AnimationEvent> = el.running.iter().filter_map(|(p, rec)| cancel_event(target, p, rec, now)).collect();
+            s.events.extend(gone);
+        }
         return;
     };
     let props = covered_properties(&list);
@@ -2167,28 +2186,40 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
     let el = s.transitions.entry(target).or_default();
     el.seen = pass_gen;
     el.last.retain(|p, _| props.contains(p));
+    for (p, rec) in el.running.iter().filter(|(p, _)| !props.contains(p)) {
+        events.extend(cancel_event(target, p, rec, now));
+    }
     el.running.retain(|p, _| props.contains(p));
     for prop in props {
         let Some((duration, delay, easing)) = list.for_property(prop) else {
             el.last.remove(prop);
-            el.running.remove(prop);
+            if let Some(rec) = el.running.remove(prop) {
+                events.extend(cancel_event(target, prop, &rec, now));
+            }
             continue;
         };
         // `!important` declarations sit above transitions in the cascade.
         if (cascade.important)(prop) {
-            el.running.remove(prop);
+            if let Some(rec) = el.running.remove(prop) {
+                events.extend(cancel_event(target, prop, &rec, now));
+            }
             continue;
         }
         let Some(target_value) = extract(prop, computed) else { continue };
         let previous = el.last.insert(prop, target_value.clone());
         // A transition already running toward this value keeps going.
-        if let Some(rec) = el.running.get(prop)
+        if let Some(rec) = el.running.get_mut(prop)
             && rec.to == target_value
         {
             if rec.ctl.cancelled {
                 continue;
             }
             let local = rec.ctl.clock.local(now);
+            // CSS Transitions 2 §6.1: `transitionstart` once the delay has passed.
+            if !rec.started && local >= rec.delay_ms {
+                rec.started = true;
+                events.push(AnimationEvent { target, kind: "transitionstart", name: prop.to_string(), elapsed_s: 0.0 });
+            }
             if (rec.ctl.clock.rate >= 0.0 && local - rec.delay_ms >= rec.duration_ms) || (rec.ctl.clock.rate < 0.0 && local <= 0.0) {
                 events.push(AnimationEvent { target, kind: "transitionend", name: prop.to_string(), elapsed_s: rec.duration_ms / 1000.0 });
                 events.push(AnimationEvent { target, kind: "__finish", name: format!("t{}.{}.{}", target.0, target.1, prop), elapsed_s: 0.0 });
@@ -2210,17 +2241,28 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
         // The value changed: start from what is on screen (the interrupted transition's
         // current value when one was running).
         let from = el.running.get(prop).and_then(|rec| progress_of(rec, now)).unwrap_or(prev);
+        // A transition that was still running toward the old value ends here.
+        if let Some(rec) = el.running.remove(prop) {
+            events.extend(cancel_event(target, prop, &rec, now));
+        }
         if interpolate(&from, &target_value, 0.5).is_none() {
-            el.running.remove(prop);
             continue;
         }
         let seq = s_next_seq(&mut seq_counter);
-        let rec = TransitionRecord { from, to: target_value, ctl: Control::new(now), duration_ms: duration, delay_ms: delay, easing, seq };
+        // A negative delay starts the transition part-way through, already started.
+        let started = delay <= 0.0;
+        let rec = TransitionRecord { from, to: target_value, ctl: Control::new(now), duration_ms: duration, delay_ms: delay, easing, seq, started };
         if let Some(v) = progress_of(&rec, now) {
             write(prop, computed, v);
         }
         el.running.insert(prop, rec);
-        events.push(AnimationEvent { target, kind: "transitionstart", name: prop.to_string(), elapsed_s: 0.0 });
+        // CSS Transitions 2 §6.1: `transitionrun` when it is created, `transitionstart`
+        // when its delay ends (now, with no delay).
+        let skipped_s = (-delay).max(0.0) / 1000.0;
+        events.push(AnimationEvent { target, kind: "transitionrun", name: prop.to_string(), elapsed_s: skipped_s });
+        if started {
+            events.push(AnimationEvent { target, kind: "transitionstart", name: prop.to_string(), elapsed_s: skipped_s });
+        }
         running = true;
     }
     if el.last.is_empty() && el.running.is_empty() {
