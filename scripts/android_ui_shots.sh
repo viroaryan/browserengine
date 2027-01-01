@@ -189,6 +189,9 @@ else
     log "long press did not land on a link"
 fi
 
+# Share sheet with the page's QR code.
+tap id btnMenu && sleep 2 && tap text "Share" && shot 04d_share_qr 2 && back
+
 # 4. Overflow menu.
 tap id btnMenu && shot 05_menu 2 && back
 tap id btnMenu && sleep 2 && tap text "Downloads" && shot 05b_downloads 2 && back

@@ -1915,7 +1915,7 @@ class MainActivity : AppCompatActivity() {
             card.addView(action(R.drawable.ic_share, "Share") {
                 etUrl.clearFocus()
                 hideKeyboard()
-                shareCurrentUrl()
+                showShareSheet()
             })
             suggestionsPanel.addView(card)
             count++
@@ -2316,7 +2316,7 @@ class MainActivity : AppCompatActivity() {
             callbacks = object : OverflowMenuSheet.Callbacks {
                 override fun onForward() = navigateForward()
                 override fun onToggleBookmark() = toggleCurrentBookmark()
-                override fun onShare() = shareCurrentUrl()
+                override fun onShare() = showShareSheet()
                 override fun onPinToHome() {
                     if (tab.isOnHome || tab.url.isEmpty()) showAddShortcutDialog()
                     else showAddShortcutDialog(tab.title, tab.url)
@@ -2636,6 +2636,20 @@ class MainActivity : AppCompatActivity() {
         cm.setPrimaryClip(ClipData.newPlainText(label, value))
         // Android 13+ shows its own confirmation when something is copied.
         if (android.os.Build.VERSION.SDK_INT < 33) notice(toast)
+    }
+
+    /** Share sheet: QR code, Copy link, Share to apps. */
+    private fun showShareSheet() {
+        val tab = currentTab()
+        if (tab.isOnHome || tab.url.isEmpty()) {
+            notice("Open a webpage to share")
+            return
+        }
+        com.nirvana.browser.ui.sheets.ShareSheet.show(
+            this, currentPalette(), if (tab.isSearchSerp) tab.searchQuery else tab.title, tab.url,
+            onCopy = { copyToClipboard("Link", tab.url, "Link copied") },
+            onShareToApps = { shareCurrentUrl() }
+        )
     }
 
     private fun shareCurrentUrl() {

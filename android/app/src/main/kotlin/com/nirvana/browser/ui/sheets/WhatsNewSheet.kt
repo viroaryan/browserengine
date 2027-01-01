@@ -38,8 +38,8 @@ object WhatsNewSheet {
             "Closed one by mistake? Tap Undo, or Reopen closed tab in the tab switcher."),
         Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
             "Deep in a long page, scroll up a little and a round button glides you to the top."),
-        Item(R.drawable.ic_home, Ui.Wells.INDIGO, "A new start page",
-            "Soft moving colours, raised shortcuts and Jump back in. Pull down any page to reload.")
+        Item(R.drawable.ic_share, Ui.Wells.INDIGO, "Share with a QR code",
+            "Share shows a code a friend can scan to open the page, plus Copy link.")
     )
 
     fun shouldShow(context: Context): Boolean =
