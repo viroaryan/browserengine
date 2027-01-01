@@ -69,8 +69,13 @@ clear_system_dialog() {
     local xml xy
     xml=$(dump) || return 1
     if xy=$(echo "$xml" | find_node text "Wait"); then
+        local what
+        what=$(echo "$xml" | python3 -c '
+import sys, re
+t = [x for x in re.findall(r" text=\"([^\"]+)\"", sys.stdin.read()) if x not in ("Wait", "Close app", "OK")]
+print(" / ".join(t[:3]))')
         adb shell input tap $xy
-        log "dismissed a system dialog (Wait)"
+        log "dismissed a system dialog (Wait): $what"
         sleep 2
         return 0
     fi
@@ -200,11 +205,14 @@ shot 10_page_dark 2
 tap id btnHome && shot 11_home_dark 3
 tap id btnMenu && shot 12_menu_dark 2 && back
 
-adb logcat -d -t 3000 > "$OUT/logcat.txt" 2>/dev/null
+adb logcat -d -b main,system,crash > "$OUT/logcat.txt" 2>/dev/null
 # App crashes show as errors on the CI run: the exception and the top of its stack.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
     grep -A14 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -E "AndroidRuntime" | head -30 | \
         sed 's/^.*AndroidRuntime: //' | while IFS= read -r l; do echo "::error::crash: $l"; done
     grep -E "ANR in $PKG" "$OUT/logcat.txt" | head -3 | while IFS= read -r l; do echo "::error::$l"; done
+    # Another app not responding (the emulator's own, usually) explains missing steps.
+    grep -E "ANR in " "$OUT/logcat.txt" | grep -v "ANR in $PKG" | sed 's/^.*ANR in /ANR in /' | sort -u | head -3 | \
+        while IFS= read -r l; do echo "::warning::$l"; done
 fi
 log "done"
