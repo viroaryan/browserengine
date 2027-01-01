@@ -108,28 +108,33 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedWebp, 
         })
         .unwrap_or(([0; 4], 0));
 
+    // Each frame's bitstream decodes on its own, so the frames decode on the thread pool;
+    // only compositing them onto the canvas has to go in order. An error is reported for
+    // the first bad frame in file order, as a one-by-one decode would.
+    let anmf: Vec<&[u8]> = list.iter().filter(|c| &c.id == b"ANMF").map(|c| c.data).collect();
+    let decoded: Vec<Result<Rgba8Image, CodecError>> = {
+        use rayon::prelude::*;
+        let one = |f: &&[u8]| {
+            if f.len() < 16 { Err(err("truncated ANMF")) } else { decode_frame(&chunks(&f[16..]), max_pixels) }
+        };
+        if anmf.len() > 1 { anmf.par_iter().map(one).collect() } else { anmf.iter().map(one).collect() }
+    };
+
     let mut canvas = vec![0u8; cw * ch * 4];
     let mut frames = Vec::new();
     let mut prev_dispose: Option<(usize, usize, usize, usize)> = None;
 
-    for c in &list {
-        if &c.id != b"ANMF" {
-            continue;
-        }
+    for (f, img) in anmf.iter().zip(decoded) {
         if let Some((px, py, pw, ph)) = prev_dispose.take() {
             clear_rect(&mut canvas, cw, px, py, pw, ph);
         }
-        let f = c.data;
-        if f.len() < 16 {
-            return Err(err("truncated ANMF"));
-        }
+        let img = img?;
         let fx = u24(f, 0) * 2;
         let fy = u24(f, 3) * 2;
         let duration_ms = u24(f, 12) as u32;
         let flags = f[15];
         let dispose_bg = flags & 1 != 0;
         let blend = flags & 2 == 0;
-        let img = decode_frame(&chunks(&f[16..]), max_pixels)?;
         let iw = img.width as usize;
         let ih = img.height as usize;
         let cols = iw.min(cw.saturating_sub(fx));

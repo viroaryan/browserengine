@@ -349,6 +349,17 @@ Output is byte-identical (hashes on the test set; the downscale tests pass uncha
 
 One core: 2560x1440 JPEG 95 ms (the downscale's instructions fell by a third).
 
+## Round 16 (Jan 1): animated WebP frames decode in parallel
+
+`webp::decode_animated` decoded the ANMF frames one by one before compositing. Each
+frame's bitstream is independent, so the frames now decode on the thread pool and only
+the compositing runs in order; an error still comes from the first bad frame in file
+order. Same frames and delays (hashes on 6 files, incl. lossless and cut animations).
+A 480x270, 90-frame animated WebP: 164 -> 66 ms; a 30-frame lossless one 12.5 -> 5 ms.
+
+GIF was left as it is: its frames are parsed and decoded in one interleaved pass with an
+early stop on the memory cap, and it is already at the image crate's speed.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
