@@ -1522,6 +1522,17 @@ fn apply_cascaded(
         computed.display,
         Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
     );
+    // CSS Display 3 §2.7: the children of a flex or grid container are its items, and an
+    // item's outer display is block. Without this a link or span in a nav bar that wrapped
+    // onto two lines was painted line by line, like text, with no box of its own.
+    if parent_style.is_some_and(|p| p.display.is_flex() || p.display.is_grid()) {
+        computed.display = match computed.display {
+            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
+            other => other,
+        };
+    }
     // CSS 2.1 §9.7: absolute/fixed positioning blockifies display (unless display: none/contents).
     if matches!(computed.position, Position::Absolute | Position::Fixed) {
         computed.display = match computed.display {

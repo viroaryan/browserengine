@@ -328,3 +328,34 @@ chained `if`s: a stack overflow aborts the process, so any page could close the 
   operator in a chain now enters a level. `nirvana_shader/tests/nesting_limit_test.rs`.
 - IndexedDB keys (`nirvana_storage/src/key.rs`) were read against IndexedDB 3.0 §2.4 and
   §2.5 (type order, array comparison, NaN, key path identifiers): nothing to fix.
+
+## Round 23: visible layout breaks on common mobile pages
+
+Live sites can't be fetched from this machine, so the round rebuilt the patterns popular
+mobile sites use (a sign-in form, a news front page, a shopping grid with a fixed
+"Add to cart / Buy now" bar, an article with tabs and a story carousel) and rendered them
+with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after, are in
+`/mnt/project-files/screenshots/errors-round-23/`.
+
+- Form controls had no "no natural ratio" notion: `button`, `input`, `select`,
+  `textarea`, `iframe`, `embed`, `object` and `<audio controls>` kept the ratio of their
+  default size when only the width was set, so a `width:100%` button was about 200px
+  tall. `LayoutBox::no_natural_ratio` (set in `tree_builder.rs`) and
+  `LayoutBox::natural_ratio()`; block, inline, flex and the mobile viewport clamp use it.
+  `control_width_ratio_test.rs`.
+- UA sheet: `button`, the input button types and `select` get `box-sizing: border-box`,
+  as in Chromium's html.css, so a `width:100%` button no longer sticks out by its chrome.
+- Grid items never stretched (`grid.rs` only moved them within their cell): a short card
+  left the grid's background showing under it and buttons in a `1fr 1fr` bar shrank to
+  their labels. Items with an auto size, no auto margins and no natural ratio now get
+  `forced_width`/`forced_height` for their final layout (CSS Grid §6.2); `max-height`
+  caps the stretch. `grid_stretch_test.rs`.
+- Flex and grid children were not blockified (`compute.rs`): a link or span in a nav bar
+  kept `display: inline`, so when its text wrapped it was painted line by line with a
+  broken border and no box background, and the row's height ignored its padding.
+  Children of a flex or grid container now compute inline to block, inline-flex to flex
+  and inline-grid to grid (CSS Display 3 §2.7). `flex_item_blockify_test.rs`.
+- Seen, not fixed: the disc bullet ("•" from the fallback font) is small and sits a
+  little high next to the text; in-flow table-internal displays inside a flex container
+  are not blockified; a `display: contents` wrapper inside a flex container doesn't pass
+  blockification to its children.
