@@ -97,9 +97,19 @@ object BrowserListsSheet {
         onDeleteBookmark: (BookmarkItem) -> Unit
     ) {
         val f = frame(activity, palette, "Bookmarks", fullHeight = bookmarks.size > 6)
+        var query = ""
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var render: () -> Unit
+        if (bookmarks.size > 5) {
+            f.body.addView(searchBox(activity, palette, "Search bookmarks") { q ->
+                query = q
+                render()
+            })
+        }
+        f.body.addView(list)
 
-        fun render() {
-            f.body.removeAllViews()
+        render = render@{
+            list.removeAllViews()
             val canBookmark = !currentTab.isOnHome && currentTab.url.isNotEmpty() &&
                 bookmarks.none { it.url == currentTab.url }
             f.action.visibility = if (canBookmark) View.VISIBLE else View.GONE
@@ -109,12 +119,18 @@ object BrowserListsSheet {
                 f.dialog.dismiss()
             }
             if (bookmarks.isEmpty()) {
-                f.body.addView(empty(activity, palette, R.drawable.ic_bookmarks,
+                list.addView(empty(activity, palette, R.drawable.ic_bookmarks,
                     "No bookmarks yet", "Tap the star on any page to keep it here."))
-                return
+                return@render
             }
-            for (item in bookmarks.toList()) {
-                f.body.addView(linkRow(activity, palette, item.title, item.url, null, fetchIcon = true,
+            val shown = bookmarks.toList().filter { matchesWords(it.title, it.url, query) }
+            if (shown.isEmpty()) {
+                list.addView(empty(activity, palette, R.drawable.ic_search,
+                    "Nothing found", "No bookmark matches \"$query\"."))
+                return@render
+            }
+            for (item in shown) {
+                list.addView(linkRow(activity, palette, item.title, item.url, null, fetchIcon = true,
                     onOpen = {
                         f.dialog.dismiss()
                         onOpenUrl(item.url)
@@ -145,36 +161,10 @@ object BrowserListsSheet {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         lateinit var render: () -> Unit
         if (history.size > 5) {
-            val box = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = Ui.rounded(palette.controlBg, Ui.dp(activity, 22).toFloat())
-                setPadding(Ui.dp(activity, 14), 0, Ui.dp(activity, 10), 0)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 44)).apply {
-                    setMargins(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 6))
-                }
-            }
-            box.addView(Ui.icon(activity, R.drawable.ic_search, 18, palette.secondaryText))
-            box.addView(android.widget.EditText(activity).apply {
-                hint = "Search history"
-                background = null
-                setSingleLine()
-                setTextColor(palette.primaryText)
-                setHintTextColor(palette.secondaryText)
-                com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
-                setPadding(Ui.dp(activity, 10), 0, 0, 0)
-                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun afterTextChanged(s: android.text.Editable?) {
-                        query = s?.toString()?.trim().orEmpty()
-                        render()
-                    }
-                })
+            f.body.addView(searchBox(activity, palette, "Search history") { q ->
+                query = q
+                render()
             })
-            f.body.addView(box)
         }
         f.body.addView(list)
 
@@ -226,10 +216,44 @@ object BrowserListsSheet {
     }
 
     /** Whether a history entry matches a search: every word in its title or address. */
-    fun matchesHistory(item: HistoryItem, query: String): Boolean {
+    fun matchesHistory(item: HistoryItem, query: String): Boolean = matchesWords(item.title, item.url, query)
+
+    /** Every word of [query] appears in [title] or [url] (case ignored). */
+    fun matchesWords(title: String, url: String, query: String): Boolean {
         if (query.isBlank()) return true
-        val hay = (item.title + " " + item.url).lowercase()
+        val hay = ("$title $url").lowercase()
         return query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.all { it in hay }
+    }
+
+    /** A rounded search field for a sheet's list; [onQuery] gets the trimmed text as it changes. */
+    private fun searchBox(activity: Activity, palette: BrowserPalette, hintText: String, onQuery: (String) -> Unit): View {
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.rounded(palette.controlBg, Ui.dp(activity, 22).toFloat())
+            setPadding(Ui.dp(activity, 14), 0, Ui.dp(activity, 10), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 44)).apply {
+                setMargins(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 6))
+            }
+        }
+        box.addView(Ui.icon(activity, R.drawable.ic_search, 18, palette.secondaryText))
+        box.addView(android.widget.EditText(activity).apply {
+            hint = hintText
+            background = null
+            setSingleLine()
+            setTextColor(palette.primaryText)
+            setHintTextColor(palette.secondaryText)
+            com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+            setPadding(Ui.dp(activity, 10), 0, 0, 0)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) = onQuery(s?.toString()?.trim().orEmpty())
+            })
+        })
+        return box
     }
 
     fun showSearchEngines(
