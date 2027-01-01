@@ -5271,46 +5271,7 @@ impl NirvanaEngine {
                 })
             });
             if is_text_input {
-                let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
-                let rel_x = if let Some(ref root) = self.layout_root
-                    && let Some(lbox) = find_box_for_node(root, focus_node)
-                {
-                    (doc_x - lbox.dimensions.content.origin.x).max(0.0)
-                } else {
-                    0.0
-                };
-                let font_size = self
-                    .style_tree
-                    .as_ref()
-                    .and_then(|st| st.get_style(focus_node))
-                    .map(|s| s.font_size)
-                    .unwrap_or(16.0);
-                let text = self.get_input_state(focus_node).0;
-                let is_password = self.dom.as_ref().is_some_and(|d| {
-                    d.get_attribute(focus_node, "type")
-                        .is_some_and(|t| t.eq_ignore_ascii_case("password"))
-                });
-                let font = self
-                    .style_tree
-                    .as_ref()
-                    .and_then(|st| st.get_style(focus_node))
-                    .map(|s| s.font.clone())
-                    .unwrap_or_else(nirvana_font::default_resolved);
-                let mut cursor_idx = text.chars().count();
-                let mut accum = 0.0;
-                for (i, c) in text.chars().enumerate() {
-                    let char_repr = if is_password {
-                        "•".to_string()
-                    } else {
-                        c.to_string()
-                    };
-                    let w = nirvana_font::measure_run(&font, &char_repr, font_size, 0.0);
-                    if rel_x < accum + (w / 2.0) {
-                        cursor_idx = i;
-                        break;
-                    }
-                    accum += w;
-                }
+                let cursor_idx = self.field_index_at(focus_node, screen_x);
                 self.focus(focus_node, cursor_idx);
             } else {
                 self.blur();
@@ -5934,12 +5895,17 @@ impl NirvanaEngine {
         };
         self.finish_composing_text();
 
-        let (curr_text, cursor_idx, _sel) = self.get_input_state(node_id);
-        if cursor_idx == 0 || curr_text.is_empty() {
+        let (curr_text, cursor_idx, sel) = self.get_input_state(node_id);
+        let selected = sel.is_some_and(|(a, b)| a != b);
+        if !selected && (cursor_idx == 0 || curr_text.is_empty()) {
             return;
         }
         if !self.user_edit_begins(node_id, "deleteContentBackward", None) {
             self.render_guarded();
+            return;
+        }
+        // With text selected, backspace removes the selection.
+        if self.delete_field_selection(node_id, "deleteContentBackward") {
             return;
         }
         let (mut curr_text, mut cursor_idx, _sel) = self.get_input_state(node_id);
@@ -5995,12 +5961,177 @@ impl NirvanaEngine {
         let Some(node_id) = self.focused_element else {
             return;
         };
-        let (text, cursor, _) = self.get_input_state(node_id);
+        self.finish_composing_text();
+        let (text, _, _) = self.get_input_state(node_id);
         let max_len = text.chars().count();
         let s = start.min(max_len);
         let e = end.min(max_len);
-        self.input_buffers.insert(node_id, (text, cursor, Some((s, e))));
+        // The caret is at the range's end (the keyboard's cursor keys move it there); an
+        // empty range is only the caret.
+        self.input_buffers.insert(node_id, (text, e, (s != e).then_some((s.min(e), s.max(e)))));
         self.render_guarded();
+    }
+
+    /// The character of the field `node` under the screen point's `x`, as a caret place
+    /// (before the character when the point is on its left half).
+    fn field_index_at(&self, node: NodeId, screen_x: f32) -> usize {
+        let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
+        let rel_x = if let Some(ref root) = self.layout_root
+            && let Some(lbox) = find_box_for_node(root, node)
+        {
+            (doc_x - lbox.dimensions.content.origin.x).max(0.0)
+        } else {
+            0.0
+        };
+        let style = self.style_tree.as_ref().and_then(|st| st.get_style(node));
+        let font_size = style.map(|s| s.font_size).unwrap_or(16.0);
+        let font = style.map(|s| s.font.clone()).unwrap_or_else(nirvana_font::default_resolved);
+        let text = self.get_input_state(node).0;
+        let password = self.is_password_field(node);
+        let mut accum = 0.0;
+        for (i, c) in text.chars().enumerate() {
+            let shown = if password { "•".to_string() } else { c.to_string() };
+            let w = nirvana_font::measure_run(&font, &shown, font_size, 0.0);
+            if rel_x < accum + (w / 2.0) {
+                return i;
+            }
+            accum += w;
+        }
+        text.chars().count()
+    }
+
+    fn is_password_field(&self, node: NodeId) -> bool {
+        self.dom
+            .as_ref()
+            .is_some_and(|d| d.get_attribute(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("password")))
+    }
+
+    /// The text field under a long press, focused, with the word under the finger
+    /// selected (or the caret there when it is not on a word). Returns the menu spec
+    /// [`Self::field_menu`] gives, or `None` when the point is not on a field that takes
+    /// typing.
+    pub fn field_long_press(&mut self, screen_x: f32, screen_y: f32) -> Option<String> {
+        let node = self.hit_test(screen_x, screen_y)?.node_id;
+        let node = self.dom.as_ref().and_then(|d| {
+            std::iter::successors(Some(node), |&n| d.parent(n)).find(|&n| {
+                d.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("input") || t.eq_ignore_ascii_case("textarea"))
+            })
+        })?;
+        if !self.is_keyboard_field(node) {
+            return None;
+        }
+        let at = self.field_index_at(node, screen_x);
+        self.focus(node, at);
+        let (text, _, _) = self.get_input_state(node);
+        let chars: Vec<char> = text.chars().collect();
+        let word = |c: &char| is_word_char(*c);
+        let on_word = !self.is_password_field(node)
+            && (chars.get(at).is_some_and(word) || at > 0 && chars.get(at - 1).is_some_and(word));
+        if on_word {
+            let mut a = at;
+            while a > 0 && word(&chars[a - 1]) {
+                a -= 1;
+            }
+            let mut b = at;
+            while b < chars.len() && word(&chars[b]) {
+                b += 1;
+            }
+            self.select_in_field(node, a, b);
+        }
+        self.field_menu()
+    }
+
+    fn select_in_field(&mut self, node: NodeId, a: usize, b: usize) {
+        let (text, _, _) = self.get_input_state(node);
+        let n = text.chars().count();
+        let (a, b) = (a.min(n), b.min(n));
+        self.input_buffers.insert(node, (text, b, (a < b).then_some((a, b))));
+        self.render_guarded();
+    }
+
+    /// The edit menu for the focused field, as JSON `{"box":[l,t,r,b],"selected":bool,
+    /// "copy":bool}` with the field's box in screen pixels; `copy` is false for password
+    /// fields, which are never copied out. `None` with no field focused.
+    pub fn field_menu(&self) -> Option<String> {
+        let node = self.focused_element?;
+        let root = self.layout_root.as_ref()?;
+        let b = find_box_for_node(root, node)?.dimensions.border_box();
+        let scale = self.render_scale();
+        let (l, t) = ((b.x() - self.scroll_x) * scale, (b.y() - self.scroll_y) * scale);
+        let (r, btm) = (l + b.width() * scale, t + b.height() * scale);
+        let selected = self.field_selection().is_some_and(|(_, a, b)| a < b);
+        Some(format!(
+            r#"{{"box":[{l:.0},{t:.0},{r:.0},{btm:.0}],"selected":{selected},"copy":{}}}"#,
+            !self.is_password_field(node)
+        ))
+    }
+
+    /// The focused field's value and its selection (`start`, `end`; equal when it is
+    /// only the caret).
+    pub fn field_selection(&self) -> Option<(String, usize, usize)> {
+        let node = self.focused_element?;
+        let (text, cursor, sel) = self.get_input_state(node);
+        let n = text.chars().count();
+        let (a, b) = sel.map_or((cursor.min(n), cursor.min(n)), |(a, b)| (a.min(b).min(n), a.max(b).min(n)));
+        Some((text, a, b))
+    }
+
+    /// Select all in the focused field.
+    pub fn field_select_all(&mut self) -> Option<String> {
+        let node = self.focused_element?;
+        let n = self.get_input_state(node).0.chars().count();
+        self.select_in_field(node, 0, n);
+        self.field_menu()
+    }
+
+    /// The selected text of the focused field, for Copy; never from a password field.
+    pub fn field_selected_text(&self) -> Option<String> {
+        let node = self.focused_element?;
+        if self.is_password_field(node) {
+            return None;
+        }
+        let (text, a, b) = self.field_selection()?;
+        (a < b).then(|| text.chars().skip(a).take(b - a).collect())
+    }
+
+    /// Cut: the selected text leaves the field (the page sees `deleteByCut`) and is
+    /// returned for the clipboard. Nothing from a password field.
+    pub fn field_cut(&mut self) -> Option<String> {
+        let cut = self.field_selected_text()?;
+        let node = self.focused_element?;
+        self.finish_composing_text();
+        if !self.user_edit_begins(node, "deleteByCut", None) {
+            self.render_guarded();
+            return None;
+        }
+        self.delete_field_selection(node, "deleteByCut").then_some(cut)
+    }
+
+    /// Paste: `text` replaces the selection, or goes in at the caret (`insertFromPaste`).
+    pub fn field_paste(&mut self, text: &str) {
+        let Some(node) = self.focused_element else { return };
+        self.finish_composing_text();
+        let one_line = self.dom.as_ref().is_some_and(|d| d.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input")));
+        // A single-line field takes a pasted line break as a space, as in browsers.
+        let text = if one_line { text.replace("\r\n", " ").replace(['\n', '\r'], " ") } else { text.to_string() };
+        self.edit_insert(node, &text, "insertFromPaste", Some(&text));
+    }
+
+    /// Removes the selected text of `node` (after the page's `beforeinput`, which the
+    /// caller ran). `false` when nothing was selected.
+    fn delete_field_selection(&mut self, node: NodeId, input_type: &str) -> bool {
+        let (mut text, _, sel) = self.get_input_state(node);
+        let n = text.chars().count();
+        let Some((a, b)) = sel.map(|(a, b)| (a.min(b).min(n), a.max(b).min(n))).filter(|(a, b)| a < b) else {
+            return false;
+        };
+        let byte_at = |s: &str, i: usize| s.char_indices().map(|(b, _)| b).nth(i).unwrap_or(s.len());
+        let (s0, s1) = (byte_at(&text, a), byte_at(&text, b));
+        text.replace_range(s0..s1, "");
+        self.set_edited_value(node, text, a);
+        self.user_edit_done(node, input_type, None);
+        self.render_guarded();
+        true
     }
 
     fn get_input_state(&self, node_id: NodeId) -> (String, usize, Option<(usize, usize)>) {
