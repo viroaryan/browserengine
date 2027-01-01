@@ -735,3 +735,52 @@ Aryan said he sees no change in the browser after all the work. Two findings:
 - Real bugs this fixed (each test fails on the old code): a saved login for `shop.com.ng` filled on `evil.com.ng`, and one for `alice.web.app` on `bob.web.app`; a WebAuthn RP ID of `com` matched every .com site; `shop.com.ng` and `evil.com.ng` shared a process; adblock's cosmetic rules treated every github.io site as first-party to every other.
 - Tests: `nirvana_psl/tests/psl_test.rs` (3), `nirvana_storage/tests/vault_public_suffix_test.rs` (2), `nirvana_ipc/tests/isolation_public_suffix_test.rs` (1), `nirvana_adblock/tests/third_party_public_suffix_test.rs` (1). Suite: 3937 pass, 1 known failure (Hindi PDF).
 - Left: hosts in `xn--` form match only ASCII rules (no punycode decoding); the JS `URL` class and `nirvana_url` are still not WHATWG (next round).
+
+## Round 40: form validity you can see
+
+Pages style their forms with `input:invalid`, `:user-invalid`, `:out-of-range` and
+`form:invalid` (red borders, "enter a full email address" notes, a greyed Sign up
+button). None of these matched: the style matcher had no arms for them, so every such
+rule was dropped silently. Before/after of a sign-up form:
+`/mnt/project-files/browserengine-shots/round40-form-validity-before-after.png`.
+
+What was fake or unused, and what it is now:
+
+- **`nirvana_html` had a complete constraint-validation engine that nothing used on a
+  real page.** `FormValidator`, `InputConstraintSpec`, `ValidationReport` and its
+  `ControlPseudoStates` were only reached by their own tests; `InputConstraintSpec::from_dom`
+  read attributes only (the `value` attribute, not what was typed; `checked` attribute,
+  not checkedness; the `selected` attribute; no files; no custom error).
+  `from_dom` now reads the control's live state from `DomTree`: `control_value` and
+  the dirty flag, `checkedness`, `selected_options` (with the placeholder label
+  option), `input_files`, and the new `custom_validity`. Bad input (text in a number or
+  date field that doesn't parse) is detected from the raw value.
+- **A second regular-expression engine.** `forms_custom_elements.rs` carried its own
+  1,068-line ECMAScript regex parser and backtracker for `pattern`, with its own
+  limits (a handful of `\p{}` classes). `EcmaRegExp` now compiles `^(?:pattern)$` with
+  priti12's RegExp (flag `v`, falling back to `u`), so a pattern means exactly what it
+  means to page script; compiled patterns are cached (64 per thread). Dependency
+  added: `nirvana_html -> priti12` (no cycle: priti12 has no dependencies).
+- New `nirvana_html::element_validation(tree, id)`: one control's `ValidationReport`
+  with radio groups resolved as a whole (same name and form owner; required if any is)
+  and `:user-valid`/`:user-invalid` from the DOM's user-validity flag.
+- `DomTree` gains `custom_validity` (set by `setCustomValidity`) and `user_validity`
+  (set when the engine delivers a `change` event, and for every control of a form on a
+  submission attempt: `reportValidity`, `requestSubmit`, submit buttons; cleared by
+  reset).
+- `nirvana_style` matcher: `:valid`, `:invalid` (controls by their own validity; `form`
+  and `fieldset` invalid when an owned control is, including controls elsewhere with a
+  `form=` attribute), `:user-valid`, `:user-invalid`, `:in-range`, `:out-of-range`.
+  `nirvana_html` moved from dev-dependency to dependency of `nirvana_style`.
+- **The JS realm's own copy of validation** (`computeValidity`, about 110 lines in
+  `dom_prelude.js`, with its own email regex, radio group and step arithmetic) is gone.
+  `validity`, `willValidate`, `checkValidity`, `reportValidity`, `validationMessage` and
+  `setCustomValidity` ask natives (`__nirvanaValidity`, `__nirvanaSetCustomValidity`,
+  `__nirvanaSetUserValidity` in `dom/extras.rs`), so script and CSS can't disagree.
+  `checkValidity` now skips barred controls (a disabled field with a custom error no
+  longer fails it).
+- Test: `nirvana_android/tests/form_validity_pseudo_test.rs` (4). Suite: 3941 pass, 1
+  known failure (Hindi PDF).
+- Left: `getComputedStyle` reports no `outline-*` values (the property exists in style,
+  not in the computed-style table); the validation messages are still the JS realm's
+  English strings (nirvana_html's localized `ValidationMessage` is not used for them).

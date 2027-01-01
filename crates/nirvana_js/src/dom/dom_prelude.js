@@ -1904,127 +1904,42 @@
     getter(P, 'defaultValue', function () { return this.textContent; }, function (v) { this.textContent = v; });
   });
   // ---- Constraint validation (HTML §4.10.20) ----
-  var customMsg = typeof WeakMap === 'function' ? new WeakMap() : null;
+  // The validity itself comes from the engine (nirvana_html's constraint validation, which
+  // the style engine also uses for :valid and :invalid), so script and CSS agree.
   function ctlTag(el) { return el && el.tagName ? el.tagName.toLowerCase() : ''; }
   function ctlType(el) { return String(el.getAttribute('type') || 'text').toLowerCase(); }
-  // "Barred from constraint validation": not a submittable control, disabled, readonly
-  // text input, hidden/reset/button inputs, plain buttons, or inside a <datalist>.
-  function willValidate(el) {
-    var tag = ctlTag(el);
-    if (!/^(input|select|textarea|button|object|output|fieldset)$/.test(tag)) return false;
-    if (tag === 'object' || tag === 'output' || tag === 'fieldset') return false;
-    if (el.hasAttribute('disabled') || (el.closest && el.closest('fieldset[disabled]') && !inFirstLegend(el))) return false;
-    if (el.closest && el.closest('datalist')) return false;
-    if (tag === 'button') return !/^(button|reset)$/i.test(el.getAttribute('type') || 'submit');
-    if (tag === 'input') {
-      var t = ctlType(el);
-      if (/^(hidden|reset|button|image)$/.test(t)) return false;
-      if (el.hasAttribute('readonly') && !/^(checkbox|radio|file|color|range|submit)$/.test(t)) return false;
-    }
-    if (tag === 'textarea' && el.hasAttribute('readonly')) return false;
-    return true;
-  }
-  function inFirstLegend(el) {
-    var fs = el.closest('fieldset[disabled]');
-    if (!fs) return false;
-    var legend = null;
-    for (var c = fs.firstElementChild; c; c = c.nextElementSibling) if (ctlTag(c) === 'legend') { legend = c; break; }
-    return !!(legend && legend.contains(el));
-  }
   function ctlValue(el) {
-    var tag = ctlTag(el);
-    if (tag === 'select') return el.value;
     var v = el.value;
     return v == null ? '' : String(v);
   }
-  function numAttr(el, n) { var a = el.getAttribute(n); if (a === null || a.trim() === '') return NaN; return +a; }
-  var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
-  function radioGroupChecked(el) {
-    var name = el.getAttribute('name');
-    if (!name) return !!el.checked;
-    var scope = (el.form || (el.closest && el.closest('form'))) || doc;
-    var all = scope.querySelectorAll('input[type=radio]');
-    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('name') === name && all[i].checked) return true;
-    return false;
+  var FLAGS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort',
+    'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
+  function nativeValidity(el) {
+    return typeof g.__nirvanaValidity === 'function' ? g.__nirvanaValidity(el) : null;
   }
-  function radioGroupRequired(el) {
-    var name = el.getAttribute('name');
-    if (!name) return el.hasAttribute('required');
-    var scope = (el.form || (el.closest && el.closest('form'))) || doc;
-    var all = scope.querySelectorAll('input[type=radio]');
-    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('name') === name && all[i].hasAttribute('required')) return true;
-    return false;
-  }
+  // "Barred from constraint validation" (not a submittable control, disabled, readonly,
+  // hidden/reset/button inputs, inside a <datalist>): willValidate is false.
+  function willValidate(el) { var r = nativeValidity(el); return !!(r && r[0]); }
   function computeValidity(el) {
-    var s = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
-      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-    if (!willValidate(el)) { s.valid = true; return s; }
-    var tag = ctlTag(el), t = tag === 'input' ? ctlType(el) : tag, v = ctlValue(el);
-    var msg = customMsg && customMsg.get(el);
-    if (msg) s.customError = true;
-    var req = el.hasAttribute('required');
-    if (t === 'checkbox') s.valueMissing = req && !el.checked;
-    else if (t === 'radio') s.valueMissing = radioGroupRequired(el) && !radioGroupChecked(el);
-    else if (t === 'file') s.valueMissing = req && !(el.files && el.files.length);
-    else if (tag !== 'button' && t !== 'range' && t !== 'color') s.valueMissing = req && v === '';
-    // A number field holding text that isn't a number reads as "" but is bad input.
-    if (t === 'number' && tag === 'input' && v === '' && typeof g.__nirvanaRawValue === 'function' &&
-      String(g.__nirvanaRawValue(el)).trim() !== '') s.badInput = true;
-    if (v !== '' && tag === 'input') {
-      if (t === 'email') {
-        var parts = el.hasAttribute('multiple') ? v.split(',').map(function (p) { return p.trim(); }) : [v];
-        s.typeMismatch = parts.some(function (p) { return !EMAIL.test(p); });
-      } else if (t === 'url') {
-        try { var u = new g.URL(v); s.typeMismatch = !u.protocol; } catch (e) { s.typeMismatch = true; }
-      }
-      var pat = el.getAttribute('pattern');
-      if (pat !== null && /^(text|search|url|tel|email|password)$/.test(t)) {
-        try {
-          var re;
-          try { re = new RegExp('^(?:' + pat + ')$', 'v'); } catch (e1) { re = new RegExp('^(?:' + pat + ')$', 'u'); }
-          var vals = t === 'email' && el.hasAttribute('multiple') ? v.split(',').map(function (p) { return p.trim(); }) : [v];
-          s.patternMismatch = vals.some(function (p) { return !re.test(p); });
-        } catch (e) { /* an invalid pattern is ignored */ }
-      }
-      if (t === 'number' || t === 'range') {
-        var n = +v, mn = numAttr(el, 'min'), mx = numAttr(el, 'max');
-        if (!isFinite(n) || !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(v.trim())) s.badInput = true;
-        else {
-          if (!isNaN(mn) && n < mn) s.rangeUnderflow = true;
-          if (!isNaN(mx) && n > mx) s.rangeOverflow = true;
-          var stepA = el.getAttribute('step');
-          if (stepA === null || String(stepA).toLowerCase() !== 'any') {
-            var step = stepA === null || !(+stepA > 0) ? 1 : +stepA;
-            var base = !isNaN(mn) ? mn : (el.getAttribute('value') !== null && isFinite(+el.getAttribute('value')) ? +el.getAttribute('value') : 0);
-            var q = (n - base) / step;
-            if (Math.abs(q - Math.round(q)) > 1e-7) s.stepMismatch = true;
-          }
-        }
-      }
-    }
-    // tooLong/tooShort only apply to values the user edited (the "dirty value flag"); the
-    // engine has no such flag, so they apply when the value differs from the default.
-    if ((tag === 'textarea' || (tag === 'input' && /^(text|search|url|tel|email|password)$/.test(t))) && v !== '') {
-      var dirty = tag === 'textarea' ? v !== el.textContent : v !== (el.getAttribute('value') || '');
-      var len = Array.from(v).length, maxl = numAttr(el, 'maxlength'), minl = numAttr(el, 'minlength');
-      if (dirty && maxl >= 0 && len > maxl) s.tooLong = true;
-      if (dirty && minl >= 0 && len < minl) s.tooShort = true;
-    }
-    s.valid = !(s.valueMissing || s.typeMismatch || s.patternMismatch || s.tooLong || s.tooShort ||
-      s.rangeUnderflow || s.rangeOverflow || s.stepMismatch || s.badInput || s.customError);
+    var r = nativeValidity(el), s = {}, any = false;
+    for (var i = 0; i < FLAGS.length; i++) { s[FLAGS[i]] = !!(r && r[i + 1]); any = any || s[FLAGS[i]]; }
+    s.valid = !any;
+    s.message = r ? r[11] : '';
     return s;
   }
   function ValidityState() { throw new TypeError('Illegal constructor'); }
   g.ValidityState = ValidityState;
   function validityObject(el) {
     var s = computeValidity(el), o = Object.create(ValidityState.prototype);
-    for (var k in s) Object.defineProperty(o, k, { value: s[k], enumerable: true });
+    for (var i = 0; i < FLAGS.length; i++) Object.defineProperty(o, FLAGS[i], { value: s[FLAGS[i]], enumerable: true });
+    Object.defineProperty(o, 'valid', { value: s.valid, enumerable: true });
     return o;
   }
   function validationMessage(el) {
+    if (!willValidate(el)) return '';
     var s = computeValidity(el);
     if (s.valid) return '';
-    if (s.customError) return customMsg.get(el);
+    if (s.customError) return s.message;
     if (s.valueMissing) {
       var t = ctlTag(el) === 'input' ? ctlType(el) : ctlTag(el);
       if (t === 'checkbox') return 'Please check this box if you want to proceed.';
@@ -2043,7 +1958,7 @@
     return 'Please enter a number.';
   }
   function checkOne(el) {
-    if (computeValidity(el).valid) return true;
+    if (!willValidate(el) || computeValidity(el).valid) return true;
     el.dispatchEvent(new g.Event('invalid', { cancelable: true }));
     return false;
   }
@@ -2054,6 +1969,11 @@
   }
   function checkForm(form, report) {
     var ok = true, first = null;
+    // A submission attempt (reportValidity, requestSubmit, a submit button) shows every
+    // control's validity: :user-invalid applies from then on (HTML §4.10.18.4).
+    if (report && typeof g.__nirvanaSetUserValidity === 'function') {
+      formControls(form).forEach(function (el) { g.__nirvanaSetUserValidity(el, true); });
+    }
     formControls(form).forEach(function (el) {
       if (!checkOne(el)) { ok = false; if (!first) first = el; }
     });
@@ -2077,7 +1997,7 @@
   });
   def(HP, 'setCustomValidity', function (m) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'setCustomValidity': 1 argument required, but only 0 present.");
-    if (customMsg) { m = String(m); if (m) customMsg.set(this, m); else customMsg['delete'](this); }
+    if (typeof g.__nirvanaSetCustomValidity === 'function') g.__nirvanaSetCustomValidity(this, String(m));
   });
 
   // ---- Text selection on <input> / <textarea> (HTML §4.10.5.2.10) ----

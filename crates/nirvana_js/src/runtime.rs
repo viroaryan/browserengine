@@ -1217,6 +1217,11 @@ impl JsRuntime {
             handle.user_activation.set(Some(std::time::Instant::now()));
             handle.has_been_active.set(true);
         }
+        // A `change` the engine delivers is the user committing a new value: from now on
+        // the control shows `:user-valid` / `:user-invalid` (HTML §4.10.18.4).
+        if event_type == "change" {
+            handle.dom.borrow_mut().set_user_validity(target_node, true);
+        }
 
         // Ancestors from target up to root (excluding Document root node)
         let mut ancestors = Vec::new();

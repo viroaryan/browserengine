@@ -375,6 +375,55 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaRawValue", Value::Object(raw));
 
+    // Constraint validation from nirvana_html, the same code `:valid` / `:invalid` style
+    // with: __nirvanaValidity(el) -> [willValidate, valueMissing, typeMismatch,
+    // patternMismatch, tooLong, tooShort, rangeUnderflow, rangeOverflow, stepMismatch,
+    // badInput, customError, message] or null for a non-control;
+    // __nirvanaSetCustomValidity(el, message); __nirvanaSetUserValidity(el, on).
+    let h = handle.clone();
+    let validity = host_fn(vm, "__nirvanaValidity", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        let Some(r) = nirvana_html::element_validation(&h.dom.borrow(), id) else { return Ok(Value::Null) };
+        let v = &r.validity;
+        let mut row: Vec<Value> = [
+            r.will_validate,
+            v.value_missing,
+            v.type_mismatch,
+            v.pattern_mismatch,
+            v.too_long,
+            v.too_short,
+            v.range_underflow,
+            v.range_overflow,
+            v.step_mismatch,
+            v.bad_input,
+            v.custom_error,
+        ]
+        .into_iter()
+        .map(Value::Bool)
+        .collect();
+        row.push(js_str(&r.validation_message));
+        Ok(array(vm, row))
+    });
+    global_set(vm, "__nirvanaValidity", Value::Object(validity));
+    let h = handle.clone();
+    let set_custom = host_fn(vm, "__nirvanaSetCustomValidity", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let msg = arg_str(vm, args, 1)?;
+        h.dom.borrow_mut().set_custom_validity(id, &msg);
+        crate::dom::element::mark(&h);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetCustomValidity", Value::Object(set_custom));
+    let h = handle.clone();
+    let set_user = host_fn(vm, "__nirvanaSetUserValidity", 2, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let on = arg(args, 1).truthy();
+        h.dom.borrow_mut().set_user_validity(id, on);
+        crate::dom::element::mark(&h);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetUserValidity", Value::Object(set_user));
+
     // Chosen files of `<input type=file>` (HTML §4.10.5.1.18):
     // __nirvanaInputFiles(el) -> [[name, type, lastModified, ArrayBuffer]...],
     // __nirvanaClearInputFiles(el), __nirvanaRequestFileChooser(el).

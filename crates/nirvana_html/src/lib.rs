@@ -32,7 +32,7 @@ pub use forms_custom_elements::{
     SlotAssignmentEngine, SlotChangeEvent, SlotDomError, StepDirection, StepError,
     SubmissionMethod, SubmissionRequest, SubmitterInfo, UserInteractedTracker, ValidationLocale,
     ValidationMessage, ValidationMessageContext, ValidationReport, ValidityFlag, ValidityState,
-    is_reserved_custom_element_name, is_valid_custom_element_name, is_valid_whatwg_email,
+    element_validation, is_reserved_custom_element_name, is_valid_custom_element_name, is_valid_whatwg_email,
     is_valid_whatwg_email_list, is_valid_whatwg_url, input_type_has_value_as_number, input_value_as_number,
     input_value_from_number, sanitized_input_value, step_input_value,
 };

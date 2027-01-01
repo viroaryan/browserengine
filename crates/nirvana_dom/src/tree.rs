@@ -124,6 +124,12 @@ pub struct DomTree {
     /// radio button once it changed. The `value` / `checked` attributes stay the defaults.
     control_values: HashMap<NodeId, String>,
     control_checked: HashMap<NodeId, bool>,
+    /// `setCustomValidity` messages (HTML §4.10.20.3): a control with one is invalid.
+    custom_validity: HashMap<NodeId, String>,
+    /// Controls whose "user validity" is set (HTML §4.10.18.4): the user changed and
+    /// committed their value, or a submission was attempted. `:user-valid` and
+    /// `:user-invalid` apply only to these.
+    user_validity: std::collections::HashSet<NodeId>,
     /// The document's top layer (CSS Positioned Layout 4 §3): modal dialogs and showing
     /// popovers, painted above everything else in this order, the last on top.
     top_layer: Vec<(NodeId, TopLayerKind)>,
@@ -191,6 +197,8 @@ impl DomTree {
             sheet_overrides: HashMap::new(),
             control_values: HashMap::new(),
             control_checked: HashMap::new(),
+            custom_validity: HashMap::new(),
+            user_validity: std::collections::HashSet::new(),
             top_layer: Vec::new(),
             detached_images: Vec::new(),
             input_files: HashMap::new(),
@@ -857,10 +865,43 @@ impl DomTree {
         }
     }
 
+    /// The control's `setCustomValidity` message, if it has a non-empty one.
+    pub fn custom_validity(&self, id: NodeId) -> Option<&str> {
+        self.custom_validity.get(&id).map(String::as_str)
+    }
+
+    /// `setCustomValidity(message)`: an empty message clears it.
+    pub fn set_custom_validity(&mut self, id: NodeId, message: &str) {
+        let changed = if message.is_empty() {
+            self.custom_validity.remove(&id).is_some()
+        } else {
+            self.custom_validity.insert(id, message.to_string()).as_deref() != Some(message)
+        };
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Whether the control's user validity is set (see [`Self::set_user_validity`]).
+    pub fn user_validity(&self, id: NodeId) -> bool {
+        self.user_validity.contains(&id)
+    }
+
+    /// Sets or clears the control's user validity: set when the user commits a change
+    /// or a form submission is attempted, cleared by the reset algorithm.
+    pub fn set_user_validity(&mut self, id: NodeId, on: bool) {
+        let changed = if on { self.user_validity.insert(id) } else { self.user_validity.remove(&id) };
+        if changed {
+            self.touch();
+        }
+    }
+
     /// HTML "reset algorithm" state part: drops the dirty value and checkedness, so the
     /// control shows its defaults again.
     pub fn reset_control_state(&mut self, id: NodeId) {
-        let a = self.control_values.remove(&id).is_some() | self.input_files.remove(&id).is_some();
+        let a = self.control_values.remove(&id).is_some()
+            | self.input_files.remove(&id).is_some()
+            | self.user_validity.remove(&id);
         let b = self.control_checked.remove(&id).is_some();
         // A select resets its options to their `selected` attributes.
         let mut c = false;

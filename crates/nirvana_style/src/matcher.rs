@@ -266,6 +266,14 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
             "popover-open" => dom.is_popover_open(node_id),
             "modal" => dom.is_modal(node_id),
             "fullscreen" => dom.is_fullscreen(node_id),
+            // Constraint validation (HTML §4.10.20, Selectors 4 §13): a control by its own
+            // validity; a form or fieldset is invalid when a control in it is.
+            "valid" => validity_state(dom, node_id).is_some_and(|v| v),
+            "invalid" => validity_state(dom, node_id).is_some_and(|v| !v),
+            "user-valid" => nirvana_html::element_validation(dom, node_id).is_some_and(|r| r.pseudo_states.user_valid),
+            "user-invalid" => nirvana_html::element_validation(dom, node_id).is_some_and(|r| r.pseudo_states.user_invalid),
+            "in-range" => nirvana_html::element_validation(dom, node_id).is_some_and(|r| r.pseudo_states.in_range),
+            "out-of-range" => nirvana_html::element_validation(dom, node_id).is_some_and(|r| r.pseudo_states.out_of_range),
             "required" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_some(),
             "optional" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_none(),
             "read-write" => is_read_write(dom, node_id),
@@ -644,6 +652,45 @@ fn is_read_write(dom: &DomTree, node_id: Id<Node>) -> bool {
         cur = dom.parent(id);
     }
     false
+}
+
+/// `Some(valid)` for an element that `:valid` / `:invalid` apply to: a control that is
+/// a candidate for constraint validation, or a `<form>` / `<fieldset>` (invalid when
+/// any candidate control in it, or associated with the form, is invalid). `None` for
+/// other elements, which match neither.
+fn validity_state(dom: &DomTree, node_id: Id<Node>) -> Option<bool> {
+    if tag_is(dom, node_id, &["form", "fieldset"]) {
+        let is_form = tag_is(dom, node_id, &["form"]);
+        let form_id = if is_form { dom.get_attribute(node_id, "id") } else { None };
+        let mut invalid = false;
+        let mut stack = if is_form && form_id.is_some() { vec![dom.root_id()] } else { dom.children(node_id) };
+        while let Some(n) = stack.pop() {
+            if n != node_id && tag_is(dom, n, &["input", "select", "textarea", "button"]) {
+                // A form's controls: those inside it with no other `form` owner, and those
+                // elsewhere whose `form` attribute names it.
+                let owned = if is_form {
+                    match dom.get_attribute(n, "form") {
+                        Some(f) => Some(f) == form_id,
+                        None => dom.is_inclusive_ancestor(node_id, n),
+                    }
+                } else {
+                    true
+                };
+                if owned
+                    && let Some(r) = nirvana_html::element_validation(dom, n)
+                    && r.will_validate
+                    && !r.validity.valid()
+                {
+                    invalid = true;
+                    break;
+                }
+            }
+            stack.extend(dom.children(n));
+        }
+        return Some(!invalid);
+    }
+    let r = nirvana_html::element_validation(dom, node_id)?;
+    r.will_validate.then(|| r.validity.valid())
 }
 
 fn current_value_is_empty(dom: &DomTree, node_id: Id<Node>) -> bool {

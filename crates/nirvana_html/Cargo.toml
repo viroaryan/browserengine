@@ -11,4 +11,5 @@ workspace = true
 [dependencies]
 nirvana_core = { path = "../nirvana_core" }
 nirvana_dom = { path = "../nirvana_dom" }
+priti12 = { path = "../priti12" }
 memchr = "2"

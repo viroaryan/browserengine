@@ -1381,11 +1381,12 @@ fn parse_whatwg_ipv4_dotted_decimal(s: &str) -> Option<[u8; 4]> {
 }
 
 // ============================================================================
-// Section 3: ECMAScript `RegExp(..., "u")` Anchored Matcher for `patternMismatch`
+// Section 3: `pattern` matching with the engine's own JavaScript RegExp
 // ============================================================================
 
-/// Error returned when an `<input pattern="...">` attribute fails ECMAScript `u`-mode compilation.
-/// Per WHATWG HTML §4.10.5.3.7, an invalid `pattern` is ignored (does not cause `patternMismatch`).
+/// Error returned when an `<input pattern="...">` attribute does not compile as a
+/// JavaScript RegExp. Per WHATWG HTML §4.10.5.3.7 an invalid `pattern` is ignored (does
+/// not cause `patternMismatch`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegExpCompileError {
     pub message: String,
@@ -1394,7 +1395,7 @@ pub struct RegExpCompileError {
 
 impl fmt::Display for RegExpCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "RegExp compile error at byte {}: {}", self.offset, self.message)
+        f.write_str(&self.message)
     }
 }
 
@@ -1403,231 +1404,32 @@ impl std::error::Error for RegExpCompileError {}
 /// Outcome of testing a value against an HTML `pattern` attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatternMatchResult {
-    /// Input value matches `^(?:pattern)$` under the `u` flag.
+    /// The value matches `^(?:pattern)$`.
     Matched,
-    /// Input value does not match `^(?:pattern)$`.
+    /// The value does not match `^(?:pattern)$`.
     Mismatched,
-    /// `pattern` failed `u`-mode compilation, so constraint validation ignores it.
+    /// `pattern` does not compile, so constraint validation ignores it.
     InvalidPatternIgnored,
 }
 
-/// Unicode property class identifiers supported in ECMAScript `u`-mode `\p{...}` / `\P{...}`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnicodeProp {
-    Letter,
-    UppercaseLetter,
-    LowercaseLetter,
-    TitlecaseLetter,
-    Number,
-    DecimalNumber,
-    Punctuation,
-    Symbol,
-    Separator,
-    Whitespace,
-    Ascii,
-    Alphabetic,
-    HexDigit,
-}
-
-impl UnicodeProp {
-    fn parse(name: &str) -> Option<Self> {
-        let key = name.trim();
-        match key {
-            "L" | "Letter" | "General_Category=Letter" => Some(Self::Letter),
-            "Lu" | "Uppercase_Letter" => Some(Self::UppercaseLetter),
-            "Ll" | "Lowercase_Letter" => Some(Self::LowercaseLetter),
-            "Lt" | "Titlecase_Letter" => Some(Self::TitlecaseLetter),
-            "N" | "Number" => Some(Self::Number),
-            "Nd" | "Decimal_Number" => Some(Self::DecimalNumber),
-            "P" | "Punctuation" => Some(Self::Punctuation),
-            "S" | "Symbol" => Some(Self::Symbol),
-            "Z" | "Separator" => Some(Self::Separator),
-            "White_Space" | "space" => Some(Self::Whitespace),
-            "ASCII" => Some(Self::Ascii),
-            "Alphabetic" => Some(Self::Alphabetic),
-            "ASCII_Hex_Digit" | "Hex_Digit" => Some(Self::HexDigit),
-            _ => None,
-        }
-    }
-
-    fn matches(self, ch: char) -> bool {
-        match self {
-            Self::Letter => ch.is_alphabetic(),
-            Self::UppercaseLetter => ch.is_uppercase(),
-            Self::LowercaseLetter => ch.is_lowercase(),
-            Self::TitlecaseLetter => ch.is_alphabetic() && !ch.is_lowercase() && !ch.is_uppercase(),
-            Self::Number | Self::DecimalNumber => ch.is_numeric(),
-            Self::Punctuation => ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace() && !ch.is_control()),
-            Self::Symbol => matches!(ch, '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~' | '$'),
-            Self::Separator | Self::Whitespace => ch.is_whitespace(),
-            Self::Ascii => ch.is_ascii(),
-            Self::Alphabetic => ch.is_alphabetic(),
-            Self::HexDigit => ch.is_ascii_hexdigit(),
-        }
-    }
-}
-
-/// Built-in shorthand character classes (`\d`, `\w`, `\s`, etc.).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CharClassEscape {
-    Digit,
-    NonDigit,
-    Word,
-    NonWord,
-    Space,
-    NonSpace,
-    UnicodeProp { prop: UnicodeProp, negated: bool },
-}
-
-impl CharClassEscape {
-    fn matches(self, ch: char) -> bool {
-        match self {
-            Self::Digit => ch.is_ascii_digit(),
-            Self::NonDigit => !ch.is_ascii_digit(),
-            Self::Word => ch.is_ascii_alphanumeric() || ch == '_',
-            Self::NonWord => !(ch.is_ascii_alphanumeric() || ch == '_'),
-            Self::Space => is_ecma_whitespace(ch),
-            Self::NonSpace => !is_ecma_whitespace(ch),
-            Self::UnicodeProp { prop, negated } => prop.matches(ch) ^ negated,
-        }
-    }
-}
-
-#[inline]
-fn is_ecma_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\t' | '\n'
-            | '\x0B'
-            | '\x0C'
-            | '\r'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
-}
-
-#[inline]
-fn is_ecma_line_terminator(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// An item inside a bracketed character class `[...]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ClassItem {
-    Single(char),
-    Range(char, char),
-    Escape(CharClassEscape),
-}
-
-impl ClassItem {
-    fn matches(&self, ch: char) -> bool {
-        match self {
-            Self::Single(c) => *c == ch,
-            Self::Range(lo, hi) => (*lo..=*hi).contains(&ch),
-            Self::Escape(esc) => esc.matches(ch),
-        }
-    }
-}
-
-/// Bracketed character class `[...]` or `[^...]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CharClass {
-    negated: bool,
-    items: Vec<ClassItem>,
-}
-
-impl CharClass {
-    fn matches(&self, ch: char) -> bool {
-        let hit = self.items.iter().any(|it| it.matches(ch));
-        hit ^ self.negated
-    }
-}
-
-/// Assertion types in ECMAScript RegExp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AssertionKind {
-    StartOfInput,
-    EndOfInput,
-    WordBoundary,
-    NonWordBoundary,
-}
-
-/// AST node for ECMAScript `u`-mode regular expressions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RegexNode {
-    Empty,
-    Literal(char),
-    AnyChar,
-    EscapeClass(CharClassEscape),
-    Class(CharClass),
-    Assertion(AssertionKind),
-    Backref(usize),
-    Concat(Vec<RegexNode>),
-    Alt(Vec<RegexNode>),
-    Group {
-        capture_index: Option<usize>,
-        node: Box<RegexNode>,
-    },
-    Lookaround {
-        positive: bool,
-        ahead: bool,
-        node: Box<RegexNode>,
-    },
-    Repeat {
-        node: Box<RegexNode>,
-        bounds: RepeatBounds,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RepeatBounds {
-    min: usize,
-    max: Option<usize>,
-    greedy: bool,
-}
-
-/// Compiled ECMAScript `RegExp(..., "u")` anchored to `^(?:pattern)$` per WHATWG HTML `pattern` spec.
+/// An HTML `pattern` compiled as `^(?:pattern)$` by priti12, the engine's JavaScript
+/// RegExp, so a pattern means exactly what `new RegExp(...)` would make of it on the
+/// page. HTML compiles it with the `v` flag; a pattern that only compiles with `u`
+/// (older syntax) is kept with `u`, as browsers did before `v`.
 #[derive(Debug, Clone)]
 pub struct EcmaRegExp {
     source: String,
-    ast: RegexNode,
-    capture_count: usize,
+    re: std::rc::Rc<priti12::regexp::CompiledRegExp>,
 }
 
 impl EcmaRegExp {
-    /// Compiles `pattern` wrapped as `^(?:<pattern>)$` using ECMAScript Unicode (`u`) mode rules.
+    /// Compiles `pattern` wrapped as `^(?:<pattern>)$`.
     pub fn compile_html_pattern(pattern: &str) -> Result<Self, RegExpCompileError> {
-        let mut parser = RegExpParser::new(pattern);
-        let inner = parser.parse_disjunction()?;
-        if parser.pos < parser.chars.len() {
-            return Err(RegExpCompileError {
-                message: "unexpected trailing token".to_string(),
-                offset: parser.byte_offset(),
-            });
-        }
-        // Validate backreferences do not exceed capture_count (required in `u` mode).
-        validate_backrefs(&inner, parser.capture_count)?;
-        let anchored = RegexNode::Concat(vec![
-            RegexNode::Assertion(AssertionKind::StartOfInput),
-            RegexNode::Group {
-                capture_index: None,
-                node: Box::new(inner),
-            },
-            RegexNode::Assertion(AssertionKind::EndOfInput),
-        ]);
-        Ok(Self {
-            source: pattern.to_string(),
-            ast: anchored,
-            capture_count: parser.capture_count,
-        })
+        let wrapped = format!("^(?:{pattern})$");
+        let re = priti12::regexp::CompiledRegExp::compile(&wrapped, "v")
+            .or_else(|_| priti12::regexp::CompiledRegExp::compile(&wrapped, "u"))
+            .map_err(|message| RegExpCompileError { message, offset: 0 })?;
+        Ok(Self { source: pattern.to_string(), re: std::rc::Rc::new(re) })
     }
 
     /// Returns the original `pattern` attribute string.
@@ -1635,815 +1437,38 @@ impl EcmaRegExp {
         &self.source
     }
 
-    /// Returns `true` if the entire input string `value` matches `^(?:pattern)$`.
+    /// Returns `true` if the entire input string `value` matches `^(?:pattern)$`. A
+    /// pattern that gives up on a pathological input counts as no match.
     pub fn is_full_match(&self, value: &str) -> bool {
-        let chars: Vec<char> = value.chars().collect();
-        let mut vm = RegExpVm {
-            chars: &chars,
-            captures: vec![None; self.capture_count],
-            steps: 0,
-            max_steps: (chars.len() + 1).saturating_mul(256).max(65_536),
-        };
-        vm.eval(&self.ast, 0, &|_, _| true)
+        matches!(self.re.exec(value, 0), Ok(Some(_)))
     }
 
-    /// Evaluates an HTML `<input pattern="...">` constraint for `value`.
+    /// Evaluates an HTML `<input pattern="...">` constraint for `value`. Compiled patterns
+    /// are kept (the last 64 per thread), since styling asks again on every restyle.
     pub fn check_html_pattern(pattern: &str, value: &str) -> PatternMatchResult {
-        match Self::compile_html_pattern(pattern) {
-            Ok(re) => {
-                if re.is_full_match(value) {
-                    PatternMatchResult::Matched
-                } else {
-                    PatternMatchResult::Mismatched
-                }
+        thread_local! {
+            static CACHE: std::cell::RefCell<Vec<(String, Result<EcmaRegExp, RegExpCompileError>)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let compiled = CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(i) = c.iter().position(|(p, _)| p == pattern) {
+                let hit = c.remove(i);
+                let out = hit.1.clone();
+                c.push(hit);
+                return out;
             }
+            let fresh = Self::compile_html_pattern(pattern);
+            if c.len() >= 64 {
+                drop(c.remove(0));
+            }
+            c.push((pattern.to_string(), fresh.clone()));
+            fresh
+        });
+        match compiled {
+            Ok(re) if re.is_full_match(value) => PatternMatchResult::Matched,
+            Ok(_) => PatternMatchResult::Mismatched,
             Err(_) => PatternMatchResult::InvalidPatternIgnored,
-        }
-    }
-}
-
-fn validate_backrefs(node: &RegexNode, total_captures: usize) -> Result<(), RegExpCompileError> {
-    match node {
-        RegexNode::Backref(idx) => {
-            if *idx == 0 || *idx > total_captures {
-                return Err(RegExpCompileError {
-                    message: format!("invalid backreference \\{idx} in Unicode RegExp"),
-                    offset: 0,
-                });
-            }
-            Ok(())
-        }
-        RegexNode::Concat(items) | RegexNode::Alt(items) => {
-            for item in items {
-                validate_backrefs(item, total_captures)?;
-            }
-            Ok(())
-        }
-        RegexNode::Group { node, .. }
-        | RegexNode::Lookaround { node, .. }
-        | RegexNode::Repeat { node, .. } => validate_backrefs(node, total_captures),
-        _ => Ok(()),
-    }
-}
-
-struct RegExpParser {
-    chars: Vec<(usize, char)>,
-    pos: usize,
-    capture_count: usize,
-    named_groups: HashMap<String, usize>,
-}
-
-impl RegExpParser {
-    fn new(pattern: &str) -> Self {
-        Self {
-            chars: pattern.char_indices().collect(),
-            pos: 0,
-            capture_count: 0,
-            named_groups: HashMap::new(),
-        }
-    }
-
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).map(|&(_, c)| c)
-    }
-
-    fn peek_at(&self, offset: usize) -> Option<char> {
-        self.chars.get(self.pos + offset).map(|&(_, c)| c)
-    }
-
-    fn next_char(&mut self) -> Option<char> {
-        let ch = self.peek()?;
-        self.pos += 1;
-        Some(ch)
-    }
-
-    fn byte_offset(&self) -> usize {
-        self.chars
-            .get(self.pos)
-            .map(|&(b, _)| b)
-            .unwrap_or_else(|| self.chars.last().map(|&(b, c)| b + c.len_utf8()).unwrap_or(0))
-    }
-
-    fn err(&self, msg: impl Into<String>) -> RegExpCompileError {
-        RegExpCompileError {
-            message: msg.into(),
-            offset: self.byte_offset(),
-        }
-    }
-
-    fn parse_disjunction(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        let mut branches = vec![self.parse_alternative()?];
-        while self.peek() == Some('|') {
-            self.pos += 1;
-            branches.push(self.parse_alternative()?);
-        }
-        if branches.len() == 1 {
-            Ok(branches.pop().unwrap_or(RegexNode::Empty))
-        } else {
-            Ok(RegexNode::Alt(branches))
-        }
-    }
-
-    fn parse_alternative(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        let mut terms = Vec::new();
-        while let Some(ch) = self.peek() {
-            if ch == '|' || ch == ')' {
-                break;
-            }
-            terms.push(self.parse_term()?);
-        }
-        match terms.len() {
-            0 => Ok(RegexNode::Empty),
-            1 => Ok(terms.pop().unwrap_or(RegexNode::Empty)),
-            _ => Ok(RegexNode::Concat(terms)),
-        }
-    }
-
-    fn parse_term(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        let atom = match self.peek() {
-            Some('^') => {
-                self.pos += 1;
-                return Ok(RegexNode::Assertion(AssertionKind::StartOfInput));
-            }
-            Some('$') => {
-                self.pos += 1;
-                return Ok(RegexNode::Assertion(AssertionKind::EndOfInput));
-            }
-            Some('\\') => {
-                let node = self.parse_escape_atom()?;
-                if matches!(node, RegexNode::Assertion(_)) {
-                    return Ok(node);
-                }
-                node
-            }
-            Some('.') => {
-                self.pos += 1;
-                RegexNode::AnyChar
-            }
-            Some('[') => self.parse_char_class()?,
-            Some('(') => self.parse_group()?,
-            Some(c @ ('*' | '+' | '?' | '{')) => {
-                if c == '{' {
-                    return Err(self.err("lone '{' quantifier without preceding atom in u-mode"));
-                }
-                return Err(self.err(format!("nothing to repeat before '{c}'")));
-            }
-            Some('}') | Some(']') => {
-                let c = self.next_char().unwrap_or('}');
-                return Err(self.err(format!("unexpected '{c}' in Unicode RegExp")));
-            }
-            Some(_) => {
-                let c = self.next_char().unwrap_or('\0');
-                RegexNode::Literal(c)
-            }
-            None => return Err(self.err("unexpected end of pattern")),
-        };
-
-        // Parse optional quantifier.
-        if let Some((min, max)) = self.try_parse_quantifier()? {
-            if matches!(atom, RegexNode::Lookaround { .. }) {
-                return Err(self.err("quantifier cannot follow lookaround in Unicode RegExp"));
-            }
-            let greedy = if self.peek() == Some('?') {
-                self.pos += 1;
-                false
-            } else {
-                true
-            };
-            Ok(RegexNode::Repeat {
-                node: Box::new(atom),
-                bounds: RepeatBounds { min, max, greedy },
-            })
-        } else {
-            Ok(atom)
-        }
-    }
-
-    fn try_parse_quantifier(&mut self) -> Result<Option<(usize, Option<usize>)>, RegExpCompileError> {
-        match self.peek() {
-            Some('*') => {
-                self.pos += 1;
-                Ok(Some((0, None)))
-            }
-            Some('+') => {
-                self.pos += 1;
-                Ok(Some((1, None)))
-            }
-            Some('?') => {
-                self.pos += 1;
-                Ok(Some((0, Some(1))))
-            }
-            Some('{') => {
-                let saved = self.pos;
-                self.pos += 1;
-                let min = match self.parse_decimal_digits() {
-                    Some(n) => n,
-                    None => {
-                        self.pos = saved;
-                        return Err(self.err("invalid incomplete quantifier '{' in Unicode RegExp"));
-                    }
-                };
-                let max = if self.peek() == Some(',') {
-                    self.pos += 1;
-                    if self.peek() == Some('}') {
-                        None
-                    } else {
-                        match self.parse_decimal_digits() {
-                            Some(m) => {
-                                if m < min {
-                                    return Err(self.err("quantifier numbers out of order"));
-                                }
-                                Some(m)
-                            }
-                            None => return Err(self.err("invalid quantifier upper bound")),
-                        }
-                    }
-                } else {
-                    Some(min)
-                };
-                if self.peek() != Some('}') {
-                    return Err(self.err("unterminated '{...}' quantifier in Unicode RegExp"));
-                }
-                self.pos += 1;
-                Ok(Some((min, max)))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    fn parse_decimal_digits(&mut self) -> Option<usize> {
-        let start = self.pos;
-        let mut val: usize = 0;
-        while let Some(ch) = self.peek() {
-            if let Some(d) = ch.to_digit(10) {
-                val = val.saturating_mul(10).saturating_add(d as usize);
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == start {
-            None
-        } else {
-            Some(val)
-        }
-    }
-
-    fn parse_group(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        self.pos += 1; // consume '('
-        if self.peek() == Some('?') {
-            self.pos += 1;
-            match self.peek() {
-                Some(':') => {
-                    self.pos += 1;
-                    let inner = self.parse_disjunction()?;
-                    self.expect_close_paren()?;
-                    return Ok(RegexNode::Group {
-                        capture_index: None,
-                        node: Box::new(inner),
-                    });
-                }
-                Some('=') => {
-                    self.pos += 1;
-                    let inner = self.parse_disjunction()?;
-                    self.expect_close_paren()?;
-                    return Ok(RegexNode::Lookaround {
-                        positive: true,
-                        ahead: true,
-                        node: Box::new(inner),
-                    });
-                }
-                Some('!') => {
-                    self.pos += 1;
-                    let inner = self.parse_disjunction()?;
-                    self.expect_close_paren()?;
-                    return Ok(RegexNode::Lookaround {
-                        positive: false,
-                        ahead: true,
-                        node: Box::new(inner),
-                    });
-                }
-                Some('<') => {
-                    self.pos += 1;
-                    match self.peek() {
-                        Some('=') => {
-                            self.pos += 1;
-                            let inner = self.parse_disjunction()?;
-                            self.expect_close_paren()?;
-                            return Ok(RegexNode::Lookaround {
-                                positive: true,
-                                ahead: false,
-                                node: Box::new(inner),
-                            });
-                        }
-                        Some('!') => {
-                            self.pos += 1;
-                            let inner = self.parse_disjunction()?;
-                            self.expect_close_paren()?;
-                            return Ok(RegexNode::Lookaround {
-                                positive: false,
-                                ahead: false,
-                                node: Box::new(inner),
-                            });
-                        }
-                        _ => {
-                            let name = self.parse_group_name()?;
-                            let idx = self.capture_count;
-                            self.capture_count += 1;
-                            if self.named_groups.insert(name, idx).is_some() {
-                                return Err(self.err("duplicate capture group name"));
-                            }
-                            let inner = self.parse_disjunction()?;
-                            self.expect_close_paren()?;
-                            return Ok(RegexNode::Group {
-                                capture_index: Some(idx),
-                                node: Box::new(inner),
-                            });
-                        }
-                    }
-                }
-                _ => return Err(self.err("unsupported '(?...)' group modifier")),
-            }
-        }
-        let idx = self.capture_count;
-        self.capture_count += 1;
-        let inner = self.parse_disjunction()?;
-        self.expect_close_paren()?;
-        Ok(RegexNode::Group {
-            capture_index: Some(idx),
-            node: Box::new(inner),
-        })
-    }
-
-    fn expect_close_paren(&mut self) -> Result<(), RegExpCompileError> {
-        if self.next_char() != Some(')') {
-            return Err(self.err("unterminated group '('"));
-        }
-        Ok(())
-    }
-
-    fn parse_group_name(&mut self) -> Result<String, RegExpCompileError> {
-        let mut name = String::new();
-        while let Some(ch) = self.next_char() {
-            if ch == '>' {
-                if name.is_empty() {
-                    return Err(self.err("empty capture group name"));
-                }
-                return Ok(name);
-            }
-            if ch.is_alphanumeric() || ch == '_' || ch == '$' {
-                name.push(ch);
-            } else {
-                return Err(self.err("invalid character in capture group name"));
-            }
-        }
-        Err(self.err("unterminated capture group name"))
-    }
-
-    fn parse_escape_atom(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        self.pos += 1; // consume '\'
-        let Some(ch) = self.next_char() else {
-            return Err(self.err("trailing backslash in pattern"));
-        };
-        match ch {
-            'b' => Ok(RegexNode::Assertion(AssertionKind::WordBoundary)),
-            'B' => Ok(RegexNode::Assertion(AssertionKind::NonWordBoundary)),
-            'd' => Ok(RegexNode::EscapeClass(CharClassEscape::Digit)),
-            'D' => Ok(RegexNode::EscapeClass(CharClassEscape::NonDigit)),
-            'w' => Ok(RegexNode::EscapeClass(CharClassEscape::Word)),
-            'W' => Ok(RegexNode::EscapeClass(CharClassEscape::NonWord)),
-            's' => Ok(RegexNode::EscapeClass(CharClassEscape::Space)),
-            'S' => Ok(RegexNode::EscapeClass(CharClassEscape::NonSpace)),
-            'p' | 'P' => {
-                let negated = ch == 'P';
-                let prop = self.parse_unicode_property_name()?;
-                Ok(RegexNode::EscapeClass(CharClassEscape::UnicodeProp {
-                    prop,
-                    negated,
-                }))
-            }
-            'k' => {
-                if self.next_char() != Some('<') {
-                    return Err(self.err("expected '<' after '\\k' in Unicode RegExp"));
-                }
-                let name = self.parse_group_name()?;
-                let Some(&idx) = self.named_groups.get(&name) else {
-                    return Err(self.err(format!("unknown named backreference '{name}'")));
-                };
-                Ok(RegexNode::Backref(idx + 1))
-            }
-            '1'..='9' => {
-                let mut idx = ch.to_digit(10).unwrap_or(0) as usize;
-                while let Some(d) = self.peek().and_then(|c| c.to_digit(10)) {
-                    idx = idx.saturating_mul(10).saturating_add(d as usize);
-                    self.pos += 1;
-                }
-                Ok(RegexNode::Backref(idx))
-            }
-            _ => {
-                let decoded = self.parse_char_escape_after_slash(ch, false)?;
-                Ok(RegexNode::Literal(decoded))
-            }
-        }
-    }
-
-    fn parse_unicode_property_name(&mut self) -> Result<UnicodeProp, RegExpCompileError> {
-        if self.next_char() != Some('{') {
-            return Err(self.err("expected '{' after \\p or \\P"));
-        }
-        let mut raw = String::new();
-        while let Some(c) = self.next_char() {
-            if c == '}' {
-                return UnicodeProp::parse(&raw)
-                    .ok_or_else(|| self.err(format!("unknown Unicode property '{raw}'")));
-            }
-            raw.push(c);
-        }
-        Err(self.err("unterminated Unicode property escape"))
-    }
-
-    fn parse_char_escape_after_slash(
-        &mut self,
-        ch: char,
-        in_class: bool,
-    ) -> Result<char, RegExpCompileError> {
-        match ch {
-            'n' => Ok('\n'),
-            'r' => Ok('\r'),
-            't' => Ok('\t'),
-            'f' => Ok('\x0C'),
-            'v' => Ok('\x0B'),
-            '0' => {
-                if self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                    return Err(self.err("octal or non-zero \\0N escape forbidden in Unicode RegExp"));
-                }
-                Ok('\0')
-            }
-            'c' => {
-                let Some(ctrl) = self.next_char() else {
-                    return Err(self.err("incomplete \\c escape"));
-                };
-                if !ctrl.is_ascii_alphabetic() {
-                    return Err(self.err("invalid \\c control escape in Unicode RegExp"));
-                }
-                let code = (ctrl as u32) % 32;
-                Ok(char::from_u32(code).unwrap_or('\0'))
-            }
-            'x' => {
-                let val = self.parse_hex_digits(2)?;
-                char::from_u32(val).ok_or_else(|| self.err("invalid \\xHH scalar"))
-            }
-            'u' => {
-                if self.peek() == Some('{') {
-                    self.pos += 1;
-                    let mut val: u32 = 0;
-                    let mut count = 0usize;
-                    while let Some(c) = self.peek() {
-                        if c == '}' {
-                            break;
-                        }
-                        let Some(d) = c.to_digit(16) else {
-                            return Err(self.err("invalid hex digit in \\u{...}"));
-                        };
-                        val = val
-                            .checked_mul(16)
-                            .and_then(|v| v.checked_add(d))
-                            .ok_or_else(|| self.err("code point overflow in \\u{...}"))?;
-                        if val > 0x10_FFFF {
-                            return Err(self.err("code point > 0x10FFFF in \\u{...}"));
-                        }
-                        count += 1;
-                        self.pos += 1;
-                    }
-                    if count == 0 || self.next_char() != Some('}') {
-                        return Err(self.err("invalid or unterminated \\u{...} escape"));
-                    }
-                    char::from_u32(val).ok_or_else(|| self.err("surrogate code point in \\u{...}"))
-                } else {
-                    let hi = self.parse_hex_digits(4)?;
-                    if (0xD800..=0xDBFF).contains(&hi)
-                        && self.peek() == Some('\\')
-                        && self.peek_at(1) == Some('u')
-                        && self.peek_at(2) != Some('{')
-                    {
-                        let saved = self.pos;
-                        self.pos += 2;
-                        if let Ok(lo) = self.parse_hex_digits(4)
-                            && (0xDC00..=0xDFFF).contains(&lo)
-                        {
-                            let cp = 0x10000 + (((hi - 0xD800) << 10) | (lo - 0xDC00));
-                            return char::from_u32(cp)
-                                .ok_or_else(|| self.err("invalid surrogate pair"));
-                        }
-                        self.pos = saved;
-                    }
-                    char::from_u32(hi)
-                        .ok_or_else(|| self.err("lone surrogate forbidden in Unicode RegExp"))
-                }
-            }
-            // SyntaxCharacter escapes (`^ $ \ . * + ? ( ) [ ] { } | /`), plus `-` inside classes.
-            '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
-            | '/' => Ok(ch),
-            '-' if in_class => Ok('-'),
-            // In Unicode (`u`) mode, arbitrary identity escapes like `\a` or `\_` are SyntaxErrors!
-            _ => Err(self.err(format!("invalid identity escape '\\{ch}' in Unicode RegExp"))),
-        }
-    }
-
-    fn parse_hex_digits(&mut self, len: usize) -> Result<u32, RegExpCompileError> {
-        let mut val = 0u32;
-        for _ in 0..len {
-            let Some(c) = self.next_char() else {
-                return Err(self.err("unexpected end in hex escape"));
-            };
-            let Some(d) = c.to_digit(16) else {
-                return Err(self.err(format!("invalid hex digit '{c}'")));
-            };
-            val = (val << 4) | d;
-        }
-        Ok(val)
-    }
-
-    fn parse_char_class(&mut self) -> Result<RegexNode, RegExpCompileError> {
-        self.pos += 1; // consume '['
-        let negated = if self.peek() == Some('^') {
-            self.pos += 1;
-            true
-        } else {
-            false
-        };
-
-        let mut items = Vec::new();
-        while let Some(ch) = self.peek() {
-            if ch == ']' {
-                self.pos += 1;
-                return Ok(RegexNode::Class(CharClass { negated, items }));
-            }
-            let first = self.parse_class_atom()?;
-            if self.peek() == Some('-') && self.peek_at(1) != Some(']') {
-                self.pos += 1; // consume '-'
-                let second = self.parse_class_atom()?;
-                match (first, second) {
-                    (ClassItem::Single(lo), ClassItem::Single(hi)) => {
-                        if lo > hi {
-                            return Err(self.err("character class range out of order"));
-                        }
-                        items.push(ClassItem::Range(lo, hi));
-                    }
-                    _ => return Err(self.err("character class escape cannot form a range in u-mode")),
-                }
-            } else {
-                items.push(first);
-            }
-        }
-        Err(self.err("unterminated character class '['"))
-    }
-
-    fn parse_class_atom(&mut self) -> Result<ClassItem, RegExpCompileError> {
-        let ch = self.next_char().ok_or_else(|| self.err("unterminated character class"))?;
-        if ch != '\\' {
-            return Ok(ClassItem::Single(ch));
-        }
-        let esc = self.next_char().ok_or_else(|| self.err("trailing backslash in class"))?;
-        match esc {
-            'd' => Ok(ClassItem::Escape(CharClassEscape::Digit)),
-            'D' => Ok(ClassItem::Escape(CharClassEscape::NonDigit)),
-            'w' => Ok(ClassItem::Escape(CharClassEscape::Word)),
-            'W' => Ok(ClassItem::Escape(CharClassEscape::NonWord)),
-            's' => Ok(ClassItem::Escape(CharClassEscape::Space)),
-            'S' => Ok(ClassItem::Escape(CharClassEscape::NonSpace)),
-            'b' => Ok(ClassItem::Single('\x08')),
-            '-' => Ok(ClassItem::Single('-')),
-            'p' | 'P' => {
-                let negated = esc == 'P';
-                let prop = self.parse_unicode_property_name()?;
-                Ok(ClassItem::Escape(CharClassEscape::UnicodeProp {
-                    prop,
-                    negated,
-                }))
-            }
-            _ => Ok(ClassItem::Single(self.parse_char_escape_after_slash(esc, true)?)),
-        }
-    }
-}
-
-struct RegExpVm<'a> {
-    chars: &'a [char],
-    captures: Vec<Option<(usize, usize)>>,
-    steps: usize,
-    max_steps: usize,
-}
-
-impl<'a> RegExpVm<'a> {
-    fn is_word_char(&self, idx: isize) -> bool {
-        if idx < 0 || (idx as usize) >= self.chars.len() {
-            return false;
-        }
-        let ch = self.chars[idx as usize];
-        ch.is_ascii_alphanumeric() || ch == '_'
-    }
-
-    fn eval(
-        &mut self,
-        node: &RegexNode,
-        pos: usize,
-        cont: &dyn Fn(&mut Self, usize) -> bool,
-    ) -> bool {
-        self.steps += 1;
-        if self.steps > self.max_steps {
-            return false;
-        }
-        match node {
-            RegexNode::Empty => cont(self, pos),
-            RegexNode::Literal(expected) => {
-                if self.chars.get(pos) == Some(expected) {
-                    cont(self, pos + 1)
-                } else {
-                    false
-                }
-            }
-            RegexNode::AnyChar => {
-                if let Some(&ch) = self.chars.get(pos)
-                    && !is_ecma_line_terminator(ch)
-                {
-                    return cont(self, pos + 1);
-                }
-                false
-            }
-            RegexNode::EscapeClass(esc) => {
-                if let Some(&ch) = self.chars.get(pos)
-                    && esc.matches(ch)
-                {
-                    return cont(self, pos + 1);
-                }
-                false
-            }
-            RegexNode::Class(cc) => {
-                if let Some(&ch) = self.chars.get(pos)
-                    && cc.matches(ch)
-                {
-                    return cont(self, pos + 1);
-                }
-                false
-            }
-            RegexNode::Assertion(kind) => {
-                let ok = match kind {
-                    AssertionKind::StartOfInput => pos == 0,
-                    AssertionKind::EndOfInput => pos == self.chars.len(),
-                    AssertionKind::WordBoundary => {
-                        self.is_word_char(pos as isize - 1) != self.is_word_char(pos as isize)
-                    }
-                    AssertionKind::NonWordBoundary => {
-                        self.is_word_char(pos as isize - 1) == self.is_word_char(pos as isize)
-                    }
-                };
-                if ok { cont(self, pos) } else { false }
-            }
-            RegexNode::Backref(one_based) => {
-                let idx = one_based.saturating_sub(1);
-                let Some(Some((start, end))) = self.captures.get(idx).copied() else {
-                    return cont(self, pos);
-                };
-                let slice = &self.chars[start..end];
-                if pos + slice.len() <= self.chars.len()
-                    && &self.chars[pos..pos + slice.len()] == slice
-                {
-                    cont(self, pos + slice.len())
-                } else {
-                    false
-                }
-            }
-            RegexNode::Concat(items) => self.eval_seq(items, pos, cont),
-            RegexNode::Alt(branches) => {
-                let saved_caps = self.captures.clone();
-                for branch in branches {
-                    if self.eval(branch, pos, cont) {
-                        return true;
-                    }
-                    self.captures.clone_from(&saved_caps);
-                }
-                false
-            }
-            RegexNode::Group {
-                capture_index: None,
-                node,
-            } => self.eval(node, pos, cont),
-            RegexNode::Group {
-                capture_index: Some(cap_idx),
-                node,
-            } => {
-                let idx = *cap_idx;
-                let prev = self.captures.get(idx).copied().flatten();
-                let start = pos;
-                let wrapped = |vm: &mut Self, end_pos: usize| {
-                    if idx < vm.captures.len() {
-                        vm.captures[idx] = Some((start, end_pos));
-                    }
-                    cont(vm, end_pos)
-                };
-                if self.eval(node, pos, &wrapped) {
-                    true
-                } else {
-                    if idx < self.captures.len() {
-                        self.captures[idx] = prev;
-                    }
-                    false
-                }
-            }
-            RegexNode::Lookaround {
-                positive,
-                ahead,
-                node,
-            } => {
-                let matched = if *ahead {
-                    let saved = self.captures.clone();
-                    let ok = self.eval(node, pos, &|_, _| true);
-                    if !ok {
-                        self.captures = saved;
-                    }
-                    ok
-                } else {
-                    let mut ok = false;
-                    for start in (0..=pos).rev() {
-                        let saved = self.captures.clone();
-                        if self.eval(node, start, &|_, end| end == pos) {
-                            ok = true;
-                            break;
-                        }
-                        self.captures = saved;
-                    }
-                    ok
-                };
-                if matched == *positive {
-                    cont(self, pos)
-                } else {
-                    false
-                }
-            }
-            RegexNode::Repeat { node, bounds } => {
-                self.eval_repeat(node, *bounds, 0, pos, cont)
-            }
-        }
-    }
-
-    fn eval_seq(
-        &mut self,
-        items: &[RegexNode],
-        pos: usize,
-        cont: &dyn Fn(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Some((first, rest)) = items.split_first() else {
-            return cont(self, pos);
-        };
-        if rest.is_empty() {
-            return self.eval(first, pos, cont);
-        }
-        self.eval(first, pos, &|vm, next_pos| vm.eval_seq(rest, next_pos, cont))
-    }
-
-    fn eval_repeat(
-        &mut self,
-        node: &RegexNode,
-        bounds: RepeatBounds,
-        count: usize,
-        pos: usize,
-        cont: &dyn Fn(&mut Self, usize) -> bool,
-    ) -> bool {
-        if let Some(m) = bounds.max
-            && count >= m
-        {
-            return cont(self, pos);
-        }
-        if count < bounds.min {
-            return self.eval(node, pos, &|vm, next_pos| {
-                vm.eval_repeat(node, bounds, count + 1, next_pos, cont)
-            });
-        }
-        if bounds.greedy {
-            let saved = self.captures.clone();
-            let took_more = self.eval(node, pos, &|vm, next_pos| {
-                if next_pos == pos {
-                    return false;
-                }
-                vm.eval_repeat(node, bounds, count + 1, next_pos, cont)
-            });
-            if took_more {
-                return true;
-            }
-            self.captures = saved;
-            cont(self, pos)
-        } else {
-            let saved = self.captures.clone();
-            if cont(self, pos) {
-                return true;
-            }
-            self.captures = saved;
-            self.eval(node, pos, &|vm, next_pos| {
-                if next_pos == pos {
-                    return false;
-                }
-                vm.eval_repeat(node, bounds, count + 1, next_pos, cont)
-            })
         }
     }
 }
@@ -3718,7 +2743,9 @@ impl InputConstraintSpec {
         self
     }
 
-    /// Extracts an `InputConstraintSpec` directly from a DOM node in `DomTree`.
+    /// Extracts an `InputConstraintSpec` from a DOM node in `DomTree`, with the state the
+    /// control has now: its current (dirty) value, checkedness, selected options, chosen
+    /// files and `setCustomValidity` message, next to its default value and attributes.
     pub fn from_dom(tree: &DomTree, node_id: NodeId) -> Option<Self> {
         let tag = tree.tag_name(node_id)?;
         let type_attr = tree.get_attribute(node_id, "type");
@@ -3730,7 +2757,8 @@ impl InputConstraintSpec {
         let readonly = tree.get_attribute(node_id, "readonly").is_some();
         let required = tree.get_attribute(node_id, "required").is_some();
         let multiple = tree.get_attribute(node_id, "multiple").is_some();
-        let checked = tree.get_attribute(node_id, "checked").is_some();
+        let default_checked = tree.get_attribute(node_id, "checked").is_some();
+        let checked = tree.checkedness(node_id);
         let has_placeholder = tree
             .get_attribute(node_id, "placeholder")
             .is_some_and(|p| !p.is_empty());
@@ -3742,30 +2770,38 @@ impl InputConstraintSpec {
             .get_attribute(node_id, "maxlength")
             .and_then(|s| strip_leading_trailing_ascii_whitespace(s).parse::<usize>().ok());
 
-        let raw_val = match kind {
+        let default_value = match kind {
             ControlKind::Textarea => collect_text_content(tree, node_id),
-            ControlKind::Select => {
-                let state = SelectControlState::from_dom(tree, node_id);
-                state.selected_value().unwrap_or_default()
-            }
             _ => tree.get_attribute(node_id, "value").unwrap_or("").to_string(),
         };
-
-        let select_has_value = if kind == ControlKind::Select {
-            SelectControlState::from_dom(tree, node_id).has_non_placeholder_selection()
-        } else {
-            false
+        let (value, select_has_value) = match kind {
+            ControlKind::Select => {
+                let selected = tree.selected_options(node_id);
+                let value = selected.first().map(|&o| option_value(tree, o)).unwrap_or_default();
+                let placeholder = select_placeholder_option(tree, node_id);
+                (value, selected.iter().any(|&o| Some(o) != placeholder))
+            }
+            _ => (tree.control_value(node_id).unwrap_or_default(), false),
+        };
+        let dirty_value = tree.dirty_control_value(node_id).is_some_and(|v| v != default_value);
+        // A number or date field that holds text which is not a number or date reads as
+        // the empty string but is bad input (HTML: the user agent "cannot convert").
+        let bad_input = match kind {
+            ControlKind::Input(it) if it.supports_min_max() => {
+                !value.trim().is_empty() && sanitize_input_value(it, &value).is_empty()
+            }
+            _ => false,
         };
 
         Some(Self {
             node_id: Some(node_id),
             kind,
             name: tree.get_attribute(node_id, "name").unwrap_or("").to_string(),
-            value: raw_val.clone(),
-            default_value: raw_val,
-            dirty_value: false,
+            value,
+            default_value,
+            dirty_value,
             checked,
-            default_checked: checked,
+            default_checked,
             indeterminate: false,
             required,
             disabled: disabled_attr,
@@ -3781,10 +2817,10 @@ impl InputConstraintSpec {
             min: tree.get_attribute(node_id, "min").map(str::to_string),
             max: tree.get_attribute(node_id, "max").map(str::to_string),
             step: tree.get_attribute(node_id, "step").map(str::to_string),
-            bad_input: false,
-            custom_error: None,
+            bad_input,
+            custom_error: tree.custom_validity(node_id).map(str::to_string),
             select_has_value,
-            file_count: 0,
+            file_count: tree.input_files(node_id).len(),
             custom_validity: None,
         })
     }
@@ -4477,6 +3513,110 @@ fn resolve_form_owner(
         cur = tree.parent(id);
     }
     None
+}
+
+/// An option's value: its `value` attribute, else its text with whitespace collapsed.
+fn option_value(tree: &DomTree, option: NodeId) -> String {
+    match tree.get_attribute(option, "value") {
+        Some(v) => v.to_string(),
+        None => collect_text_content(tree, option).split_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
+
+/// A `<select>`'s placeholder label option (HTML §4.10.7): for a required, single,
+/// size-1 select, its first option when that is a direct child with an empty value.
+fn select_placeholder_option(tree: &DomTree, select: NodeId) -> Option<NodeId> {
+    if tree.get_attribute(select, "required").is_none() || tree.get_attribute(select, "multiple").is_some() {
+        return None;
+    }
+    let size = tree.get_attribute(select, "size").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
+    if size > 1 {
+        return None;
+    }
+    let first = *tree.select_options(select).first()?;
+    (tree.parent(first) == Some(select) && option_value(tree, first).is_empty()).then_some(first)
+}
+
+/// The form that owns `control`: its `form` attribute's form, else its nearest `<form>`.
+fn form_owner(tree: &DomTree, control: NodeId) -> Option<NodeId> {
+    if let Some(id) = tree.get_attribute(control, "form") {
+        return element_by_id(tree, id).filter(|&f| tree.tag_name(f).is_some_and(|t| t.eq_ignore_ascii_case("form")));
+    }
+    let mut cur = tree.parent(control);
+    while let Some(p) = cur {
+        if tree.tag_name(p).is_some_and(|t| t.eq_ignore_ascii_case("form")) {
+            return Some(p);
+        }
+        cur = tree.parent(p);
+    }
+    None
+}
+
+/// The first element in tree order whose `id` is `id`.
+fn element_by_id(tree: &DomTree, id: &str) -> Option<NodeId> {
+    let mut stack = vec![tree.root_id()];
+    while let Some(n) = stack.pop() {
+        if tree.get_attribute(n, "id") == Some(id) {
+            return Some(n);
+        }
+        let mut kids = tree.children(n);
+        kids.reverse();
+        stack.extend(kids);
+    }
+    None
+}
+
+/// The radio buttons in `radio`'s group (HTML §4.10.5.1.16): same name, same form owner,
+/// same tree. A radio without a name is a group of one.
+fn radio_group(tree: &DomTree, radio: NodeId) -> Vec<NodeId> {
+    let name = match tree.get_attribute(radio, "name") {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => return vec![radio],
+    };
+    let owner = form_owner(tree, radio);
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root_id()];
+    while let Some(n) = stack.pop() {
+        if tree.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+            && tree.get_attribute(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+            && tree.get_attribute(n, "name") == Some(name.as_str())
+            && form_owner(tree, n) == owner
+        {
+            out.push(n);
+        }
+        let mut kids = tree.children(n);
+        kids.reverse();
+        stack.extend(kids);
+    }
+    if !out.contains(&radio) {
+        out.push(radio);
+    }
+    out
+}
+
+/// Constraint validation of one control as it stands in `tree` (HTML §4.10.20): whether
+/// it is a candidate, its `ValidityState`, its validation message and its pseudo-class
+/// states (`:valid`, `:invalid`, `:user-valid`, `:user-invalid`, `:in-range`,
+/// `:out-of-range`). `None` for an element that is not a form control.
+pub fn element_validation(tree: &DomTree, control: NodeId) -> Option<ValidationReport> {
+    thread_local! {
+        static VALIDATOR: FormValidator = FormValidator::new();
+    }
+    let mut spec = InputConstraintSpec::from_dom(tree, control)?;
+    let mut radio_checked = None;
+    if spec.kind == ControlKind::Input(InputType::Radio) {
+        let group = radio_group(tree, control);
+        // A group is required, and satisfied, as a whole: every radio in it is missing
+        // a value when one is required and none is checked.
+        spec.required = group.iter().any(|&r| tree.get_attribute(r, "required").is_some());
+        radio_checked = Some(group.iter().any(|&r| tree.checkedness(r)));
+    }
+    let mut report = VALIDATOR.with(|v| v.validate_control(&spec, radio_checked));
+    let user = tree.user_validity(control);
+    let ps = &mut report.pseudo_states;
+    ps.user_valid = user && ps.valid;
+    ps.user_invalid = user && ps.invalid;
+    Some(report)
 }
 
 // ============================================================================
