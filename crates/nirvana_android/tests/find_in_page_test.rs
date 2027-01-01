@@ -1,7 +1,7 @@
 //! Find in page highlights every match on the page (yellow) and the current one (orange),
 //! as other browsers do, counts each occurrence (also two in one line), ignores case in
-//! any script, scrolls only when the match is out of view, and clears when the find bar
-//! closes.
+//! any script, finds words split by bold or link markup and by a line wrap, scrolls only
+//! when the match is out of view, and clears when the find bar closes.
 
 use nirvana_engine::engine::NirvanaEngine;
 
@@ -83,4 +83,27 @@ fn a_match_off_screen_is_scrolled_to() {
     // Wraps around to the first.
     assert_eq!(e.find_in_page("cat", 3), 3);
     assert!(e.scroll_offset().1 < 100.0);
+}
+
+#[test]
+fn words_split_by_markup_or_a_line_wrap_are_found() {
+    let mut e = NirvanaEngine::new(400, 600);
+    e.load_html(
+        r#"<!doctype html><body style="margin:8px;font:20px sans-serif">
+<p>A browser en<b>gine</b> and a <a href="/x">search engine</a> page.</p>
+<p style="width:120px">The quick brown fox jumps over the lazy dog</p>
+<p>brown</p><p>fox</p>
+<p>Type in the <b>search</b> <a href="/s">box</a>, the <i>search</i> <i>box</i>.</p>
+<script>var hidden = "fox jumps";</script>
+<p style="display:none">fox jumps</p>
+</body>"#,
+        None,
+    );
+    e.render();
+    assert_eq!(e.find_in_page("engine", 0), 2, "en<b>gine</b> is one word");
+    assert_eq!(e.find_in_page("a search engine", 0), 1, "a phrase across a link");
+    assert_eq!(e.find_in_page("fox jumps", 0), 1, "across a line wrap; not in scripts or hidden text");
+    assert_eq!(e.find_in_page("brown fox", 0), 1, "not across two paragraphs");
+    assert_eq!(e.find_in_page("search box", 0), 2, "the space between two elements counts");
+    assert!(colour_box(&e, ORANGE).is_some());
 }
