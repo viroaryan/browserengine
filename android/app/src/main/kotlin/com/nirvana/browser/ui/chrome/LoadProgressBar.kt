@@ -32,9 +32,40 @@ class LoadProgressBar @JvmOverloads constructor(
     var isRunning: Boolean = false
         private set
 
+    private var gradientFrom = 0
+    private var gradientTo = 0
+    private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     fun setColor(color: Int) {
-        paint.color = color
+        setGradient(color, color)
+    }
+
+    /**
+     * Colours the bar with a gradient across the full width (so the colour under the bar's
+     * end shifts as it fills) and a soft bright head at its leading edge.
+     */
+    fun setGradient(from: Int, to: Int) {
+        if (from == gradientFrom && to == gradientTo && paint.shader != null) return
+        gradientFrom = from
+        gradientTo = to
+        paint.color = from
+        rebuildShader()
         invalidate()
+    }
+
+    private fun rebuildShader() {
+        val w = width.toFloat()
+        paint.shader = if (w > 0f && gradientFrom != gradientTo) {
+            android.graphics.LinearGradient(0f, 0f, w, 0f, gradientFrom, gradientTo, android.graphics.Shader.TileMode.CLAMP)
+        } else {
+            null
+        }
+        headPaint.color = androidx.core.graphics.ColorUtils.setAlphaComponent(gradientTo, 0x66)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rebuildShader()
     }
 
     fun start() {
@@ -107,7 +138,11 @@ class LoadProgressBar @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         if (fraction <= 0f) return
         val h = height.toFloat()
-        rect.set(0f, 0f, width * fraction, h)
+        val end = width * fraction
+        rect.set(0f, 0f, end, h)
         canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
+        // A short glow at the leading edge, so the bar reads as moving.
+        rect.set((end - h * 10f).coerceAtLeast(0f), 0f, end, h)
+        canvas.drawRoundRect(rect, h / 2f, h / 2f, headPaint)
     }
 }

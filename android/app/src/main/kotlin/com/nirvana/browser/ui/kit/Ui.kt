@@ -86,6 +86,19 @@ object Ui {
         colors = intArrayOf(color, ColorUtils.setAlphaComponent(color, 0))
     }
 
+    /** The accent's second stop: violet, used with [BrowserPalette.accentColor] in gradients. */
+    fun accentEnd(p: BrowserPalette): Int = when {
+        p.isIncognito -> 0xFFE0A3FF.toInt()
+        p.isDark -> 0xFFD8B4FE.toInt()
+        else -> 0xFF9333EA.toInt()
+    }
+
+    /** A left-to-right accent gradient with rounded corners, for primary buttons. */
+    fun accentGradient(p: BrowserPalette, radiusPx: Float): GradientDrawable =
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(p.accentColor, accentEnd(p))).apply {
+            cornerRadius = radiusPx
+        }
+
     fun oval(fill: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(fill)

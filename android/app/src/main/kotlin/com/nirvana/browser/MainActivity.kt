@@ -699,7 +699,7 @@ class MainActivity : AppCompatActivity() {
         shieldIconWell.background = Ui.oval(if (adOn) pal.shieldSoftBg else pal.borderColor)
         ivShield.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
         ivShield.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
-        progressBar.setColor(pal.accentColor)
+        progressBar.setGradient(pal.accentColor, Ui.accentEnd(pal))
     }
 
     /** The start page wordmark in an indigo → violet gradient (solid text in private tabs). */
@@ -712,7 +712,7 @@ class MainActivity : AppCompatActivity() {
         }
         val w = tvHomeBrand.paint.measureText(text).coerceAtLeast(1f)
         val from = pal.accentColor
-        val to = if (pal.isDark) 0xFFD8B4FE.toInt() else 0xFF9333EA.toInt()
+        val to = Ui.accentEnd(pal)
         tvHomeBrand.paint.shader = android.graphics.LinearGradient(
             0f, 0f, w, 0f, from, to, android.graphics.Shader.TileMode.CLAMP
         )

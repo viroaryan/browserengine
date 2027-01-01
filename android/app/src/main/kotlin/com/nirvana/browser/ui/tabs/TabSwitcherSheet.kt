@@ -48,12 +48,16 @@ object TabSwitcherSheet {
         val grid = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(activity, 16), Ui.dp(activity, 6), Ui.dp(activity, 16), 0)
+            // Cards cast shadows past their rows.
+            clipChildren = false
+            clipToPadding = false
         }
         for (start in tabs.indices step 2) {
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { bottomMargin = gap }
+                clipChildren = false
             }
             val dismiss = { f.dialog.dismiss() }
             row.addView(card(activity, tabs[start], start, start == activeIndex, palette, callbacks, dismiss)
@@ -70,17 +74,31 @@ object TabSwitcherSheet {
         }
         f.body.addView(grid)
 
-        val newTab = Ui.text(activity, TextRole.BODY_STRONG, palette.onAccent, "New tab").apply {
+        // New tab: a gradient pill with a plus, the one primary action of the sheet.
+        val radius = Ui.dp(activity, 26).toFloat()
+        val newTab = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = Ui.ripple(palette, Ui.rounded(palette.accentColor, Ui.dp(activity, 24).toFloat()), Ui.dp(activity, 24).toFloat())
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 48)).apply {
-                setMargins(Ui.dp(activity, 16), Ui.dp(activity, 6), Ui.dp(activity, 16), Ui.dp(activity, 4))
+            background = Ui.ripple(palette, Ui.accentGradient(palette, radius), radius)
+            elevation = Ui.dp(activity, 4).toFloat()
+            Ui.tintShadow(this, palette)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 52)).apply {
+                setMargins(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 6))
             }
             isClickable = true
+            contentDescription = "New tab"
             setOnClickListener {
                 f.dialog.dismiss()
                 callbacks.onNewTab(false)
             }
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_add)
+                setColorFilter(palette.onAccent)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
+                    marginEnd = Ui.dp(activity, 8)
+                }
+            })
+            addView(Ui.text(activity, TextRole.BODY_STRONG, palette.onAccent, "New tab"))
         }
         f.body.addView(newTab)
         f.dialog.show()
@@ -97,15 +115,18 @@ object TabSwitcherSheet {
     ): View {
         // Private tabs always draw with the private palette so they read as private at a glance.
         val p = if (tab.isIncognito) BrowserTheme.resolvePalette("dark", true, isIncognito = true) else palette
-        val r = Ui.dp(activity, 18).toFloat()
+        val r = Ui.dp(activity, 22).toFloat()
         val ring = if (isActive) p.accentColor else p.borderColor
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             background = Ui.rounded(p.surfaceBg, r)
             // The outline sits in the foreground so the thumbnail never covers it.
-            foreground = Ui.ripple(p, Ui.rounded(0, r, ring, Ui.dp(activity, if (isActive) 2f else 0.8f)), r)
+            foreground = Ui.ripple(p, Ui.rounded(0, r, ring, Ui.dp(activity, if (isActive) 2.5f else 0.8f)), r)
             clipToOutline = true
+            // The open tab stands up off the sheet; the others rest close to it.
+            elevation = Ui.dp(activity, if (isActive) 8 else 2).toFloat()
+            Ui.tintShadow(this, p)
             isClickable = true
             contentDescription = (if (tab.isIncognito) "Private tab: " else "Tab: ") + titleOf(tab)
             setOnClickListener {
@@ -136,10 +157,12 @@ object TabSwitcherSheet {
         head.addView(ImageView(activity).apply {
             setImageResource(R.drawable.ic_close)
             setColorFilter(p.secondaryText)
-            val pad = Ui.dp(activity, 10)
+            val pad = Ui.dp(activity, 8)
             setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 36), Ui.dp(activity, 36))
-            background = Ui.ripple(p, null, Ui.dp(activity, 18).toFloat())
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 30), Ui.dp(activity, 30)).apply {
+                marginEnd = Ui.dp(activity, 4)
+            }
+            background = Ui.ripple(p, Ui.oval(p.controlBg), Ui.dp(activity, 15).toFloat())
             contentDescription = "Close ${titleOf(tab)}"
             setOnClickListener {
                 dismiss()
@@ -149,7 +172,7 @@ object TabSwitcherSheet {
         card.addView(head)
 
         val preview = FrameLayout(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 168))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 196))
             setBackgroundColor(p.controlBg)
         }
         val thumb = if (!tab.isOnHome) TabThumbnailStore.get(tab.id) else null
