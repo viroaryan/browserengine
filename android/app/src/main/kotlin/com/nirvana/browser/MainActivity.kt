@@ -767,8 +767,12 @@ class MainActivity : AppCompatActivity() {
         etUrl.setTextColor(primaryText)
         etUrl.setHintTextColor(secondaryText)
         etUrl.highlightColor = pal.accentSoftBg
-        tvTabCount.setTextColor(primaryText)
-        tvTabCount.background = Ui.rounded(0, r(6), primaryText, Ui.dp(this, 1.6f))
+        // The tab counter: an outlined rounded square, in the accent inside a private tab.
+        val countInk = if (tab.isIncognito) pal.accentColor else primaryText
+        tvTabCount.setTextColor(countInk)
+        tvTabCount.background = Ui.rounded(
+            if (tab.isIncognito) pal.accentSoftBg else 0, r(7), countInk, Ui.dp(this, 1.6f)
+        )
 
         tvHomeBrand.setTextColor(primaryText)
         tvHomeBrand.text = if (tab.isIncognito) "Private tab" else "Nirvana"
