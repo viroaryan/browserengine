@@ -79,6 +79,7 @@ adb logcat -c
 # 1. Start page, light theme.
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 shot 01_home_light 8
+adb shell pidof "$PKG" >/dev/null 2>&1 || log "MISSING app process after start (crashed?)"
 
 # 2. Typing in the search box: suggestions panel.
 if tap id homeSearchCard || tap id etUrl; then
@@ -121,4 +122,10 @@ tap id btnHome && shot 11_home_dark 3
 tap id btnMenu && shot 12_menu_dark 2 && back
 
 adb logcat -d -t 3000 > "$OUT/logcat.txt" 2>/dev/null
+# App crashes show as errors on the CI run: the exception and the top of its stack.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    grep -A14 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -E "AndroidRuntime" | head -30 | \
+        sed 's/^.*AndroidRuntime: //' | while IFS= read -r l; do echo "::error::crash: $l"; done
+    grep -E "ANR in $PKG" "$OUT/logcat.txt" | head -3 | while IFS= read -r l; do echo "::error::$l"; done
+fi
 log "done"
