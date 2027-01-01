@@ -762,7 +762,49 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             Ok(js_str(&serialize_outer_html(&h.dom.borrow(), id)))
         })
     };
-    a.push(("outerHTML", Some(get_oh), None));
+    // `el.outerHTML = html` replaces the element with the parsed markup, in its parent's
+    // context (HTML §8.5.2); a detached element is left alone, as the standard says.
+    let set_oh = {
+        let h = handle.clone();
+        host_fn(vm, "set outerHTML", 1, move |vm, this, args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
+            let v = arg(args, 0);
+            let html = if v.is_nullish() { String::new() } else { crate::host::to_str(vm, &v)? };
+            let ce_nodes = {
+                let mut dom = h.dom.borrow_mut();
+                let Some(parent) = dom.parent(id) else { return Ok(Value::Undefined) };
+                if dom.node_type(parent) == Some(NodeType::Document) {
+                    drop(dom);
+                    return Err(crate::host::dom_exception(
+                        vm,
+                        "NoModificationAllowedError",
+                        "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.",
+                    ));
+                }
+                let context = match dom.tag_name(parent) {
+                    Some(t) if t != "__fragment__" => t.to_string(),
+                    _ => "body".to_string(),
+                };
+                let holder = dom.create_element(&context);
+                set_inner_html_with_templates(&mut dom, &mut h.template_contents.borrow_mut(), holder, &html);
+                let made = dom.children(holder);
+                for &n in &made {
+                    let _ = dom.insert_before(parent, n, Some(id));
+                }
+                let _ = dom.remove_child(parent, id);
+                let _ = dom.detach_node(holder);
+                if dom.has_defined_custom_elements() && is_node_connected(&dom, parent) {
+                    collect_connected_custom_elements(&dom, parent, &made)
+                } else {
+                    Vec::new()
+                }
+            };
+            mark(&h);
+            notify_custom_elements(vm, &h, &ce_nodes, "__nirvanaConnectCustomElement");
+            Ok(Value::Undefined)
+        })
+    };
+    a.push(("outerHTML", Some(get_oh), Some(set_oh)));
     let (get_value, set_value) = make_value_accessor(vm, handle.clone());
     a.push(("value", Some(get_value), Some(set_value)));
     for (prop, attr) in [("id", "id"), ("className", "class"), ("type", "type"), ("name", "name")] {
@@ -853,9 +895,12 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         });
         a.push(("parentNode", Some(f), None));
     }
+    // Only an element parent: a node at the top of a DocumentFragment (a template's
+    // content, a range's extracted contents) has none (DOM §4.4).
     tree_getter!("parentElement", |h, id| {
         let dom = h.dom.borrow();
-        dom.parent(id).filter(|&p| dom.node_type(p) == Some(NodeType::Element))
+        dom.parent(id)
+            .filter(|&p| dom.node_type(p) == Some(NodeType::Element) && dom.tag_name(p) != Some("__fragment__"))
     });
     tree_getter!("firstChild", |h, id| {
         let dom = h.dom.borrow();

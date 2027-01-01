@@ -1093,6 +1093,15 @@
             get: function () { var p = nativeParent.call(this); return p === host && this.__inShadow === sr ? sr : p; },
             configurable: true, enumerable: true
           });
+          // A shadow root's child has no parent element: its parent is the root (DOM §4.4).
+          var pe = findAccessor(n, 'parentElement');
+          if (pe && pe.get) {
+            var nativePE = pe.get;
+            Object.defineProperty(n, 'parentElement', {
+              get: function () { var p = nativePE.call(this); return p === host && this.__inShadow === sr ? null : p; },
+              configurable: true, enumerable: true
+            });
+          }
         }
       } catch (e) {}
       if (typeof g.__nirvanaMarkShadowNode === 'function') g.__nirvanaMarkShadowNode(n);
@@ -1103,6 +1112,7 @@
         n.__inShadow = null;
         if (n.__ownParentDesc) { Object.defineProperty(n, 'parentNode', n.__ownParentDesc); n.__ownParentDesc = null; }
         else delete n.parentNode;
+        delete n.parentElement;
       } catch (e) {}
       if (typeof g.__nirvanaMarkShadowNode === 'function') g.__nirvanaMarkShadowNode(n, false);
     }

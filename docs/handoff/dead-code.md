@@ -1406,3 +1406,30 @@ What was fake or unused, and what it is now:
   the 4 past the limit), `proxy_tunnel_test.rs` (a WebSocket through the tunnel).
   Suite 4181 pass, 1 known; clippy clean.
 - No screenshot: the change shows after a page reconnects many times, or on a proxy.
+
+## Round 67: Wikipedia's search box takes typing (Jan 1)
+- Checked live (release build) on en.m.wikipedia.org: tapping the search icon opened the
+  overlay, but the keyboard went nowhere and no suggestions were asked for.
+- **Fake answer:** `Object.prototype.toString` gave `[object Object]` for every DOM
+  object, because no interface prototype had its `Symbol.toStringTag`. Vue's `reactive()`
+  wraps anything that reads that way in a Proxy, so the Codex dialog's element ref was a
+  Proxy that `!==` the element, and its "hide everything around me" walk set `inert` on
+  its own backdrop and the teleport target, input included. A new prelude
+  (`INTERFACE_TAGS_PRELUDE` in `dom/extras.rs`, run last) tags every interface that
+  inherits from EventTarget or Event plus NodeList, DOMTokenList, Range and the like:
+  `String(div)` is now `[object HTMLDivElement]`, as in browsers.
+- **Missing:** the `outerHTML` setter did not exist (assigning it did nothing). It now
+  parses in the parent's context and replaces the element; a detached element is left
+  alone and a document child throws `NoModificationAllowedError`.
+- **Wrong:** a node at the top of a DocumentFragment or a shadow root reported a
+  `parentElement` (the fragment, or the host). Both now give null.
+- **Wrong:** a tap that a page's own handler answers by focusing another field (a fake
+  search box that opens the real one) blurred that field straight after.
+  `handle_click` now keeps focus a script moved during the tap (`adopt_script_focus`).
+- Live after: the overlay's input has focus, "delhi" is in it, and the title search is
+  sent. From this sandbox Wikimedia answers that API with 429 (rate limit for the
+  shared address, same for curl), so the list shows "Loading search suggestions".
+- Probes kept: `examples/tap_type_probe.rs` (tap, type, count a selector) and
+  `examples/scroll_feed_probe.rs` (scroll a feed, count items).
+- Tests: `dom_identity_test.rs` (3), `script_focus_on_tap_test.rs` (2). Suite 4186 pass,
+  1 known; clippy clean.

@@ -786,8 +786,41 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     {
         eprintln!("nirvana_js: canvas prelude failed: {e}");
     }
+    if let Err(e) = eval_cached_prelude!(vm, INTERFACE_TAGS_PRELUDE, "nirvana:interface_tags") {
+        eprintln!("nirvana_js: interface tags prelude failed: {e}");
+    }
     crate::dom::element::adopt_natives_now(vm, &handle);
 }
+
+/// Gives every DOM interface prototype its `Symbol.toStringTag` (WebIDL §3.7.3), so
+/// `Object.prototype.toString.call(div)` is `[object HTMLDivElement]` as in browsers.
+/// Frameworks branch on that string: Vue's `reactive()` wraps anything that reads as
+/// `[object Object]` in a Proxy, so a DOM element kept in a Vue ref came back as a Proxy
+/// that `!==` the element itself (Wikipedia's search dialog then marked its own input
+/// inert). Runs after every other prelude so each interface they define is covered.
+const INTERFACE_TAGS_PRELUDE: &str = r#"(function () {
+  if (typeof Symbol !== 'function' || typeof Symbol.toStringTag !== 'symbol') return;
+  var g = globalThis, TAG = Symbol.toStringTag;
+  var roots = [];
+  if (typeof EventTarget === 'function') roots.push(EventTarget.prototype);
+  if (typeof Event === 'function') roots.push(Event.prototype);
+  var listed = { DOMTokenList: 1, NodeList: 1, HTMLCollection: 1, NamedNodeMap: 1, CSSStyleDeclaration: 1,
+    AbstractRange: 1, Range: 1, StaticRange: 1, Selection: 1, DOMRect: 1, DOMRectReadOnly: 1,
+    DOMStringMap: 1, MutationRecord: 1, TreeWalker: 1, NodeIterator: 1, DataTransfer: 1, ValidityState: 1 };
+  Object.getOwnPropertyNames(g).forEach(function (name) {
+    if (!/^[A-Z][A-Za-z0-9]*$/.test(name)) return;
+    var d = Object.getOwnPropertyDescriptor(g, name);
+    var C = d && d.value;
+    if (typeof C !== 'function') return;
+    var P = C.prototype;
+    if (!P || (typeof P !== 'object' && typeof P !== 'function')) return;
+    if (Object.prototype.hasOwnProperty.call(P, TAG)) return;
+    var dom = listed[name] === 1;
+    for (var i = 0; !dom && i < roots.length; i++) dom = P === roots[i] || roots[i].isPrototypeOf(P);
+    if (!dom) return;
+    try { Object.defineProperty(P, TAG, { value: name, configurable: true }); } catch (e) {}
+  });
+})();"#;
 
 /// Gives a fresh node wrapper the constructor prototype matching its node type and tag,
 /// so `el instanceof HTMLElement` holds and page polyfills reach it.

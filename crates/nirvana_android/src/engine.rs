@@ -3310,6 +3310,28 @@ impl NirvanaEngine {
         }
     }
 
+    /// The element the page's script DOM has focused (`document.activeElement` when it is
+    /// not the body), if any.
+    fn script_focused(&self) -> Option<NodeId> {
+        let s_dom = self.shared_dom.as_ref()?;
+        let d = s_dom.try_borrow().ok()?;
+        d.element_state().focused.filter(|&n| d.get_node(n).is_some())
+    }
+
+    /// Takes the focus a page script gave `node`: the engine's focus (caret at the end
+    /// of a text field's value, `:focus`) follows it without telling the page again.
+    fn adopt_script_focus(&mut self, node: NodeId) {
+        let (text, _, sel) = self.get_input_state(node);
+        let end = text.chars().count();
+        if self.focused_element != Some(node) {
+            self.finish_composing_text();
+        }
+        self.input_buffers.insert(node, (text, end, sel));
+        self.focused_element = Some(node);
+        self.script_focus_seen = Some(node);
+        self.render_guarded();
+    }
+
     /// Two-way focus sync with the script DOM: a focus change made by `element.focus()` /
     /// `blur()` becomes the engine's focus (caret, `:focus`), and the engine's focus (a
     /// tap) is what `document.activeElement` reads.
@@ -5012,6 +5034,9 @@ impl NirvanaEngine {
     }
 
     pub fn handle_click(&mut self, screen_x: f32, screen_y: f32) -> Option<HitTestResult> {
+        // What the page had focused before its click handlers ran: a handler that focuses
+        // something else (a search box it opens) decides where the focus goes.
+        let script_focus_before = self.script_focused();
         let mut hit = self.hit_test(screen_x, screen_y);
         let mut default_prevented = false;
         let mut js_nav_url: Option<String> = None;
@@ -5309,6 +5334,10 @@ impl NirvanaEngine {
             if is_text_input {
                 let cursor_idx = self.field_index_at(focus_node, screen_x, screen_y);
                 self.focus(focus_node, cursor_idx);
+            } else if let Some(moved_to) = self.script_focused().filter(|&n| Some(n) != script_focus_before) {
+                // The page's click handler focused something (a search box it just
+                // opened): that keeps the focus, as in browsers, and the keyboard follows.
+                self.adopt_script_focus(moved_to);
             } else {
                 self.blur();
             }
