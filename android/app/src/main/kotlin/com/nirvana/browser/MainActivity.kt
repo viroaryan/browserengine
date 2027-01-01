@@ -1122,7 +1122,18 @@ class MainActivity : AppCompatActivity() {
             )
         }
         if (loading) progressBar.start() else if (wasLoading) progressBar.finish()
-        btnRefresh.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_refresh)
+        val icon = if (loading) R.drawable.ic_stop else R.drawable.ic_refresh
+        if (loading != wasLoading) {
+            // Reload turns into stop (and back) with a quick spin and fade.
+            btnRefresh.animate().cancel()
+            btnRefresh.animate().alpha(0f).rotation(if (loading) 90f else -90f).setDuration(90).withEndAction {
+                btnRefresh.setImageResource(icon)
+                btnRefresh.rotation = if (loading) -90f else 90f
+                btnRefresh.animate().alpha(1f).rotation(0f).setDuration(140).start()
+            }.start()
+        } else {
+            btnRefresh.setImageResource(icon)
+        }
     }
 
     private fun pushCurrentToBackStack(tab: BrowserTab) {
@@ -1502,13 +1513,23 @@ class MainActivity : AppCompatActivity() {
         val pal = currentPalette()
         syncOmniboxVisibility()
         if (tab.isOnHome) {
+            homeContainer.animate().cancel()
+            homeContainer.alpha = 1f
             homeContainer.visibility = View.VISIBLE
             nirvanaView.visibility = View.GONE
             ivEngineBadge.visibility = View.VISIBLE
             ivSecurityLock.visibility = View.GONE
             HomeController.bindEngineLogo(ivEngineBadge, prefs.searchEngine, pal)
         } else {
-            homeContainer.visibility = View.GONE
+            // Leaving the start page: it fades away over the page instead of vanishing.
+            // (When it is already fading, that fade hides it.)
+            if (homeContainer.visibility == View.VISIBLE && homeContainer.alpha == 1f) {
+                homeContainer.animate().cancel()
+                homeContainer.animate().alpha(0f).setStartDelay(0).setDuration(180).withEndAction {
+                    if (!currentTab().isOnHome) homeContainer.visibility = View.GONE
+                    homeContainer.alpha = 1f
+                }.start()
+            }
             nirvanaView.visibility = View.VISIBLE
             ivEngineBadge.visibility = View.GONE
             ivSecurityLock.visibility = View.VISIBLE

@@ -32,3 +32,30 @@ the engine:
 
 Artifact downloads are not reachable from the agents' sandbox; Aryan downloads them from the
 run page on GitHub (Actions → the run → Artifacts).
+
+## UI rounds (2027-01-01)
+
+All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
+`tintShadow` (accent-tinted shadows, API 28+), `halo`, `accentEnd`/`accentGradient`
+(indigo → violet), `Wells` (icon-tile colours), `pressScale` (press-in StateListAnimator),
+`Ui.row(..., iconWell = colour)` (white glyph on a coloured tile).
+
+1. Start page: `AuroraBackdropView` drifting glows (paused when hidden, still when animations
+   are off, faded under the toolbar); emblem halo; greeting (`HomeController.greetingRes`);
+   38sp gradient wordmark; raised search box, shortcut tiles and blocking card. Floating
+   bottom-bar capsule (`ToolbarScrollBehavior` slides it past its margin).
+2. Menu (`OverflowMenuSheet`): page header, round quick actions, toggle chips, 4-column tiles.
+   Tabs: raised cards, active accent ring, gradient New tab pill. Gradient load bar.
+3. Settings: icon tiles per section, theme picture chooser (`themePreview`/`miniBrowser`),
+   gradient hero card with the engine build. Error page (`ui/pages/ErrorPageCopy.kt` +
+   `buildErrorPageHtml`). Omnibox focus ring. Suggestion icon wells.
+4. Video player seek bubbles and fading top bar; list tiles and empty states; start page
+   rise-in; tab count bump. Link long-press (`NirvanaView.onLinkLongPressListener` →
+   `LinkActionsSheet`).
+5. Site info banner, shield ring badge, rounded find bar.
+6. Pull to refresh (`NirvanaView.onPullListener`, indicator in `MainActivity.setupPullToRefresh`);
+   press-in on cards and tiles.
+7. Swipe tab cards away (`TabSwitcherSheet.attachSwipeToClose`); dimmed path in the omnibox
+   (`omniboxText`).
+8. "Jump back in" recent pages on the start page (`HomeController.recentPages/renderRecent`).
+9. Start page fades out when a page opens; reload/stop icon spins between states.
