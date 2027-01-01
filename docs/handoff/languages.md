@@ -360,6 +360,34 @@ A 480x270, 90-frame animated WebP: 164 -> 66 ms; a 30-frame lossless one 12.5 ->
 GIF was left as it is: its frames are parsed and decoded in one interleaved pass with an
 early stop on the memory cap, and it is already at the image crate's speed.
 
+## Round 17 (Jan 1): text shaping keeps its face and plans
+
+`Font::shaped_glyphs` (every non-ASCII run: Devanagari, accents, curly quotes, dashes;
+plain ASCII has its own table path) parsed a fresh `rustybuzz::Face` and compiled a fresh
+shaping plan for every run it had not seen. Microbenchmark, 20,000 short runs: accented
+Latin 194 ms -> 17.5 ms with both kept; Devanagari (FreeSans) 1,063 ms -> 35 ms.
+
+- Each `Font` keeps a `rustybuzz::Face` over its own `Arc<Vec<u8>>` (at its variation
+  coordinates), built on first shaping. `self_cell` (new dependency, the usual crate for
+  this; cosmic-text does the same) holds the face beside the bytes it borrows, as the
+  workspace forbids unsafe code.
+- Plans are kept per (direction, script), exactly the properties `rustybuzz::shape`
+  plans for (after `guess_segment_properties`; a run of common characters has no script).
+- `kept_face_and_plans_shape_exactly_like_a_fresh_face` compares glyph ids, advances and
+  offsets with a fresh `rustybuzz::shape` for Latin, Devanagari, Arabic, punctuation-only
+  and mixed runs, both directions, interleaved (plus system fonts when present).
+
+Page-load bench on two 300-paragraph pages (`/tmp`-made, not in the corpus): Hindi layout
+105 -> 62 ms and first paint 133 -> 85 ms; accented Latin layout 71 -> 37 ms. The corpus
+pages are ASCII and unchanged.
+
+The accented page also found a crash in `extract_meta_refresh_url` (engine.rs): it sliced
+the HTML at byte 8192, which panics inside a multi-byte character, so such pages failed to
+load. Fixed with `floor_char_boundary` and a unit test (separate commit).
+
+The same bench shows about 71-75 ms of JS realm setup on every page, the largest single
+cost after first paint; that is the JS engine's area.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

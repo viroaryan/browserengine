@@ -12,6 +12,8 @@ workspace = true
 nirvana_glyph = { path = "../nirvana_glyph" }
 nirvana_core = { path = "../nirvana_core" }
 rustybuzz = "0.20.1"
+# Keeps each face's parsed rustybuzz::Face alongside the font bytes it borrows.
+self_cell = "1.3"
 # Same ttf-parser rustybuzz and nirvana_glyph use; `gvar-alloc` lifts the 32-tuple limit on
 # glyph variations (multi-axis variable fonts such as YouTube Marquee need more).
 ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }

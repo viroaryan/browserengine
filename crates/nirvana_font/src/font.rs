@@ -112,6 +112,30 @@ pub struct Font {
     /// keyed by (text, right-to-left). Advances do not depend on the font size, so one
     /// entry serves every size, and re-layout of the same page shapes nothing again.
     shape_cache: Mutex<HashMap<ShapeKey, Arc<[ShapedGlyph]>>>,
+    /// The rustybuzz face and shaping plans, built on first shaping and kept: parsing the
+    /// face and compiling a plan cost far more than shaping a short run (about 8x for
+    /// accented Latin, 30x for Devanagari). `None` when rustybuzz cannot read the face.
+    shaper: OnceLock<Option<Shaper>>,
+}
+
+type RbFace<'a> = rustybuzz::Face<'a>;
+
+self_cell::self_cell!(
+    /// A rustybuzz face (at the font's variation coordinates) over the bytes it borrows.
+    struct ShapingFace {
+        owner: Arc<Vec<u8>>,
+        #[covariant]
+        dependent: RbFace,
+    }
+);
+
+/// A shaping plan and the (direction, script) it was compiled for.
+type KeptPlan = (rustybuzz::Direction, Option<rustybuzz::Script>, Arc<rustybuzz::ShapePlan>);
+
+/// Shaping state kept per face: the parsed face, and one plan per (direction, script).
+struct Shaper {
+    face: ShapingFace,
+    plans: Mutex<Vec<KeptPlan>>,
 }
 
 /// One glyph out of `rustybuzz`, in font units.
@@ -193,6 +217,7 @@ impl Font {
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             ascii_metrics: OnceLock::new(),
             shape_cache: Mutex::new(HashMap::new()),
+            shaper: OnceLock::new(),
         })
     }
 
@@ -344,6 +369,23 @@ impl Font {
         width
     }
 
+    fn new_shaper(&self) -> Option<Shaper> {
+        let (index, coords) = (self.collection_index, &self.coords);
+        let face = ShapingFace::try_new(self.raw_bytes.clone(), |bytes| {
+            let mut face = rustybuzz::Face::from_slice(bytes, index).ok_or(())?;
+            if !coords.is_empty() {
+                let vars: Vec<rustybuzz::Variation> = coords
+                    .iter()
+                    .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
+                    .collect();
+                face.set_variations(&vars);
+            }
+            Ok::<_, ()>(face)
+        })
+        .ok()?;
+        Some(Shaper { face, plans: Mutex::new(Vec::new()) })
+    }
+
     /// Glyphs (font units) of `text` shaped by `rustybuzz` with this face's collection
     /// index and variation coordinates; cached per (text, direction).
     pub fn shaped_glyphs(&self, text: &str, rtl: bool) -> Option<Arc<[ShapedGlyph]>> {
@@ -353,19 +395,27 @@ impl Font {
         {
             return Some(hit.clone());
         }
-        let mut face = rustybuzz::Face::from_slice(&self.raw_bytes, self.collection_index)?;
-        if self.is_instance() {
-            let vars: Vec<rustybuzz::Variation> = self
-                .coords
-                .iter()
-                .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
-                .collect();
-            face.set_variations(&vars);
-        }
+        let shaper = self.shaper.get_or_init(|| self.new_shaper()).as_ref()?;
+        let face = shaper.face.borrow_dependent();
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
         buf.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
-        let out = rustybuzz::shape(&face, &[], buf);
+        // The properties `rustybuzz::shape` would plan for; a run of only common characters
+        // (punctuation, digits) has no script.
+        buf.guess_segment_properties();
+        let (direction, script) = (buf.direction(), Some(buf.script()).filter(|&s| s != rustybuzz::script::UNKNOWN));
+        let plan = {
+            let mut plans = shaper.plans.lock().unwrap_or_else(|e| e.into_inner());
+            match plans.iter().find(|(d, s, _)| *d == direction && *s == script) {
+                Some((_, _, plan)) => plan.clone(),
+                None => {
+                    let plan = Arc::new(rustybuzz::ShapePlan::new(face, direction, script, None, &[]));
+                    plans.push((direction, script, plan.clone()));
+                    plan
+                }
+            }
+        };
+        let out = rustybuzz::shape_with_plan(face, &plan, buf);
         let advances: Arc<[ShapedGlyph]> = out
             .glyph_infos()
             .iter()
