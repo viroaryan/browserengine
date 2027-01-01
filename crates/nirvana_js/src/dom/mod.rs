@@ -118,6 +118,12 @@ pub type DialogHandler = Rc<dyn Fn(DialogKind, &str, &str) -> Option<DialogAnswe
 /// Rasterises a canvas: (width, height, recorded commands) -> bytes.
 pub type CanvasRasterFn = Box<dyn Fn(u32, u32, &str) -> Option<Vec<u8>>>;
 
+/// Rasterises a canvas's commands and keeps them under a key: (key, width, height, commands).
+pub type CanvasSnapshotFn = Box<dyn Fn(&str, u32, u32, &str) -> bool>;
+
+/// Keeps straight RGBA bytes as an image: (key, width, height, bytes).
+pub type ImagePutFn = Box<dyn Fn(&str, u32, u32, Vec<u8>) -> bool>;
+
 /// The embedder's canvas rasteriser, for pixel read-back (`getImageData`, `toDataURL`).
 /// Each function gets the canvas size and its recorded command stream.
 pub struct CanvasBackend {
@@ -125,6 +131,21 @@ pub struct CanvasBackend {
     pub pixels: CanvasRasterFn,
     /// A PNG file of the bitmap.
     pub png: CanvasRasterFn,
+    /// Rasterises commands now and keeps the result as an image under a key, so later
+    /// `drawImage` and read-back see a snapshot: `ImageBitmap`, `OffscreenCanvas`, and
+    /// a canvas drawn into another before its first frame. Returns whether it drew.
+    pub snapshot: CanvasSnapshotFn,
+    /// Keeps straight-alpha RGBA bytes (`width * height * 4`) as an image under a key
+    /// (`createImageBitmap(imageData)`). Returns whether the size matched.
+    pub put: ImagePutFn,
+    /// Drops a kept image (`ImageBitmap.close()`).
+    pub forget: Box<dyn Fn(&str)>,
+}
+
+/// Whether a key names an image that script may write through the canvas backend: a
+/// canvas's or a bitmap's, never a page image's URL.
+pub fn is_script_image_key(key: &str) -> bool {
+    key.starts_with("nirvana-canvas:") || key.starts_with("nirvana-bitmap:")
 }
 
 /// A script-submitted POST form: absolute action URL, `enctype`, and the entry list.

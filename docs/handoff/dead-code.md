@@ -784,3 +784,42 @@ What was fake or unused, and what it is now:
 - Left: `getComputedStyle` reports no `outline-*` values (the property exists in style,
   not in the computed-style table); the validation messages are still the JS realm's
   English strings (nirvana_html's localized `ValidationMessage` is not used for them).
+
+## Round 41: images from blob: URLs, ImageBitmap, OffscreenCanvas
+
+- **`<img src="blob:...">` never showed.** An upload preview (`URL.createObjectURL(file)`),
+  a pasted image, a canvas `toBlob` result: the image loader only fetched over the
+  network, so a blob URL failed to join the page URL and the image stayed blank.
+  `fetch_and_decode_images` now reads blob URLs from the page (`JsRuntime::resolve_blob_bytes`,
+  the Blob's bytes through `__nirvanaBlobFor`), decodes them like any image and keeps
+  them under the blob URL; `blob_images_settled` makes the next tick fire their `load`
+  (or `error`), as background loads do when they arrive. Before/after:
+  `/mnt/project-files/browserengine-shots/round41-blob-image-before-after.png`.
+- **`canvas.transferControlToOffscreen` was a stub that always threw.** Feature checks
+  (`'transferControlToOffscreen' in canvas`) passed and the page then crashed on the
+  call. Removed: pages now take their non-offscreen path.
+- **`OffscreenCanvas`, `createImageBitmap`, `ImageBitmap` did not exist.** Added in
+  `canvas_prelude.js`, with snapshots the engine keeps as images
+  (`CanvasBackend::{snapshot, put, forget}`, natives `__nirvanaCanvasSnapshot`,
+  `__nirvanaImagePut`, `__nirvanaImageForget`; keys limited to `nirvana-canvas:` and
+  `nirvana-bitmap:` so a page can't replace its real images).
+  - `OffscreenCanvas(w, h)`: `getContext('2d')` (the same 2D context), `width`/`height`
+    (a new size clears it), `transferToImageBitmap()` (then blank), `convertToBlob()`
+    (PNG). Drawing one rasterises it at that moment, and again only after it changed.
+  - `createImageBitmap(source[, sx, sy, sw, sh][, options])` for images, canvases,
+    offscreen canvases, ImageBitmaps, ImageData and Blobs; crop (negative sizes
+    normalised, zero is a RangeError), `resizeWidth`/`resizeHeight` (aspect kept when one
+    is given), `resizeQuality: 'pixelated'`, `imageOrientation: 'flipY'`. A cross-origin
+    image's bitmap taints the canvas it is drawn into.
+  - `ImageBitmap.close()`: width and height become 0 and drawing it throws
+    InvalidStateError; its pixels stay while a canvas that drew it still shows them
+    (freed at the next frame once nothing refers to them).
+- **A canvas drawn into another showed last frame's pixels (or nothing, on the first).**
+  Canvases were rasterised in the order the page first asked for their contexts, so a
+  buffer canvas made after the main canvas was painted after it. `rasterize_canvases`
+  now paints a canvas before every canvas whose commands draw it.
+- Test: `nirvana_android/tests/image_bitmap_offscreen_test.rs` (7). Suite: 3980 pass, 1
+  known failure (Hindi PDF).
+- Left: `createImageBitmap(video)` rejects (video frames aren't readable from script
+  yet); `ImageBitmapRenderingContext` (`getContext('bitmaprenderer')`) is absent; an
+  OffscreenCanvas in a worker is not supported.

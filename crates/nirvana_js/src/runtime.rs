@@ -1504,6 +1504,19 @@ impl JsRuntime {
         None
     }
 
+    /// The bytes of the Blob an in-memory `blob:` URL names (`URL.createObjectURL`), for
+    /// images and other binary loads.
+    pub fn resolve_blob_bytes(&mut self, url: &str) -> Option<Vec<u8>> {
+        let f = global_get(&mut self.vm, "__nirvanaBlobFor");
+        if !self.vm.is_callable(&f) {
+            return None;
+        }
+        let b = self.vm.call(&f, priti12::Value::Undefined, &[js_str(url)]).ok()?;
+        b.as_object()?;
+        let u8 = crate::host::get(&mut self.vm, &b, "_u8");
+        priti12::typed_array::bytes_of(&self.vm, &u8)
+    }
+
     /// Calls the page's global function `name` with these nodes as arguments, then runs
     /// the microtasks it queued. `Ok(false)` when there is no such function.
     pub fn call_global_with_nodes(&mut self, name: &str, nodes: &[NodeId]) -> Result<bool, String> {

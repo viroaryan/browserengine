@@ -283,6 +283,7 @@
     }
     r.ops.push(line);
     r.dirty = true;
+    r.ver = (r.ver | 0) + 1;
   }
   function devicePath(ctx, ops, m) {
     var out = [];
@@ -434,13 +435,23 @@
 
   function imageSource(img) {
     if (!img) return null;
-    if (img.__nirvanaCanvas) return { key: img.__nirvanaCanvas.key, w: img.__nirvanaCanvas.w, h: img.__nirvanaCanvas.h, tainted: !!img.__nirvanaCanvas.tainted };
+    if (img.__nirvanaCanvas) {
+      var cr = img.__nirvanaCanvas;
+      // An OffscreenCanvas is not painted by the page's frames: its pixels are taken
+      // when it is drawn, and again only after it changed.
+      if (cr.offscreen) snapshotOffscreen(cr);
+      return { key: cr.key, w: cr.w, h: cr.h, tainted: !!cr.tainted };
+    }
     if (img instanceof g.HTMLImageElement || (img.tagName && /^(IMG|IMAGE)$/i.test(img.tagName))) {
       var src = img.currentSrc || img.src || img.getAttribute('src') || '';
       if (!src) return null;
       return { key: src, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0, tainted: crossOrigin(src) };
     }
-    if (img.__nirvanaBitmapKey) return { key: img.__nirvanaBitmapKey, w: img.width, h: img.height };
+    if (img instanceof ImageBitmap) {
+      var b = bitmapState(img);
+      if (!b || b.closed) throw domErr('The image source is detached.', 'InvalidStateError');
+      return { key: b.key, w: b.w, h: b.h, tainted: b.tainted };
+    }
     return null;
   }
   C.drawImage = function (img) {
@@ -767,7 +778,7 @@
         if (r) {
           r[name === 'width' ? 'w' : 'h'] = v;
           // Setting either dimension clears the bitmap and resets the context state.
-          r.ops = []; r.lastShadow = undefined; r.lastFilter = undefined; r.dirty = true;
+          r.ops = []; r.lastShadow = undefined; r.lastFilter = undefined; r.dirty = true; r.ver = (r.ver | 0) + 1;
           if (r.ctx) { r.ctx._st = defaultState(); r.ctx._stack = []; r.ctx._path = []; }
         }
       }, configurable: true, enumerable: true
@@ -801,10 +812,203 @@
       setTimeout(function () { cb(blob); }, 0);
     }, writable: true, configurable: true
   });
-  Object.defineProperty(CP, 'transferControlToOffscreen', {
-    value: function () { throw new g.DOMException('OffscreenCanvas is not supported', 'NotSupportedError'); },
-    writable: true, configurable: true
+  // ---- ImageBitmap, createImageBitmap and OffscreenCanvas (HTML §4.12.5.1.2, §8.10) ----
+  // A bitmap is a snapshot: its pixels are rasterised when it is made and kept by the
+  // engine under its own key, so drawImage and getImageData read it like any image.
+  var nextBitmap = 1;
+  var bitmapPriv = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function ImageBitmap() { throw new TypeError('Illegal constructor'); }
+  function bitmapState(b) { return bitmapPriv && bitmapPriv.get(b); }
+  function newBitmap(key, w, h, tainted) {
+    var b = Object.create(ImageBitmap.prototype);
+    bitmapPriv.set(b, { key: key, w: w, h: h, tainted: !!tainted, closed: false });
+    return b;
+  }
+  Object.defineProperty(ImageBitmap.prototype, 'width', { get: function () { var b = bitmapState(this); return b && !b.closed ? b.w : 0; }, configurable: true, enumerable: true });
+  Object.defineProperty(ImageBitmap.prototype, 'height', { get: function () { var b = bitmapState(this); return b && !b.closed ? b.h : 0; }, configurable: true, enumerable: true });
+  // A closed bitmap's pixels stay while a canvas that drew it still shows them (drawImage
+  // copies pixels; the canvas keeps a reference until it repaints without them).
+  var pendingForget = [];
+  function bitmapInUse(key) {
+    var needle = ' ' + esc(key) + ' ';
+    for (var i = 0; i < canvases.length; i++) {
+      var ops = canvases[i].ops;
+      for (var j = 0; j < ops.length; j++) if (ops[j].indexOf(needle) >= 0) return true;
+    }
+    return false;
+  }
+  function forgetUnused() {
+    if (!pendingForget.length) return;
+    pendingForget = pendingForget.filter(function (k) {
+      if (bitmapInUse(k)) return true;
+      if (typeof g.__nirvanaImageForget === 'function') g.__nirvanaImageForget(k);
+      return false;
+    });
+  }
+  ImageBitmap.prototype.close = function () {
+    var b = bitmapState(this);
+    if (!b || b.closed) return;
+    b.closed = true;
+    pendingForget.push(b.key);
+    forgetUnused();
+  };
+  Object.defineProperty(ImageBitmap.prototype, Symbol.toStringTag, { value: 'ImageBitmap', configurable: true });
+  g.ImageBitmap = ImageBitmap;
+
+  // A drawing surface that is not an element: the record Ctx draws into.
+  function offscreenRecord(w, h) {
+    return { key: 'nirvana-bitmap:' + (nextBitmap++), ops: [], dirty: false, ver: 0, snapped: -1,
+             w: w, h: h, ctx: null, el: null, offscreen: true };
+  }
+  function snapshotOffscreen(r) {
+    if (r.snapped === r.ver) return;
+    r.snapped = r.ver;
+    if (typeof g.__nirvanaCanvasSnapshot === 'function' && r.w > 0 && r.h > 0) g.__nirvanaCanvasSnapshot(r.key, r.w, r.h, r.ops.join('\n'));
+  }
+  // Draws `src` (an imageSource) onto a fresh record of size w x h and keeps the pixels.
+  function drawToBitmap(src, sx, sy, sw, sh, w, h, flipY, smooth) {
+    var r = offscreenRecord(w, h), holder = { __nirvanaCanvas: r }, ctx = new Ctx(holder);
+    ctx.imageSmoothingEnabled = smooth;
+    if (flipY) { ctx.translate(0, h); ctx.scale(1, -1); }
+    var fake = { __nirvanaCanvas: { key: src.key, w: src.w, h: src.h, tainted: src.tainted } };
+    C.drawImage.call(ctx, fake, sx, sy, sw, sh, 0, 0, w, h);
+    var ok = typeof g.__nirvanaCanvasSnapshot === 'function' && g.__nirvanaCanvasSnapshot(r.key, w, h, r.ops.join('\n'));
+    return ok ? newBitmap(r.key, w, h, src.tainted) : null;
+  }
+  function isImageEl(x) { return x instanceof g.HTMLImageElement || (x && x.tagName && /^(IMG|IMAGE)$/i.test(x.tagName)); }
+  function loadBlobImage(blob) {
+    return new Promise(function (resolve, reject) {
+      var url = g.URL.createObjectURL(blob), img = new g.Image();
+      img.onload = function () { resolve({ img: img, url: url }); };
+      img.onerror = function () { g.URL.revokeObjectURL(url); reject(domErr('The source image could not be decoded.', 'InvalidStateError')); };
+      img.src = url;
+    });
+  }
+  g.createImageBitmap = function (image, a, b, c, d, e) {
+    var args = arguments;
+    return new Promise(function (resolve, reject) {
+      if (args.length < 1) throw new TypeError("Failed to execute 'createImageBitmap' on 'Window': 1 argument required, but only 0 present.");
+      var crop = null, opts = {};
+      if (args.length >= 5) { crop = [+a, +b, +c, +d]; opts = e || {}; }
+      else if (args.length === 2 || args.length === 3) { opts = a || {}; }
+      if (typeof opts !== 'object') opts = {};
+      if (crop && (crop[2] === 0 || crop[3] === 0)) throw new RangeError("Failed to execute 'createImageBitmap' on 'Window': The crop rect width or height is 0.");
+      if (opts.resizeWidth === 0 || opts.resizeHeight === 0) throw domErr("The resize width or height is 0.", 'InvalidStateError');
+      function finish(src, release) {
+        try {
+          if (!src || !(src.w > 0 && src.h > 0)) throw domErr('The source image has no pixels.', 'InvalidStateError');
+          var sx = 0, sy = 0, sw = src.w, sh = src.h;
+          if (crop) {
+            sx = crop[0]; sy = crop[1]; sw = crop[2]; sh = crop[3];
+            if (sw < 0) { sx += sw; sw = -sw; }
+            if (sh < 0) { sy += sh; sh = -sh; }
+          }
+          var w = sw, h = sh, rw = opts.resizeWidth, rh = opts.resizeHeight;
+          if (rw !== undefined && rh !== undefined) { w = rw >>> 0; h = rh >>> 0; }
+          else if (rw !== undefined) { w = rw >>> 0; h = Math.ceil(sh * w / sw); }
+          else if (rh !== undefined) { h = rh >>> 0; w = Math.ceil(sw * h / sh); }
+          w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+          var bm = drawToBitmap(src, sx, sy, sw, sh, w, h, opts.imageOrientation === 'flipY', opts.resizeQuality !== 'pixelated');
+          if (release) release();
+          if (!bm) throw domErr('The bitmap could not be made.', 'InvalidStateError');
+          resolve(bm);
+        } catch (err) { if (release) release(); reject(err); }
+      }
+      if (image instanceof ImageBitmap) {
+        var st = bitmapState(image);
+        if (!st || st.closed) throw domErr('The image source is detached.', 'InvalidStateError');
+        return finish({ key: st.key, w: st.w, h: st.h, tainted: st.tainted });
+      }
+      if (g.ImageData && image instanceof g.ImageData) {
+        var key = 'nirvana-bitmap:' + (nextBitmap++);
+        if (!(image.width > 0 && image.height > 0) || typeof g.__nirvanaImagePut !== 'function' || !g.__nirvanaImagePut(key, image.width, image.height, image.data)) {
+          throw domErr('The ImageData could not be read.', 'InvalidStateError');
+        }
+        return finish({ key: key, w: image.width, h: image.height }, function () { g.__nirvanaImageForget(key); });
+      }
+      if (typeof g.Blob === 'function' && image instanceof g.Blob) {
+        return loadBlobImage(image).then(function (o) {
+          var src = imageSource(o.img);
+          if (src) { src.tainted = false; }
+          finish(src, function () { g.URL.revokeObjectURL(o.url); });
+        }, reject);
+      }
+      if (isImageEl(image)) {
+        if (!image.complete || !(image.naturalWidth > 0)) throw domErr('The image element contains no image data.', 'InvalidStateError');
+        return finish(imageSource(image));
+      }
+      if (image && image.__nirvanaCanvas) {
+        // A canvas is taken as it is now: its own commands, rasterised for the snapshot.
+        var cr = image.__nirvanaCanvas, tmp = offscreenRecord(cr.offscreen ? cr.w : dimAttr(cr.el, 'width', 300), cr.offscreen ? cr.h : dimAttr(cr.el, 'height', 150));
+        tmp.ops = cr.ops.slice();
+        tmp.ver = 1;
+        snapshotOffscreen(tmp);
+        return finish({ key: tmp.key, w: tmp.w, h: tmp.h, tainted: !!cr.tainted }, function () { g.__nirvanaImageForget(tmp.key); });
+      }
+      if (image instanceof g.HTMLCanvasElement) {
+        // A canvas with no context yet is transparent.
+        var blank = offscreenRecord(image.width, image.height);
+        blank.ver = 1;
+        snapshotOffscreen(blank);
+        return finish({ key: blank.key, w: blank.w, h: blank.h }, function () { g.__nirvanaImageForget(blank.key); });
+      }
+      if (g.HTMLVideoElement && image instanceof g.HTMLVideoElement) {
+        throw domErr('Video frames cannot be read yet.', 'InvalidStateError');
+      }
+      throw new TypeError("Failed to execute 'createImageBitmap' on 'Window': The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or ImageBitmap or ImageData or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
+    });
+  };
+
+  function OffscreenCanvas(width, height) {
+    if (!(this instanceof OffscreenCanvas)) throw new TypeError("Failed to construct 'OffscreenCanvas': Please use the 'new' operator.");
+    if (arguments.length < 2) throw new TypeError("Failed to construct 'OffscreenCanvas': 2 arguments required.");
+    Object.defineProperty(this, '__nirvanaCanvas', { value: offscreenRecord(width >>> 0, height >>> 0) });
+  }
+  var OP = OffscreenCanvas.prototype;
+  ['width', 'height'].forEach(function (name) {
+    Object.defineProperty(OP, name, {
+      get: function () { return this.__nirvanaCanvas[name === 'width' ? 'w' : 'h']; },
+      set: function (v) {
+        var r = this.__nirvanaCanvas;
+        r[name === 'width' ? 'w' : 'h'] = v >>> 0;
+        // A new size clears the bitmap and resets the context state, as for <canvas>.
+        r.ops = []; r.lastShadow = undefined; r.lastFilter = undefined; r.ver++;
+        if (r.ctx) { r.ctx._st = defaultState(); r.ctx._stack = []; r.ctx._path = []; }
+      }, configurable: true, enumerable: true
+    });
   });
+  OP.getContext = function (type) {
+    var t = String(type).toLowerCase(), r = this.__nirvanaCanvas;
+    if (t !== '2d') return null;
+    if (!r.ctx) r.ctx = new Ctx(this);
+    return r.ctx;
+  };
+  OP.transferToImageBitmap = function () {
+    var r = this.__nirvanaCanvas;
+    if (!(r.w > 0 && r.h > 0)) throw domErr('The canvas has no pixels.', 'InvalidStateError');
+    var key = 'nirvana-bitmap:' + (nextBitmap++);
+    if (typeof g.__nirvanaCanvasSnapshot === 'function') g.__nirvanaCanvasSnapshot(key, r.w, r.h, r.ops.join('\n'));
+    var bm = newBitmap(key, r.w, r.h, r.tainted);
+    // The canvas starts over with a blank bitmap.
+    r.ops = []; r.lastShadow = undefined; r.lastFilter = undefined; r.ver++;
+    return bm;
+  };
+  OP.convertToBlob = function (options) {
+    var r = this.__nirvanaCanvas;
+    return new Promise(function (resolve, reject) {
+      if (r.tainted) throw domErr('The canvas has been tainted by cross-origin data.', 'SecurityError');
+      if (!(r.w > 0 && r.h > 0)) throw domErr('The canvas has no pixels.', 'IndexSizeError');
+      var png = typeof g.__nirvanaCanvasPng === 'function' ? g.__nirvanaCanvasPng(r.w, r.h, r.ops.join('\n')) : null;
+      if (!png) throw domErr('The canvas could not be encoded.', 'EncodingError');
+      var bin = g.atob(png), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      resolve(new g.Blob([bytes], { type: 'image/png' }));
+    });
+  };
+  Object.defineProperty(OP, Symbol.toStringTag, { value: 'OffscreenCanvas', configurable: true });
+  g.OffscreenCanvas = OffscreenCanvas;
+  g.OffscreenCanvasRenderingContext2D = Ctx;
+
 
   // Engine hook: "#canvas <key> <w> <h>" followed by that canvas's ops, for every changed canvas.
   Object.defineProperty(g, '__nirvanaCanvasFlush', {
@@ -818,6 +1022,7 @@
         out.push('#canvas ' + r.key + ' ' + r.w + ' ' + r.h);
         for (var j = 0; j < r.ops.length; j++) out.push(r.ops[j]);
       }
+      forgetUnused();
       return out.join('\n');
     }
   });

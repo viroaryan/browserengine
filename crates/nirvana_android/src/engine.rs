@@ -353,6 +353,9 @@ pub struct NirvanaEngine {
     smooth_sched: crate::smooth_scroll_sched::SmoothScrollCoordinator,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
+    /// `blob:` images were read from the page and stored (or failed) during a frame: the
+    /// next tick fires their `load` / `error`, as background loads do when they arrive.
+    blob_images_settled: bool,
     failed_bg_urls: HashSet<String>,
     failed_dom_image_urls: HashSet<String, nirvana_gfx::image::UrlKeyState>,
     loaded_image_nodes: HashSet<(NodeId, String)>,
@@ -676,6 +679,7 @@ impl NirvanaEngine {
             }),
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
+            blob_images_settled: false,
             failed_bg_urls: HashSet::new(),
             failed_dom_image_urls: HashSet::default(),
             loaded_image_nodes: HashSet::new(),
@@ -2563,6 +2567,30 @@ impl NirvanaEngine {
         if let Some((key, w, h)) = current {
             done.push((key, w, h, ops));
         }
+        // A canvas drawn into another must be rasterised first, whatever order the page
+        // created them in: otherwise the other shows its previous frame (or nothing, on
+        // the first). Keys appear in the commands percent-encoded.
+        let refs = |ops: &str, key: &str| ops.contains(&format!(" {} ", key.replace(':', "%3A")));
+        let mut ordered: Vec<usize> = Vec::with_capacity(done.len());
+        fn visit(i: usize, done: &[(String, u32, u32, String)], seen: &mut [u8], out: &mut Vec<usize>, refs: &dyn Fn(&str, &str) -> bool) {
+            if seen[i] != 0 {
+                return; // done, or on the current path (a cycle keeps page order)
+            }
+            seen[i] = 1;
+            for j in 0..done.len() {
+                if j != i && refs(&done[i].3, &done[j].0) {
+                    visit(j, done, seen, out, refs);
+                }
+            }
+            seen[i] = 2;
+            out.push(i);
+        }
+        let mut seen = vec![0u8; done.len()];
+        for i in 0..done.len() {
+            visit(i, &done, &mut seen, &mut ordered, &refs);
+        }
+        let mut slots: Vec<Option<(String, u32, u32, String)>> = done.into_iter().map(Some).collect();
+        let done: Vec<(String, u32, u32, String)> = ordered.into_iter().filter_map(|i| slots[i].take()).collect();
         for (key, w, h, ops) in done {
             let raster = nirvana_gfx::canvas2d::rasterize_canvas2d(w, h, &ops, &self.images.borrow());
             match raster {
@@ -3350,12 +3378,19 @@ impl NirvanaEngine {
         let max_image_bytes = self.budget.limits().max_image_bytes;
         let mut refused_by_budget = 0usize;
 
+        let mut blob_srcs: Vec<String> = Vec::new();
         for (_node_id, src) in discovered {
             if self.images.borrow().contains_key(&src)
                 || self.failed_dom_image_urls.contains(&src)
                 || self.images_in_flight.contains(&src)
                 || !seen.insert(src.clone())
             {
+                continue;
+            }
+            // `blob:` URLs name bytes the page holds (`URL.createObjectURL`): an upload
+            // preview, a pasted or generated image. They are read from the page, not fetched.
+            if src.starts_with("blob:") {
+                blob_srcs.push(src);
                 continue;
             }
             let img_url = match base_url {
@@ -3402,6 +3437,20 @@ impl NirvanaEngine {
             self.budget.record_image_refusals(refused_by_budget);
             self.counters.add_budget_truncations(1);
             self.last_budget_report = Some("images".to_string());
+        }
+
+        for src in blob_srcs {
+            let bytes = self.js_runtime.as_mut().and_then(|js| js.resolve_blob_bytes(&src));
+            let decoded = bytes
+                .filter(|b| b.len() <= max_image_bytes)
+                .and_then(|b| decode_image_safely_with_governor(&b, &self.image_governor, self.width, self.height));
+            match decoded {
+                Some((dec, anim)) => self.store_image_arc(&src, &src, Arc::new(dec), anim),
+                None => {
+                    self.failed_dom_image_urls.insert(src);
+                }
+            }
+            self.blob_images_settled = true;
         }
 
         if jobs.is_empty() {
@@ -5628,9 +5677,33 @@ impl NirvanaEngine {
     fn connect_canvas_backend(&self, js: &nirvana_js::JsRuntime) {
         let images = self.images.clone();
         let png_images = self.images.clone();
+        let snap_images = self.images.clone();
+        let put_images = self.images.clone();
+        let forget_images = self.images.clone();
         js.set_canvas_backend(nirvana_js::dom::CanvasBackend {
             pixels: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_pixels(w, h, ops, &images.borrow())),
             png: Box::new(move |w, h, ops| nirvana_gfx::canvas2d::canvas2d_png(w, h, ops, &png_images.borrow())),
+            snapshot: Box::new(move |key, w, h, ops| {
+                let raster = nirvana_gfx::canvas2d::rasterize_canvas2d(w, h, ops, &snap_images.borrow());
+                match raster {
+                    Some(img) => {
+                        snap_images.borrow_mut().insert(key.to_string(), std::sync::Arc::new(img));
+                        true
+                    }
+                    None => false,
+                }
+            }),
+            put: Box::new(move |key, w, h, rgba| {
+                if rgba.len() != w as usize * h as usize * 4 {
+                    return false;
+                }
+                let img = nirvana_gfx::DecodedImage::new(w, h, rgba);
+                put_images.borrow_mut().insert(key.to_string(), std::sync::Arc::new(img));
+                true
+            }),
+            forget: Box::new(move |key| {
+                forget_images.borrow_mut().remove(key);
+            }),
         });
     }
 
@@ -5831,6 +5904,9 @@ impl NirvanaEngine {
         };
         if self.drain_background_images_capped(image_cap) {
             self.smooth_sched.record_image_progress(sched_ns);
+            mutated = true;
+        }
+        if std::mem::take(&mut self.blob_images_settled) {
             mutated = true;
         }
         let limits = *self.budget.limits();

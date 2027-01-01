@@ -194,6 +194,45 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         global_set(vm, name, Value::Object(f));
     }
 
+    // Snapshots for ImageBitmap and OffscreenCanvas: __nirvanaCanvasSnapshot(key, w, h,
+    // ops) -> bool, __nirvanaImagePut(key, w, h, bytes) -> bool, __nirvanaImageForget(key).
+    // Keys are limited to canvas and bitmap keys, so a page can't replace its images.
+    let h = handle.clone();
+    let snap = host_fn(vm, "__nirvanaCanvasSnapshot", 4, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        let (w, ht) = (arg_num(vm, args, 1, 0.0), arg_num(vm, args, 2, 0.0));
+        if !crate::dom::is_script_image_key(&key) || !(w >= 1.0 && ht >= 1.0 && w <= 16384.0 && ht <= 16384.0) {
+            return Ok(Value::Bool(false));
+        }
+        let ops = arg_str(vm, args, 3)?;
+        let Some(backend) = h.canvas_backend.borrow().clone() else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool((backend.snapshot)(&key, w as u32, ht as u32, &ops)))
+    });
+    global_set(vm, "__nirvanaCanvasSnapshot", Value::Object(snap));
+    let h = handle.clone();
+    let put = host_fn(vm, "__nirvanaImagePut", 4, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        let (w, ht) = (arg_num(vm, args, 1, 0.0), arg_num(vm, args, 2, 0.0));
+        if !crate::dom::is_script_image_key(&key) || !(w >= 1.0 && ht >= 1.0 && w <= 16384.0 && ht <= 16384.0) {
+            return Ok(Value::Bool(false));
+        }
+        let Some(bytes) = priti12::typed_array::bytes_of(vm, &arg(args, 3)) else { return Ok(Value::Bool(false)) };
+        let Some(backend) = h.canvas_backend.borrow().clone() else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool((backend.put)(&key, w as u32, ht as u32, bytes)))
+    });
+    global_set(vm, "__nirvanaImagePut", Value::Object(put));
+    let h = handle.clone();
+    let forget = host_fn(vm, "__nirvanaImageForget", 1, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        if key.starts_with("nirvana-bitmap:")
+            && let Some(backend) = h.canvas_backend.borrow().clone()
+        {
+            (backend.forget)(&key);
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaImageForget", Value::Object(forget));
+
     // Select and option state (HTML §4.10.7, §4.10.10): selectedness lives in the DOM
     // tree, the `selected` attribute is only the default.
     // __nirvanaSelectedOptions(select) -> [option...], __nirvanaSelectOptions(select) -> [option...]
