@@ -334,6 +334,14 @@ class MainActivity : AppCompatActivity() {
             renderRecentPages()
             animateHomeIn()
         }
+        // Once after an update that changes the look: what's new, so it isn't missed.
+        if (savedInstanceState == null && com.nirvana.browser.ui.sheets.WhatsNewSheet.shouldShow(this)) {
+            rootLayout.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    com.nirvana.browser.ui.sheets.WhatsNewSheet.show(this, currentPalette())
+                }
+            }, 700)
+        }
         if (!siteRequests.onNotificationIntent(intent)) handleIncomingIntent(intent)
     }
 
