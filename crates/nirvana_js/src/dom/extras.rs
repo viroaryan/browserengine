@@ -10,6 +10,7 @@ use crate::host::{arg, arg_num, arg_str, array, eval_cached_prelude, global_get,
 const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
 const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
 const MEDIA_PRELUDE: &str = include_str!("media_prelude.js");
+const XPATH_PRELUDE: &str = include_str!("xpath_prelude.js");
 const ANIMATIONS_PRELUDE: &str = include_str!("animations_prelude.js");
 const TYPED_OM_PRELUDE: &str = include_str!("typed_om_prelude.js");
 const TYPED_OM_STYLE_PRELUDE: &str = include_str!("typed_om_style_prelude.js");
@@ -760,6 +761,9 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
     }
     crate::dom::range::eval_prelude(vm);
+    if let Err(e) = eval_cached_prelude!(vm, XPATH_PRELUDE, "nirvana:xpath_prelude") {
+        eprintln!("nirvana_js: XPath prelude failed: {e}");
+    }
     if let Err(e) = eval_cached_prelude!(vm, MEDIA_PRELUDE, "nirvana:media_prelude") {
         eprintln!("nirvana_js: media prelude failed: {e}");
     }

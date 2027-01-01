@@ -17,6 +17,30 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 55 (Jan 1 2027): XPath; more framework and network pages
+
+- New `nirvana_js/src/dom/xpath_prelude.js` (evaluated after the range prelude): XPath
+  1.0 over the node wrappers: `document.evaluate`, `createExpression`,
+  `createNSResolver` (on Document.prototype and `document`), `XPathEvaluator`,
+  `XPathExpression`, `XPathResult` (all result types, iterators and snapshots). All
+  axes but `namespace`, every node test, predicates, `|`, operators and the core
+  function library; HTML names match case-insensitively; no variables or namespace
+  resolution (a prefixed name matches its local part). htmx 2 threw
+  "XPathEvaluator is not defined" on load and did nothing; now works.
+- More pages, all pass: Vue 3 + Vue Router + Pinia, Preact Signals, Chart.js,
+  SortableJS, Yup, History API routing (needs an http page URL; file pages are
+  about:blank). With a local node server (`round55-pages/server.mjs`, port 8766;
+  serve the pages folder): htmx hx-get/hx-post, WebSocket chat, EventSource, API
+  infinite feed with IntersectionObserver, JSON POST.
+- Found, not fixed (network layer): `fetch()` delivers a streamed body in one piece
+  at the end (`nirvana_js/src/net.rs` waits for the whole `nirvana_net::Response`), so
+  `res.body.getReader()` gets one read where Chrome gets one per chunk, and sites that
+  type out a streamed answer (AI chat) show it only when it is complete. Needs a
+  streaming read in nirvana_net like `nirvana_net::sse` has, then chunk messages through
+  `pump_network` into the Response's ReadableStream.
+
+Tests: `nirvana_js/tests/xpath_test.rs`.
+
 ## Round 54 (Jan 1 2027): framework pages; template contents
 
 - New test pages (built from npm with esbuild in /home/user/realjs/build, copies in
