@@ -124,7 +124,9 @@ fn render_stream(h: &Header, stream: &[u8], palette: &[[u8; 4]], trns: Option<&[
     // Raw size: one filter byte per row of every (sub-)image.
     let passes = adam7_passes(h);
     let raw_len: usize = passes.iter().map(|p| if p.w == 0 || p.h == 0 { 0 } else { (h.row_bytes(p.w) + 1) * p.h as usize }).sum();
-    let mut raw = Vec::new();
+    // The size is known up front: reserve it once instead of growing (and copying) the
+    // buffer as the stream inflates.
+    let mut raw = Vec::with_capacity(raw_len);
     if let Err(e) = zlib_decompress_into(stream, &mut raw, raw_len)
         && raw.is_empty()
     {

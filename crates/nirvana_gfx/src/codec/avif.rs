@@ -421,6 +421,16 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
             return Ok(Plane { w, h: hh, px });
         }
     }
+    // 8-bit SDR 4:4:4 stored as RGB (identity matrix: the planes are G, B, R): each
+    // output channel depends on one sample, so two 256-entry tables made with the float
+    // formulas below give exactly the float path's result.
+    if !hbd && layout == 3 && matrix == 0 && transfer != 16 && transfer != 18 {
+        let lut_y: [u8; 256] = std::array::from_fn(|v| to8(norm_y(v as f32)));
+        let lut_c: [u8; 256] = std::array::from_fn(|v| to8(norm_c(v as f32) + 0.5));
+        if let Some(px) = identity8_to_rgb(yp, ys, up, vp, cs, w_us, h_us, &lut_y, &lut_c) {
+            return Ok(Plane { w, h: hh, px });
+        }
+    }
     let chroma = |plane: &[u8], x: usize, y: usize| -> f32 {
         if ssx == 0 && ssy == 0 {
             return sample(plane, cs, x, y);
@@ -530,6 +540,22 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
         }
     }
     Ok(Plane { w, h: hh, px })
+}
+
+/// RGB from 8-bit 4:4:4 G/B/R planes through per-plane tables; None if a plane is short
+/// (the checked float path then handles it).
+#[allow(clippy::too_many_arguments)]
+fn identity8_to_rgb(g: &[u8], gs: usize, b: &[u8], r: &[u8], cs: usize, w: usize, h: usize, lut_y: &[u8; 256], lut_c: &[u8; 256]) -> Option<Vec<u8>> {
+    let mut px = vec![0u8; w * h * 3];
+    for (y, row) in px.chunks_exact_mut(w * 3).enumerate() {
+        let gr = g.get(y * gs..y * gs + w)?;
+        let br = b.get(y * cs..y * cs + w)?;
+        let rr = r.get(y * cs..y * cs + w)?;
+        for (((o, &gv), &bv), &rv) in row.as_chunks_mut::<3>().0.iter_mut().zip(gr).zip(br).zip(rr) {
+            *o = [lut_c[usize::from(rv)], lut_y[usize::from(gv)], lut_c[usize::from(bv)]];
+        }
+    }
+    Some(px)
 }
 
 /// 8-bit planes of one decoded picture (chroma `cw` x `ch` with stride `cs`).

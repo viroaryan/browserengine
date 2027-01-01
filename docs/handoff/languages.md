@@ -281,6 +281,22 @@ On x86 the lossless time is bound by the chain of dependent table reads, not by 
 instruction count; ARM cores with less out-of-order room gain more. Next steps there:
 a packed table that reads a whole literal pixel at once when its four codes are short.
 
+## Round 13 (Jan 1): RGB-coded AVIF, and what was measured but left alone
+
+- AVIFs stored as RGB (identity matrix, 4:4:4; ffmpeg writes these from RGB input) went
+  through the per-pixel float path. 8-bit SDR ones now go through two 256-entry tables
+  built with the same float formulas, so the pixels are exactly the float path's (15
+  AVIFs hash-identical). 1080p `photo.avif` on ARM64 in qemu: 1,311 -> 972 ms (qemu
+  overstates float cost; on a phone the saving is the conversion's share, a few tens of
+  ms). Test `rgb_coded_444_matches_libavif` with a 990-byte fixture (max 1 level).
+- PNG: after round 9 the inflate runs the same fdeflate code as the image crate (same
+  instruction count); the ~20% left is whole-image passes (inflate, unfilter, expand)
+  versus its row-by-row streaming. The raw buffer is now reserved at its known size.
+  Fusing the passes is the next PNG step.
+- rav1d's C-fallback inverse transform zeroes a 16 KB scratch for every block; zeroing
+  only the block's size cut a third of the instructions on x86 but only ~3% of the time,
+  and ARM uses the assembly transforms instead, so the vendored crate stays unpatched.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

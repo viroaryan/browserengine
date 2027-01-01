@@ -42,6 +42,14 @@ fn yuv420_8bit_matches_libavif() {
 }
 
 #[test]
+fn rgb_coded_444_matches_libavif() {
+    // Identity matrix (the planes hold G, B, R), as ffmpeg writes from RGB input; this
+    // goes through the engine's lookup-table path.
+    let (mean, max) = diff("rgb444");
+    assert!(mean < 0.5 && max <= 1, "mean {mean} max {max}");
+}
+
+#[test]
 fn ten_bit_matches_libavif() {
     let (mean, max) = diff("tenbit");
     assert!(mean < 1.5 && max <= 12, "mean {mean} max {max}");
