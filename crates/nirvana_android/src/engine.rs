@@ -976,11 +976,122 @@ impl NirvanaEngine {
         }
     }
 
-    /// Device pixels per CSS pixel actually used to paint: the display density times the
-    /// page zoom chosen by the meta viewport.
+    /// Device pixels per CSS pixel that layout sees: the display density times the page
+    /// zoom chosen by the meta viewport.
+    #[inline]
+    fn layout_scale(&self) -> f32 {
+        (self.scale_factor * self.page_zoom).max(0.05)
+    }
+
+    /// Device pixels per CSS pixel actually used to paint: the layout scale times the
+    /// user's pinch zoom, which magnifies the page without laying it out again.
     #[inline]
     pub fn render_scale(&self) -> f32 {
-        (self.scale_factor * self.page_zoom).max(0.05)
+        (self.layout_scale() * self.pinch_zoom.scale()).max(0.05)
+    }
+
+    /// The user's pinch zoom over the page's own zoom (1 = not zoomed).
+    pub fn pinch_scale(&self) -> f32 {
+        self.pinch_zoom.scale()
+    }
+
+    /// Starts a two-finger pinch at `focal` (screen px) with the fingers `span` px apart.
+    /// `false` when the page does not let the user zoom (`user-scalable=no`).
+    pub fn begin_pinch(&mut self, focal_x: f32, focal_y: f32, span: f32) -> bool {
+        let (vw, vh) = self.css_viewport();
+        self.pinch_zoom.set_layout_viewport_size(crate::compositor::CompositorSize::new(vw, vh));
+        let ls = self.layout_scale();
+        self.pinch_zoom.begin_pinch(crate::compositor::CompositorPoint::new(focal_x / ls, focal_y / ls), span);
+        self.pinch_zoom.is_pinching()
+    }
+
+    /// Moves the pinch: the page scales with the fingers' spread, and the point between
+    /// them stays under them (also while they pan).
+    pub fn update_pinch(&mut self, focal_x: f32, focal_y: f32, span: f32) {
+        if !self.pinch_zoom.is_pinching() {
+            return;
+        }
+        let ls = self.layout_scale();
+        let (doc_w, doc_h) = self.document_dimensions();
+        let update = self.pinch_zoom.update_pinch(
+            crate::compositor::CompositorPoint::new(focal_x / ls, focal_y / ls),
+            span,
+            crate::compositor::CompositorPoint::new(self.scroll_x, self.scroll_y),
+            crate::compositor::CompositorPoint::new(doc_w, doc_h),
+        );
+        // The engine keeps one scroll offset: the visual viewport's place on the page.
+        let x = update.layout_scroll.x + update.visual_offset.x;
+        let y = update.layout_scroll.y + update.visual_offset.y;
+        self.apply_pinch(update.scale, x, y);
+    }
+
+    /// Ends the pinch.
+    pub fn end_pinch(&mut self) {
+        self.pinch_zoom.end_pinch();
+    }
+
+    /// Double tap: zooms in to fit the text block under the finger to the screen, or back
+    /// out when zoomed in. `false` when the page does not let the user zoom.
+    pub fn double_tap_zoom(&mut self, screen_x: f32, screen_y: f32) -> bool {
+        let (vw, vh) = self.css_viewport();
+        self.pinch_zoom.set_layout_viewport_size(crate::compositor::CompositorSize::new(vw, vh));
+        let block = self.hit_test(screen_x, screen_y).and_then(|hit| {
+            let root = self.layout_root.as_ref()?;
+            let dom = self.dom.as_ref()?;
+            // The nearest box at least a fifth of the screen wide: the paragraph or column.
+            let mut node = Some(hit.node_id);
+            while let Some(n) = node {
+                if let Some(b) = find_box_for_node(root, n) {
+                    let bb = b.dimensions.border_box();
+                    if bb.width() >= vw * 0.2 {
+                        return Some(crate::compositor::CompositorRect::new(bb.x(), bb.y(), bb.width(), bb.height()));
+                    }
+                }
+                node = dom.parent(n);
+            }
+            None
+        });
+        let before = self.pinch_zoom.scale();
+        let ls = self.layout_scale();
+        let (doc_w, doc_h) = self.document_dimensions();
+        let plan = self.pinch_zoom.plan_double_tap_zoom(
+            crate::compositor::CompositorPoint::new(screen_x / ls, screen_y / ls),
+            block,
+            crate::compositor::CompositorPoint::new(self.scroll_x, self.scroll_y),
+            crate::compositor::CompositorPoint::new(doc_w, doc_h),
+        );
+        let x = plan.target_layout_scroll.x + plan.target_visual_offset.x;
+        let y = plan.target_layout_scroll.y + plan.target_visual_offset.y;
+        self.apply_pinch(plan.target_scale, x, y);
+        (self.pinch_zoom.scale() - before).abs() > 0.001
+    }
+
+    /// Whether a double tap zooms on this page, as in Chrome: not on pages made for phones
+    /// (a meta viewport with `width=device-width` or an initial scale of 1 or more) or on
+    /// the app's own pages, whose taps then need not wait to see if a second one follows;
+    /// not where the page forbids zoom.
+    pub fn double_tap_zooms(&self) -> bool {
+        if self.content_is_app_html {
+            return false;
+        }
+        let Some(dom) = self.dom.as_ref() else { return false };
+        let (user_scalable, _) = meta_viewport_user_zoom(dom);
+        user_scalable && !meta_viewport_mobile_optimized(dom)
+    }
+
+    /// Sets the pinch zoom and the visual viewport's place on the page, and repaints.
+    fn apply_pinch(&mut self, scale: f32, x: f32, y: f32) {
+        let old = self.pinch_zoom.scale();
+        self.pinch_zoom.apply_zoom_state(scale, crate::compositor::CompositorPoint::ZERO);
+        if (self.pinch_zoom.scale() - old).abs() > 1e-4 {
+            // Every pixel changes: paint the frame again rather than shift it.
+            self.framebuffer_dirty = true;
+            self.last_blit_scroll_px = None;
+        }
+        self.scroll_to(x, y);
+        // scroll_to ignores a move to where it is; the frame still has to be painted.
+        self.framebuffer_dirty = true;
+        self.last_blit_scroll_px = None;
     }
 
     /// The current page zoom set by the document's meta viewport (1.0 = none).
@@ -993,7 +1104,7 @@ impl NirvanaEngine {
     #[inline]
     /// Whether any author rule sits inside an `@container` block (cached per sheet set).
     fn css_viewport(&self) -> (f32, f32) {
-        let s = self.render_scale();
+        let s = self.layout_scale();
         (
             (self.width as f32 / s).max(10.0),
             (self.height as f32 / s).max(10.0),
@@ -1027,6 +1138,15 @@ impl NirvanaEngine {
             meta_viewport_layout_width(dom, device_w).unwrap_or(default_w)
         };
         self.page_zoom = (device_w / layout_w.max(1.0)).clamp(0.1, 5.0);
+        // A new page starts unzoomed, with the zoom the page allows.
+        let (user_scalable, max_scale) = meta_viewport_user_zoom(dom);
+        self.pinch_zoom.set_constraints(crate::compositor::ViewportConstraints {
+            min_scale: 1.0,
+            max_scale: max_scale.map_or(5.0, |m| (m / self.page_zoom).clamp(1.0, 5.0)),
+            initial_scale: 1.0,
+            user_scalable,
+        });
+        self.pinch_zoom.reset();
     }
 
     fn reparse_stylesheets_if_viewport_changed(&mut self) {
@@ -9454,6 +9574,51 @@ fn decode_image_safely_with_governor(
         Err(SafeDecodeError::BudgetRejected { .. }) => None,
         Err(_) => decode_image_with_animation(bytes).ok(),
     }
+}
+
+/// Whether the page's `<meta name="viewport">` lets the user zoom (`user-scalable=no`
+/// or `0` does not) and its `maximum-scale`, if it gives one.
+fn meta_viewport_user_zoom(dom: &DomTree) -> (bool, Option<f32>) {
+    let content = dom.nodes().find_map(|id| {
+        (dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("meta"))
+            && dom.get_attribute(id, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport")))
+        .then(|| dom.get_attribute(id, "content").map(str::to_string))
+        .flatten()
+    });
+    let Some(content) = content else { return (true, None) };
+    let mut scalable = true;
+    let mut max = None;
+    for part in content.split([',', ';']) {
+        let Some((key, value)) = part.split_once('=') else { continue };
+        let value = value.trim().to_ascii_lowercase();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "user-scalable" => scalable = !matches!(value.as_str(), "no" | "0"),
+            "maximum-scale" => max = value.parse::<f32>().ok().filter(|m| m.is_finite() && *m > 0.0),
+            _ => {}
+        }
+    }
+    (scalable, max)
+}
+
+/// Whether the page says it is made for phones: its `<meta name="viewport">` sets
+/// `width=device-width` or an `initial-scale` of 1 or more.
+fn meta_viewport_mobile_optimized(dom: &DomTree) -> bool {
+    let content = dom.nodes().find_map(|id| {
+        (dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("meta"))
+            && dom.get_attribute(id, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case("viewport")))
+        .then(|| dom.get_attribute(id, "content").map(str::to_string))
+        .flatten()
+    });
+    let Some(content) = content else { return false };
+    content.split([',', ';']).any(|part| {
+        let Some((key, value)) = part.split_once('=') else { return false };
+        let value = value.trim().to_ascii_lowercase();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "width" => value == "device-width",
+            "initial-scale" => value.parse::<f32>().is_ok_and(|s| s >= 1.0),
+            _ => false,
+        }
+    })
 }
 
 pub fn meta_viewport_layout_width(dom: &DomTree, device_w: f32) -> Option<f32> {

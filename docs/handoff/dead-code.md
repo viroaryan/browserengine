@@ -1216,3 +1216,27 @@ What was fake or unused, and what it is now:
   paragraphs, not in scripts or hidden text, space between elements). Suite 4119 pass,
   1 known.
 - Screenshot: /mnt/project-files/browserengine-shots/round57-find-across-markup.png.
+
+## Round 58: pinch zoom and double-tap zoom (Jan 1)
+- **Unused:** `compositor::PinchZoomController` (focal-point pinch math, meta viewport
+  constraints, double-tap plan) was held by the engine and never driven; the app had no
+  pinch or double-tap handling at all, so a page could not be zoomed.
+- Engine: `render_scale()` is now the layout scale (`layout_scale()`: density times the
+  meta viewport zoom, which layout and `css_viewport` use) times the pinch zoom, so the
+  page is magnified without being laid out again; paint, hit tests, scroll limits,
+  selection handles and focus bounds follow it. `begin_pinch`/`update_pinch`/`end_pinch`
+  drive the controller (the point between the fingers stays under them; the engine's one
+  scroll offset is the visual viewport's place), `double_tap_zoom` uses its plan (fit the
+  block under the finger, at least a fifth of the screen wide; a second one zooms out),
+  `apply_pinch` repaints the whole frame. `update_page_zoom` sets the controller's limits
+  from the meta viewport (`user-scalable=no`, `maximum-scale`) and resets zoom for each
+  page. `double_tap_zooms`: not on pages made for phones (`width=device-width` or
+  `initial-scale>=1`), the app's own pages, or pages that forbid zoom, as in Chrome.
+- Kotlin: `NirvanaView` feeds a `ScaleGestureDetector` (single-finger gestures stand by
+  while pinching), `onDoubleTap` zooms; on pages where a double tap zooms, a tap clicks
+  on `onSingleTapConfirmed` (Chrome's delay), elsewhere at once as before; scroll deltas
+  divide by the pinch zoom.
+- Tests: `pinch_zoom_test.rs` (5). Suite 4125 pass, 1 known; Kotlin CI and aarch64
+  clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round58-zoom-before-after.png.
+- Left: zoom is not animated; pinch below 1x (zooming out past fit) is not offered.
