@@ -107,11 +107,27 @@
       if (g.console) console.error(e && e.stack ? e.stack : String(e));
     }
   }
-  function fire(target, event, phase, capture) {
+  // A shadow root is not a node of the native tree, so it keeps its listeners here: the
+  // same capture / at-target / bubble split and `once` rule as the native lists.
+  function shadowListeners(sr, type, capture) {
+    var all = sr.__srl && sr.__srl[type];
+    if (!all || !all.length) return [];
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      var l = all[i];
+      if (capture === true && !l.capture) continue;
+      if (capture === false && l.capture) continue;
+      out.push(l.fn);
+      if (l.once) { all.splice(i, 1); i--; }
+    }
+    return out;
+  }
+  function fire(target, event, phase, capture, retarget) {
     if (event._stopNow) return;
+    if (retarget !== undefined) { try { event.target = retarget; } catch (e) {} }
     event.currentTarget = target;
     event.eventPhase = phase;
-    var list = takeListeners(target, event.type, capture) || [];
+    var list = (target && target.__srl !== undefined ? shadowListeners(target, event.type, capture) : takeListeners(target, event.type, capture)) || [];
     for (var i = 0; i < list.length; i++) {
       callListener(list[i], target, event);
       if (event._stopNow) break;
@@ -132,33 +148,103 @@
     if (!event || typeof event.type !== 'string') throw new TypeError('dispatchEvent: parameter 1 is not of type Event');
     if (!('_stop' in event)) { event._stop = false; event._stopNow = false; }
     try { event.target = target; } catch (e) {}
-    var path = [];
+    var path = [], shadow = false;
     if (target === g) path = [g];
     else if (target === doc) path = [doc, g];
     else {
-      var n = target;
+      // The event path (DOM §4.9 "get the parent"): a node assigned to a slot goes on to
+      // its slot, a shadow root to its host, and a non-composed event that started in a
+      // shadow tree stops at that tree's root.
+      var n = target, rootOfTarget = null;
       while (n) {
         if (n === doc || n.nodeType === 9) { path.push(doc); break; }
         path.push(n);
-        n = n.parentNode;
+        if (n.nodeType === 11 && n.host && n.__srl !== undefined) {
+          shadow = true;
+          if (!event.composed) {
+            if (rootOfTarget === null) rootOfTarget = rootOf(target);
+            if (rootOfTarget === n) break;
+          }
+          n = n.host;
+          continue;
+        }
+        var p = n.parentNode;
+        if (p && p.__shadowRootObj && n.__inShadow !== p.__shadowRootObj) {
+          var slot = slotFor(n, p.__shadowRootObj);
+          if (slot) { shadow = true; p = slot; }
+        }
+        n = p;
       }
       if (path[path.length - 1] === doc) path.push(g);
     }
     event._path = path;
+    // Inside a shadow tree each listener sees the target retargeted to the node in its own
+    // tree (DOM §4.9 "retarget"): a listener on the host sees the host.
+    var targets = null;
+    if (shadow) {
+      targets = new Array(path.length);
+      for (var t = 0; t < path.length; t++) targets[t] = retargetFor(target, path[t]);
+    }
     // `window.event` is the event being dispatched, and what it was before afterwards.
     var prevWindowEvent = g.event;
     g.event = event;
     try {
-      for (var i = path.length - 1; i > 0 && !event._stop; i--) fire(path[i], event, 1, true);
-      if (!event._stop) fire(path[0], event, 2, undefined);
-      if (event.bubbles) for (var j = 1; j < path.length && !event._stop; j++) fire(path[j], event, 3, false);
+      for (var i = path.length - 1; i > 0 && !event._stop; i--) fire(path[i], event, targets && targets[i] === path[i] ? 2 : 1, true, targets ? targets[i] : undefined);
+      if (!event._stop) fire(path[0], event, 2, undefined, targets ? targets[0] : undefined);
+      if (event.bubbles) {
+        for (var j = 1; j < path.length && !event._stop; j++) {
+          // A shadow host is where the event is "at target" for its own listeners.
+          var atHost = targets && targets[j] === path[j];
+          fire(path[j], event, atHost ? 2 : 3, false, targets ? targets[j] : undefined);
+        }
+      } else if (targets) {
+        // A non-bubbling event still reaches the hosts it was retargeted to (DOM §2.9).
+        for (var k = 1; k < path.length && !event._stop; k++) if (targets[k] === path[k]) fire(path[k], event, 2, false, targets[k]);
+      }
     } finally {
       g.event = prevWindowEvent;
     }
+    // A target inside a shadow tree is not handed out after the dispatch.
+    if (shadow && targets[targets.length - 1] !== target) { try { event.target = targets[targets.length - 1]; } catch (e) {} }
     event.eventPhase = 0;
     event.currentTarget = null;
     return !event.defaultPrevented;
   }
+  function rootOf(n) { while (n.parentNode) n = n.parentNode; return n; }
+  // Whether `a` is a shadow-including inclusive ancestor of `b`.
+  function shadowIncludingContains(a, b) {
+    while (b) {
+      if (b === a) return true;
+      var p = b.parentNode;
+      if (!p && b.nodeType === 11 && b.host) p = b.host;
+      b = p;
+    }
+    return false;
+  }
+  function retargetFor(a, b) {
+    if (b === g) b = doc;
+    for (;;) {
+      var r = rootOf(a);
+      if (!(r.nodeType === 11 && r.host) || shadowIncludingContains(r, b)) return a;
+      a = r.host;
+    }
+  }
+  function findSlot(node, name) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node.tagName === 'SLOT' && (node.getAttribute('name') || '') === name) return node;
+    var kids = node.childNodes || [];
+    for (var i = 0; i < kids.length; i++) { var hit = findSlot(kids[i], name); if (hit) return hit; }
+    return null;
+  }
+  // The slot a light child of a shadow host is assigned to, in either shadow-root mode.
+  function slotFor(n, sr) {
+    var name = n.nodeType === 1 ? (n.getAttribute('slot') || '') : (n.nodeType === 3 ? '' : null);
+    if (name === null) return null;
+    var top = sr.childNodes || [];
+    for (var i = 0; i < top.length; i++) { var hit = findSlot(top[i], name); if (hit) return hit; }
+    return null;
+  }
+  g.__nirvanaDispatchPath = dispatch;
 
   // ---- Constructor hierarchy ------------------------------------------------------------
   var EventTarget = ctor('EventTarget');
@@ -1127,8 +1213,27 @@
       queueSlotChange();
     });
     srMethod('hasChildNodes', function () { return shadowKids().length > 0; });
-    ['querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'contains',
-     'addEventListener', 'removeEventListener', 'dispatchEvent'].forEach(function (m) {
+    // Listeners on the shadow root are its own: they run when an event passes through the
+    // root, with the target already retargeted for that tree.
+    Object.defineProperty(sr, '__srl', { value: {}, configurable: true });
+    srMethod('addEventListener', function (type, fn, opts) {
+      if (!fn) return;
+      var capture = opts === true || !!(opts && typeof opts === 'object' && opts.capture);
+      var l = sr.__srl[type] = sr.__srl[type] || [];
+      for (var i = 0; i < l.length; i++) if (l[i].fn === fn && l[i].capture === capture) return;
+      l.push({ fn: fn, capture: capture, once: !!(opts && typeof opts === 'object' && opts.once) });
+      if (opts && typeof opts === 'object' && opts.signal && typeof opts.signal.addEventListener === 'function') {
+        if (opts.signal.aborted) { l.pop(); return; }
+        opts.signal.addEventListener('abort', function () { sr.removeEventListener(type, fn, capture); });
+      }
+    });
+    srMethod('removeEventListener', function (type, fn, opts) {
+      var capture = opts === true || !!(opts && typeof opts === 'object' && opts.capture);
+      var l = sr.__srl[type]; if (!l) return;
+      for (var i = 0; i < l.length; i++) if (l[i].fn === fn && l[i].capture === capture) { l.splice(i, 1); return; }
+    });
+    srMethod('dispatchEvent', function (event) { return dispatch(sr, event); });
+    ['querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'contains'].forEach(function (m) {
       // defineProperty, not assignment: a page polyfill may have made the inherited
       // DocumentFragment.prototype method non-writable, which would silently drop `sr[m] = f`.
       srMethod(m, function () { return host[m].apply(host, arguments); });

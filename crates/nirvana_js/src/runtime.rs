@@ -1233,13 +1233,18 @@ impl JsRuntime {
 
         // Ancestors from target up to root (excluding Document root node)
         let mut ancestors = Vec::new();
+        // A path through a shadow tree (the target in one, or under a shadow host) needs
+        // shadow roots, slots and retargeting, which the DOM prelude's dispatch handles.
+        let mut through_shadow;
         {
             let dom = handle.dom.borrow();
+            through_shadow = dom.is_shadow_node(target_node);
             let mut curr = dom.parent(target_node);
             while let Some(node_id) = curr {
                 if dom.node_type(node_id) != Some(nirvana_dom::NodeType::Document) {
                     ancestors.push(node_id);
                 }
+                through_shadow = through_shadow || dom.is_shadow_host(node_id);
                 curr = dom.parent(node_id);
             }
         }
@@ -1258,6 +1263,8 @@ impl JsRuntime {
             ("defaultPrevented", Value::Bool(false)),
             ("eventPhase", Value::Number(0.0)),
             ("isTrusted", Value::Bool(true)),
+            // UI events cross shadow boundaries; `change`, `load` and the like do not.
+            ("composed", Value::Bool(is_composed_event(event_type))),
             ("timeStamp", Value::Number(event_epoch().elapsed().as_secs_f64() * 1000.0)),
         ];
         if let Some(p) = pointer {
@@ -1336,14 +1343,18 @@ impl JsRuntime {
         let Value::Object(ev) = event else { return Ok(true) };
         {
             let s = stopped.clone();
-            self.vm.define_host_fn(ev, "stopPropagation", 0, move |_, _, _, _| {
+            // `_stop` / `_stopNow` are the flags the DOM prelude's dispatch reads.
+            self.vm.define_host_fn(ev, "stopPropagation", 0, move |vm, this, _, _| {
                 s.set(true);
+                set(vm, &this, "_stop", Value::Bool(true));
                 Ok(Value::Undefined)
             });
             let (s, sn) = (stopped.clone(), stopped_now.clone());
-            self.vm.define_host_fn(ev, "stopImmediatePropagation", 0, move |_, _, _, _| {
+            self.vm.define_host_fn(ev, "stopImmediatePropagation", 0, move |vm, this, _, _| {
                 s.set(true);
                 sn.set(true);
+                set(vm, &this, "_stop", Value::Bool(true));
+                set(vm, &this, "_stopNow", Value::Bool(true));
                 Ok(Value::Undefined)
             });
             let p = prevented.clone();
@@ -1426,6 +1437,28 @@ impl JsRuntime {
         let prev_window_event = crate::host::global_get(&mut self.vm, "event");
         let _pin_prev = self.roots.pin(prev_window_event.as_object());
         crate::host::global_set(&mut self.vm, "event", event.clone());
+        let shadow_dispatch = if through_shadow {
+            let f = crate::host::global_get(&mut self.vm, "__nirvanaDispatchPath");
+            self.vm.is_callable(&f).then_some(f)
+        } else {
+            None
+        };
+        if let Some(f) = shadow_dispatch {
+            set(&mut self.vm, &event, "_stop", Value::Bool(false));
+            set(&mut self.vm, &event, "_stopNow", Value::Bool(false));
+            let _pin_f = self.roots.pin(f.as_object());
+            let r = self.call_host(&f, Value::Undefined, &[target_val.clone(), event.clone()]);
+            crate::host::global_set(&mut self.vm, "event", prev_window_event);
+            if matches!(r, Ok(Value::Bool(false))) {
+                prevented.set(true);
+            }
+            if let Value::Bool(true) = get(&mut self.vm, &event, "defaultPrevented") {
+                prevented.set(true);
+            }
+            self.flush_microtasks();
+            self.vm.gc_if_needed();
+            return Ok(!prevented.get());
+        }
         let phases = (|| -> Result<(), String> {
         // Phase 1: Capture (Window -> Document -> top-down ancestors)
         fire(self, EventTargetId::Window, 1, Some(true), false)?;
@@ -1636,4 +1669,16 @@ fn body_window_handler_code(dom: &nirvana_dom::DomTree, attr: &str) -> Option<St
         .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("frameset")))?;
     let code = dom.get_attribute(body, attr)?.trim();
     (!code.is_empty()).then(|| code.to_string())
+}
+
+/// Whether an event the engine delivers is composed (UI Events; HTML): pointer, mouse,
+/// touch, key, focus, wheel and input events cross shadow-root boundaries.
+fn is_composed_event(event_type: &str) -> bool {
+    event_type.starts_with("pointer")
+        || event_type.starts_with("mouse")
+        || event_type.starts_with("touch")
+        || event_type.starts_with("key")
+        || event_type.starts_with("focus")
+        || event_type.starts_with("composition")
+        || matches!(event_type, "click" | "dblclick" | "auxclick" | "contextmenu" | "wheel" | "blur" | "input" | "beforeinput")
 }

@@ -17,6 +17,27 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 57 (Jan 1 2027): events through shadow trees
+
+- dom_prelude.js `dispatch` builds the DOM §4.9 event path through shadow trees: a
+  shadow root goes on to its host, a slotted node goes through its slot, and a
+  non-composed event that started in a shadow tree stops at that tree's root. Each
+  listener sees `event.target` retargeted to its own tree (a listener on the host sees
+  the host, at AT_TARGET). Before, the path ended at the shadow root, so a click on a
+  button inside any web component (Shoelace, Lit, YouTube's Polymer) never reached the
+  host or the document.
+- Shadow roots keep their own listeners (`sr.__srl`, with capture / once / signal);
+  they used to be forwarded to the host, so they ran at the wrong time or not at all.
+- runtime.rs `dispatch_event_impl`: a tap or key event whose path crosses a shadow
+  host or starts in a shadow tree is handed to the prelude's dispatch
+  (`__nirvanaDispatchPath`); native events get `composed` (UI events true; change,
+  load and the like false), and the native stopPropagation sets the prelude's flags.
+- Not done: composedPath() still lists nodes inside closed shadow trees.
+- New pages, all pass: Shoelace, Bootstrap 5 (dropdown, modal, collapse, tooltip),
+  Floating UI, Socket.IO (websocket transport, acks).
+
+Tests: `nirvana_js/tests/shadow_events_test.rs`.
+
 ## Round 56 (Jan 1 2027): SVG geometry, IndexedDB schema, XHR on blob: URLs
 
 - New `nirvana_js/src/dom/svg_prelude.js` (after the XPath prelude): getBBox,
