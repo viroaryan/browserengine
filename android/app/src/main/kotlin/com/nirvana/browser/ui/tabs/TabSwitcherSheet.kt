@@ -32,6 +32,9 @@ object TabSwitcherSheet {
 
         /** Reopen closed tab was tapped. */
         fun onReopenClosed() {}
+
+        /** Close all was confirmed for the normal ([isIncognito] false) or private side. */
+        fun onCloseAll(isIncognito: Boolean) {}
     }
 
     fun show(
@@ -165,6 +168,28 @@ object TabSwitcherSheet {
             newTab.contentDescription = newTabLabel.text
             grid.removeAllViews()
             val shown = tabs.withIndex().filter { it.value.isIncognito == showPrivate }
+            // Close all, with a second tap to confirm so one stray tap can't lose every tab.
+            f.action.visibility = if (shown.size >= 2) View.VISIBLE else View.GONE
+            f.action.text = "Close all"
+            f.action.setTextColor(palette.accentColor)
+            var armed = false
+            val disarm = Runnable {
+                armed = false
+                f.action.text = "Close all"
+                f.action.setTextColor(palette.accentColor)
+            }
+            f.action.setOnClickListener {
+                if (!armed) {
+                    armed = true
+                    f.action.text = "Close ${shown.size}?"
+                    f.action.setTextColor(palette.dangerColor)
+                    f.action.postDelayed(disarm, 3000)
+                } else {
+                    f.action.removeCallbacks(disarm)
+                    f.dialog.dismiss()
+                    callbacks.onCloseAll(showPrivate)
+                }
+            }
             if (shown.isEmpty()) {
                 grid.addView(Ui.text(activity, TextRole.SUPPORTING, palette.secondaryText,
                     if (showPrivate) "No private tabs open. History, cookies and site data from a private tab are forgotten when you close it."

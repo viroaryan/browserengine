@@ -2257,6 +2257,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Closes every normal or every private tab; normal ones can still come back one by one. */
+    private fun closeAllTabs(isIncognito: Boolean) {
+        val count = tabs.count { it.isIncognito == isIncognito }
+        if (count == 0) return
+        for (i in tabs.indices.reversed()) {
+            if (i in tabs.indices && tabs[i].isIncognito == isIncognito) closeTabAt(i)
+        }
+        // Closing the last tab leaves a fresh one; with private tabs gone, land on a normal tab.
+        if (isIncognito && currentTab().isIncognito) {
+            val normal = tabs.indexOfFirst { !it.isIncognito }
+            if (normal >= 0) switchToTab(normal)
+        }
+        if (isIncognito) notice(if (count == 1) "Private tab closed" else "$count private tabs closed, their data is gone")
+        else notice(if (count == 1) "1 tab closed" else "$count tabs closed",
+            actionLabel = if (closedTabs.isNotEmpty()) "Reopen one" else null) { reopenClosedTab() }
+    }
+
     private fun closeActiveTab() {
         closeTabAt(activeTabIndex)
     }
@@ -2276,6 +2293,7 @@ class MainActivity : AppCompatActivity() {
                     if (tabs.size > 1) showTabsSheet()
                 }
                 override fun onReopenClosed() = reopenClosedTab()
+                override fun onCloseAll(isIncognito: Boolean) = closeAllTabs(isIncognito)
             },
             closedTitle = closedTabs.firstOrNull()?.let { it.title.ifBlank { SiteIcons.hostOf(it.url) ?: it.url } }
         )
