@@ -13,8 +13,12 @@ use nirvana_url::Url;
 
 use crate::net::NetBridge;
 
-/// Maximum distinct ES modules fetched per document realm to bound large SPA graphs.
-pub const MAX_MODULES_PER_PAGE: usize = 96;
+/// Maximum distinct ES modules fetched per document, only as a guard against a page that
+/// imports endlessly many new URLs. Real sites are far below it but far above the old
+/// cap of 96: GitHub's Issues page alone loads over 130 module chunks, and past 96 every
+/// `import()` failed ("Loading chunk … failed after 3 retries") and the page stayed
+/// empty. Each module is fetched once; the heap limit still bounds what they build.
+pub const MAX_MODULES_PER_PAGE: usize = 4096;
 
 /// Parsed `<script type="importmap">` specifier mappings.
 #[derive(Debug, Default, Clone)]

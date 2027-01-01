@@ -60,7 +60,7 @@ fn main() {
             .js_logs()
             .into_iter()
             .filter(|l| l.starts_with("[Error]"))
-            .map(|l| l.chars().take(200).collect())
+            .map(|l| l.chars().take(std::env::var("NIRVANA_PROBE_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(200)).collect())
             .collect();
         println!("site {target} load_ms={load_ms} errors={} png={png}", errors.len());
         if let Err(e) = load {

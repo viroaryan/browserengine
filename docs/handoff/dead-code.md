@@ -1356,3 +1356,24 @@ What was fake or unused, and what it is now:
 - For other threads: `cargo run -p nirvana_android --example js_errors_probe -- <out>
   <url>` now opens live sites from this sandbox (only hosts the network settings allow).
 - Left: WebSocket connections (`ws.rs`) do not use the proxy yet; PAC files are not read.
+
+## Round 64: big module apps load all their chunks (Jan 1)
+- **Forced-in limit:** `module_loader::MAX_MODULES_PER_PAGE` was 96. Past it every
+  `import()` failed with "Module load limit reached for this document"; GitHub's Issues
+  and Pull requests pages load over 130 module chunks, so live in this sandbox
+  (release build, Jan 1) `rust-lang/rust/issues` logged six "Loading chunk … failed
+  after 3 retries" and the parts of the page those chunks run (the tab overflow menu,
+  filter menus) stayed dead. Now 4096, only as a guard against a page importing
+  endlessly many new URLs; each URL is still fetched once and the heap limit bounds the
+  rest. Live re-check: no chunk failures on either page.
+- Test: `many_modules_test.rs` (300 dynamic imports; fails at chunk 96 on the old cap).
+  Suite 4162 pass, 1 known; clippy clean.
+- Screenshot: /mnt/project-files/browserengine-shots/round64-github-module-chunks.png.
+- Probe: `js_errors_probe` takes `NIRVANA_PROBE_CHARS` (default 200) to print longer
+  errors with their stacks.
+- Also looked at (no change): GitHub's `ghcc-consent` element logging `u.l is not a
+  function` appears only in the debug build (script time limits are hit 10-30x sooner
+  there); with all of GitHub's real modules loaded as classic scripts it works, and the
+  release build does not log it. Still open for the JS/GitHub threads: `Cannot read
+  properties of null (reading 'classList')` at core-….js 3:26747 on every GitHub page,
+  and "script terminated: it ran too long" on Issues pages in release.
