@@ -61,7 +61,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleRelease -PnirvanaEngine=prebuilt --no-daemon
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk "../out/nirvana-$(git rev-parse --short HEAD).apk"
           ls -la ../out
@@ -111,7 +111,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease -PnirvanaAbis=x86_64 --no-daemon
+          ./gradlew :app:assembleRelease -PnirvanaAbis=x86_64 -PnirvanaEngine=prebuilt --no-daemon
 
       - name: Enable KVM
         run: |

@@ -2507,3 +2507,19 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetch
             .unwrap_or(std::ptr::null_mut())
     }
 }
+
+/// The engine's build identity, `"<commit> · built <time>"`, baked in by `build.rs`.
+///
+/// The app shows it in Settings → About next to its own commit, so a stale
+/// `libnirvana_engine.so` (older than the app around it) is visible at a glance.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_EngineInfoKt_nativeEngineBuildId(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let id = concat!(env!("NIRVANA_ENGINE_GIT"), " · built ", env!("NIRVANA_ENGINE_BUILT"));
+    match env.new_string(id) {
+        Ok(js) => js.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}

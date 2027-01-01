@@ -570,9 +570,24 @@ class SettingsActivity : AppCompatActivity() {
         val info = packageManager.getPackageInfo(packageName, 0)
         @Suppress("DEPRECATION")
         val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        "Version ${info.versionName} (build $code)\n${BuildConfig.GIT_HASH} · built ${BuildConfig.BUILD_TIME}"
+        "Version ${info.versionName} (build $code)\n${BuildConfig.GIT_HASH} · built ${BuildConfig.BUILD_TIME}\n${engineLabel()}"
     } catch (_: Exception) {
-        "Version ${BuildConfig.GIT_HASH}"
+        "Version ${BuildConfig.GIT_HASH}\n${engineLabel()}"
+    }
+
+    /**
+     * The engine library's own commit. The app and the engine are built separately, so an
+     * APK can carry an old `libnirvana_engine.so`: this line says so instead of hiding it.
+     */
+    private fun engineLabel(): String = when (val e = com.nirvana.browser.engine.EngineInfo.state()) {
+        is com.nirvana.browser.engine.EngineInfo.State.Built ->
+            if (com.nirvana.browser.engine.EngineInfo.sameCommit(e.commit, BuildConfig.GIT_HASH)) {
+                "Engine ${e.id}"
+            } else {
+                "Engine ${e.id} (older than the app, rebuild it)"
+            }
+        com.nirvana.browser.engine.EngineInfo.State.Old -> "Engine: an old build from before Jan 2027, rebuild it"
+        com.nirvana.browser.engine.EngineInfo.State.Missing -> "Engine: not in this APK"
     }
 
     // ---- search filter --------------------------------------------------------------------

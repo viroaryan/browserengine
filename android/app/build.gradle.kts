@@ -24,6 +24,58 @@ val gitPatch: Int = if (!gitDirty || commitTime == 0L) 0
     else ((System.currentTimeMillis() / 1000 - commitTime) / 60).coerceIn(1, 9999).toInt()
 val buildStamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
+// Phones are arm64. `-PnirvanaAbis=x86_64` builds for the x86_64 emulator (the CI
+// screenshot job), `-PnirvanaAbis=arm64-v8a,x86_64` for both.
+val engineAbis: List<String> = (findProperty("nirvanaAbis") as String?)
+    ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+    ?: listOf("arm64-v8a")
+
+// ---- The engine library ----------------------------------------------------------------
+// Every APK build (Android Studio's Build APK, assembleDebug, assembleRelease) first rebuilds
+// libnirvana_engine.so from the Rust sources of this checkout with cargo-ndk, into
+// src/main/jniLibs. Before, only scripts/build_android.* refreshed that library, so a plain
+// Gradle build quietly packaged whatever old engine was left there and no engine change
+// ever reached the phone. Cargo only rebuilds what changed, so an unchanged engine costs
+// seconds. The engine is always built optimised (release); a debug engine is far too slow.
+//
+// -PnirvanaEngine=prebuilt packages src/main/jniLibs as it is (CI builds the library itself).
+val engineMode: String = (findProperty("nirvanaEngine") as String?) ?: "build"
+val repoRoot: File = rootDir.parentFile
+val jniLibsDir: File = file("src/main/jniLibs")
+
+val buildEngine by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds libnirvana_engine.so from the Rust sources into src/main/jniLibs."
+    onlyIf { engineMode != "prebuilt" }
+    workingDir = repoRoot
+    val cmd = mutableListOf("cargo", "ndk")
+    for (abi in engineAbis) cmd += listOf("-t", abi)
+    cmd += listOf("-o", jniLibsDir.absolutePath, "build", "--release", "-p", "nirvana_android", "--lib")
+    commandLine(cmd)
+    outputs.upToDateWhen { false }
+    doFirst {
+        val found = try {
+            ProcessBuilder("cargo", "ndk", "--version").redirectErrorStream(true).start().waitFor() == 0
+        } catch (_: Exception) {
+            false
+        }
+        if (!found) {
+            throw GradleException(
+                "The APK needs the engine library, built from the Rust sources with cargo-ndk, " +
+                    "and cargo-ndk wasn't found. Install Rust (rustup), then run " +
+                    "`rustup target add aarch64-linux-android` and `cargo install cargo-ndk`, and set " +
+                    "ANDROID_NDK_HOME to your NDK. To package the library already in " +
+                    "src/main/jniLibs instead, build with -PnirvanaEngine=prebuilt."
+            )
+        }
+    }
+}
+
+// Only APK packaging needs the library; Kotlin compiles, unit tests and lint don't wait for it.
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders") && !name.contains("Test")) dependsOn(buildEngine)
+}
+
 android {
     namespace = "com.nirvana.browser"
     compileSdk = 37
@@ -39,12 +91,7 @@ android {
         buildConfigField("String", "BUILD_TIME", "\"$buildStamp\"")
 
         ndk {
-            // Phones are arm64. `-PnirvanaAbis=x86_64` builds for the x86_64 emulator
-            // (the CI screenshot job).
-            val abis = (project.findProperty("nirvanaAbis") as String?)
-                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-                ?: listOf("arm64-v8a")
-            abiFilters.addAll(abis)
+            abiFilters.addAll(engineAbis)
         }
     }
 
