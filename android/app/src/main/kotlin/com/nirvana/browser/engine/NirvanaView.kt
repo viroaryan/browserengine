@@ -944,6 +944,12 @@ class NirvanaView @JvmOverloads constructor(
                         onAppLinkListener?.invoke(resolved)
                         return true
                     }
+                    // `target="_blank"` opens the link in a new tab, as in other browsers.
+                    val newTab = onNewTabListener
+                    if (hit.newTab && newTab != null) {
+                        newTab.invoke(resolved)
+                        return true
+                    }
                     val listener = onLinkClickListener
                     if (listener != null) {
                         listener.invoke(resolved)

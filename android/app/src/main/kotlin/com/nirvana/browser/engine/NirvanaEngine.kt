@@ -9,7 +9,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class HitTarget(
     val tag: String,
     val href: String?,
-    val text: String?
+    val text: String?,
+    /** The link opens in a new tab (`target="_blank"` or a named target). */
+    val newTab: Boolean = false,
 )
 
 /**
@@ -824,16 +826,17 @@ class NirvanaEngine internal constructor(
     }
 
     private fun parseHitTargetJson(json: String): HitTarget? {
-        val tagMatch = Regex("\"tag\"\\s*:\\s*\"([^\"]*)\"").find(json) ?: return null
-        val tag = tagMatch.groupValues[1]
-
-        val hrefMatch = Regex("\"href\"\\s*:\\s*(?:\"([^\"]*)\"|null)").find(json)
-        val href = hrefMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
-
-        val textMatch = Regex("\"text\"\\s*:\\s*(?:\"([^\"]*)\"|null)").find(json)
-        val text = textMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
-
-        return HitTarget(tag, href, text)
+        // A real JSON parse: a link or a caption with a quote or a backslash in it reads
+        // back as written.
+        val o = try {
+            org.json.JSONObject(json)
+        } catch (_: org.json.JSONException) {
+            return null
+        }
+        val tag = o.optString("tag").takeIf { it.isNotEmpty() } ?: return null
+        val href = if (o.isNull("href")) null else o.optString("href").takeIf { it.isNotEmpty() }
+        val text = if (o.isNull("text")) null else o.optString("text").takeIf { it.isNotEmpty() }
+        return HitTarget(tag, href, text, o.optBoolean("new_tab"))
     }
 
     @Synchronized

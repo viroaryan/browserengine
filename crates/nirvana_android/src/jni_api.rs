@@ -722,18 +722,25 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHandl
     y: jfloat,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let json = match with_engine_mut(engine_ptr, |engine| engine.handle_click(x, y)).flatten() {
-            Some(hit) => {
+        let clicked = with_engine_mut(engine_ptr, |engine| {
+            engine.handle_click(x, y).map(|hit| {
+                let new_tab = hit.href.is_some() && engine.link_opens_new_tab(hit.node_id);
+                (hit, new_tab)
+            })
+        });
+        let json = match clicked.flatten() {
+            Some((hit, new_tab)) => {
                 let tag = escape_json(&hit.tag);
                 let href = hit.href.as_deref().map(escape_json);
                 let text = hit.text.as_deref().map(escape_json);
                 format!(
-                    r#"{{"tag":"{}","href":{},"text":{}}}"#,
+                    r#"{{"tag":"{}","href":{},"text":{},"new_tab":{}}}"#,
                     tag,
                     href.map(|h| format!("\"{}\"", h))
                         .unwrap_or_else(|| "null".to_string()),
                     text.map(|t| format!("\"{}\"", t))
                         .unwrap_or_else(|| "null".to_string()),
+                    new_tab,
                 )
             }
             None => String::new(),
@@ -2248,6 +2255,8 @@ fn escape_json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            // Any other control character would make the JSON invalid.
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
