@@ -42,6 +42,9 @@ object ReaderStyle {
             blockquote { border-left: 3px solid $accent; margin: 20px 0; padding: 2px 0 2px 16px; color: $sub; }
             hr { border: 0; border-top: 1px solid $rule; margin: 28px 0; }
             li { margin-top: 6px; margin-bottom: 6px; }
+            figcaption { font-family: sans-serif; font-size: 14px !important; color: $sub !important; margin-top: 2px; }
+            .reader-byline { font-family: sans-serif; font-size: 14px !important; color: $sub !important; margin-top: -10px !important; margin-bottom: 18px !important; }
+            pre { font-size: 14px; overflow-x: auto; padding: 12px; border-radius: 10px; background-color: $soft; }
             .reader-badge { display: inline-block; font-family: sans-serif; font-size: 12px !important; font-weight: 600 !important;
                             color: $accent !important; background-color: $soft; padding: 6px 12px; border-radius: 14px;
                             margin-bottom: 14px !important; letter-spacing: 0.02em; }

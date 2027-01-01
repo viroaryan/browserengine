@@ -803,7 +803,7 @@ fn serialize_reader_node(
             }
             if tag == "img" {
                 if cfg.keep_images
-                    && let Some(src) = el.get_attribute("src")
+                    && let Some(src) = reader_image_src(el)
                     && is_safe_url(src)
                 {
                     let alt = el.get_attribute("alt").unwrap_or("").trim();
@@ -901,6 +901,27 @@ fn serialize_reader_node(
             }
         }
     }
+}
+
+/// The picture an `<img>` shows once loaded: sites that load pictures lazily keep the
+/// real address in `data-src` (or `data-lazy-src`, `data-original`) and a placeholder in
+/// `src`; otherwise `src`, else the first `srcset` candidate.
+fn reader_image_src(el: &ElementData) -> Option<&str> {
+    for lazy in ["data-src", "data-lazy-src", "data-original"] {
+        if let Some(v) = el.get_attribute(lazy).map(str::trim).filter(|v| !v.is_empty()) {
+            return Some(v);
+        }
+    }
+    if let Some(src) = el.get_attribute("src").map(str::trim).filter(|v| !v.is_empty())
+        && !src.to_ascii_lowercase().starts_with("data:image/gif")
+    {
+        return Some(src);
+    }
+    el.get_attribute("srcset")
+        .or_else(|| el.get_attribute("data-srcset"))
+        .and_then(|set| set.split(',').next())
+        .and_then(|first| first.split_whitespace().next())
+        .filter(|v| !v.is_empty())
 }
 
 fn is_safe_url(url: &str) -> bool {
