@@ -74,8 +74,14 @@ clear_system_dialog() {
 import sys, re
 t = [x for x in re.findall(r" text=\"([^\"]+)\"", sys.stdin.read()) if x not in ("Wait", "Close app", "OK")]
 print(" / ".join(t[:3]))')
+        # Another app that isn't responding is closed; for Nirvana itself, wait for it.
+        local close
+        case "$what" in
+            *Nirvana*) ;;
+            *) if close=$(echo "$xml" | find_node text "Close app"); then xy="$close"; fi ;;
+        esac
         adb shell input tap $xy
-        log "dismissed a system dialog (Wait): $what"
+        log "dismissed a system dialog ($([ -n "${close:-}" ] && echo "Close app" || echo Wait)): $what"
         sleep 2
         return 0
     fi
@@ -119,6 +125,12 @@ tap_scrolling() {
 }
 
 back() { adb shell input keyevent KEYCODE_BACK; sleep 1; }
+
+# On the CI emulator only: its Pixel Launcher often stops responding after a cold boot and its
+# dialog covers the app. The launcher isn't needed for these shots. (Never done on a phone.)
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    adb shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/null 2>&1 && log "emulator launcher disabled"
+fi
 
 adb install -r -g "$APK" || { log "install failed"; exit 1; }
 adb shell pm clear "$PKG" >/dev/null 2>&1
