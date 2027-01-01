@@ -29,3 +29,11 @@ fn gif_frame_larger_than_the_pixel_cap_is_rejected() {
     let bytes = std::fs::read(format!("{DIR}/gif_huge_frame.gif")).unwrap();
     assert!(nirvana_gfx::image::decode_image_with_animation(&bytes).is_err());
 }
+
+#[test]
+fn lossy_webp_with_huge_coefficients_decodes_without_overflow() {
+    // Damaged token data gave dequantised coefficients past 16 bits, which overflowed the
+    // inverse transform's multiplies (a panic with overflow checks on).
+    let bytes = std::fs::read(format!("{DIR}/webp_vp8_huge_coeffs.webp")).unwrap();
+    let _ = nirvana_gfx::image::decode_image_with_animation(&bytes);
+}

@@ -12,19 +12,23 @@ fn err(msg: &str) -> CodecError {
     CodecError::new(msg)
 }
 
-/// Boolean entropy decoder.
+/// Boolean entropy decoder. It keeps up to 56 bits of input in `value` and refills
+/// seven bytes at a time (libwebp's layout), so most bits cost no memory read. Past the
+/// end of the data it reads zero bytes, as the byte-at-a-time version did.
 struct BoolDecoder<'a> {
     data: &'a [u8],
     pos: usize,
-    value: u32,
+    value: u64,
+    /// Bits of `value` below the 8-bit window; negative means refill first.
+    bits: i32,
+    /// The range minus one.
     range: u32,
-    bit_count: i32,
 }
 
 impl<'a> BoolDecoder<'a> {
     fn new(data: &'a [u8]) -> Self {
-        let mut d = Self { data, pos: 0, value: 0, range: 255, bit_count: 0 };
-        d.value = (u32::from(d.byte()) << 8) | u32::from(d.byte());
+        let mut d = Self { data, pos: 0, value: 0, bits: -8, range: 254 };
+        d.refill();
         d
     }
 
@@ -36,28 +40,37 @@ impl<'a> BoolDecoder<'a> {
     }
 
     #[inline]
-    fn bool(&mut self, prob: u8) -> bool {
-        let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
-        let big = split << 8;
-        let bit = if self.value >= big {
-            self.range -= split;
-            self.value -= big;
-            true
+    fn refill(&mut self) {
+        if let Some(&chunk) = self.data.get(self.pos..).and_then(|rest| rest.first_chunk::<8>()) {
+            self.value = (self.value << 56) | (u64::from_be_bytes(chunk) >> 8);
+            self.pos += 7;
+            self.bits += 56;
         } else {
-            self.range = split;
-            false
-        };
-        if self.range < 128 {
-            let shift = self.range.leading_zeros() as i32 - 24;
-            self.range <<= shift;
-            self.value <<= shift;
-            self.bit_count += shift;
-            if self.bit_count >= 8 {
-                self.bit_count -= 8;
-                let b = u32::from(self.byte());
-                self.value |= b << self.bit_count;
-            }
+            let b = self.byte();
+            self.value = (self.value << 8) | u64::from(b);
+            self.bits += 8;
         }
+    }
+
+    #[inline]
+    fn bool(&mut self, prob: u8) -> bool {
+        if self.bits < 0 {
+            self.refill();
+        }
+        let pos = self.bits as u32;
+        let split = (self.range * u32::from(prob)) >> 8;
+        let bit = (self.value >> pos) as u32 > split;
+        let mut range = if bit {
+            self.value -= u64::from(split + 1) << pos;
+            self.range - split
+        } else {
+            split + 1
+        };
+        // Normalise the range back to 128..=255.
+        let shift = range.leading_zeros().saturating_sub(24);
+        range <<= shift;
+        self.bits -= shift as i32;
+        self.range = range - 1;
         bit
     }
 
@@ -85,7 +98,9 @@ impl<'a> BoolDecoder<'a> {
 
     /// Whether reading ran well past the data (corrupt or truncated partition).
     fn overrun(&self) -> bool {
-        self.pos > self.data.len() + 8
+        // Bytes consumed so far, counting the ones still buffered as unread.
+        let consumed = self.pos as i64 + 1 - (i64::from(self.bits) + 7).div_euclid(8);
+        consumed > self.data.len() as i64 + 8
     }
 }
 
@@ -122,6 +137,8 @@ const CAT5: [u8; 5] = [180, 157, 141, 134, 130];
 const CAT6: [u8; 11] = [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129];
 
 type Probs = [[[u8; 11]; 3]; 8];
+/// Token probabilities per coefficient position 0..=16 (position 16 is a sentinel).
+type PosProbs = [[[u8; 11]; 3]; 17];
 
 fn read_tree(d: &mut BoolDecoder, tree: &[i8], probs: &[u8]) -> u8 {
     let mut i = 0usize;
@@ -290,6 +307,8 @@ pub fn decode(data: &[u8], max_pixels: usize) -> Result<Frame, CodecError> {
             }
         }
     }
+    // The same tables laid out by coefficient position (band lookup done once here).
+    let probs: [PosProbs; 4] = std::array::from_fn(|t| std::array::from_fn(|n| probs[t][BANDS[n]]));
     let skip_prob = if d.flag() { Some(d.literal(8) as u8) } else { None };
 
     // Filter strengths per segment and per (not B_PRED, B_PRED).
@@ -419,7 +438,7 @@ pub fn decode(data: &[u8], max_pixels: usize) -> Result<Frame, CodecError> {
                     let mut out = [0i32; 16];
                     inverse_wht(&dc, &mut out);
                     for (b, v) in out.iter().enumerate() {
-                        coeffs[b * 16] = *v;
+                        coeffs[b * 16] = (*v).clamp(-32768, 32767);
                     }
                     first = 1;
                     ytype = 0;
@@ -486,9 +505,13 @@ pub fn decode(data: &[u8], max_pixels: usize) -> Result<Frame, CodecError> {
 }
 
 /// Decodes one block's tokens; returns the position after the last token read.
-fn get_coeffs(br: &mut BoolDecoder, probs: &Probs, ctx: usize, dq: [i32; 2], first: usize, out: &mut [i32]) -> usize {
-    let mut n = first;
-    let mut p = &probs[BANDS[n]][ctx];
+fn get_coeffs(br: &mut BoolDecoder, probs: &PosProbs, ctx: usize, dq: [i32; 2], first: usize, out: &mut [i32]) -> usize {
+    let out: &mut [i32; 16] = match out.first_chunk_mut() {
+        Some(o) => o,
+        None => return first,
+    };
+    let mut n = first.min(16);
+    let mut p = &probs[n][ctx];
     while n < 16 {
         if !br.bool(p[0]) {
             return n;
@@ -498,10 +521,10 @@ fn get_coeffs(br: &mut BoolDecoder, probs: &Probs, ctx: usize, dq: [i32; 2], fir
             if n == 16 {
                 return 16;
             }
-            p = &probs[BANDS[n]][0];
+            p = &probs[n][0];
         }
         let v;
-        let next = &probs[BANDS[n + 1]];
+        let next = &probs[n + 1];
         if !br.bool(p[2]) {
             v = 1;
             p = &next[1];
@@ -510,7 +533,9 @@ fn get_coeffs(br: &mut BoolDecoder, probs: &Probs, ctx: usize, dq: [i32; 2], fir
             p = &next[2];
         }
         let signed = if br.flag() { -v } else { v };
-        out[ZIGZAG[n]] = signed * dq[usize::from(n > 0)];
+        // Held to 16 bits, as libvpx stores coefficients: real streams stay well inside,
+        // and a damaged one cannot overflow the transforms.
+        out[ZIGZAG[n]] = (signed * dq[usize::from(n > 0)]).clamp(-32768, 32767);
         n += 1;
     }
     16
@@ -572,17 +597,27 @@ fn inverse_wht(input: &[i32; 16], out: &mut [i32; 16]) {
 
 #[inline]
 fn mul1(a: i32) -> i32 {
-    ((a * 20091) >> 16) + a
+    ((i64::from(a) * 20091) >> 16) as i32 + a
 }
 
 #[inline]
 fn mul2(a: i32) -> i32 {
-    (a * 35468) >> 16
+    ((i64::from(a) * 35468) >> 16) as i32
 }
 
 /// Inverse DCT of one 4x4 block, added to `dst` (row stride `stride`).
 fn idct_add(input: &[i32], dst: &mut [u8], at: usize, stride: usize) {
-    if input.iter().all(|&c| c == 0) {
+    if input[1..16].iter().all(|&c| c == 0) {
+        // DC only (the common case): every pixel gets the same offset, exactly what the
+        // full transform gives.
+        let dc = (input[0] + 4) >> 3;
+        if dc != 0 {
+            for r in 0..4 {
+                for px in &mut dst[at + r * stride..at + r * stride + 4] {
+                    *px = (i32::from(*px) + dc).clamp(0, 255) as u8;
+                }
+            }
+        }
         return;
     }
     let mut c = [0i32; 16];
@@ -902,96 +937,92 @@ fn clip1(v: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
+/// The 6-tap macroblock-edge filter on `p = [p3, p2, p1, p0, q0, q1, q2, q3]`.
 #[inline]
-fn px(buf: &[u8], i: usize, step: isize, k: isize) -> i32 {
-    i32::from(buf[(i as isize + step * k) as usize])
-}
-
-#[inline]
-fn set(buf: &mut [u8], i: usize, step: isize, k: isize, v: i32) {
-    buf[(i as isize + step * k) as usize] = clip1(v);
-}
-
-fn filter2(buf: &mut [u8], i: usize, step: isize) {
-    let (p1, p0, q0, q1) = (px(buf, i, step, -2), px(buf, i, step, -1), px(buf, i, step, 0), px(buf, i, step, 1));
-    let a = 3 * (q0 - p0) + sclip1(p1 - q1);
-    let a1 = sclip2((a + 4) >> 3);
-    let a2 = sclip2((a + 3) >> 3);
-    set(buf, i, step, -1, p0 + a2);
-    set(buf, i, step, 0, q0 - a1);
-}
-
-fn filter4(buf: &mut [u8], i: usize, step: isize) {
-    let (p1, p0, q0, q1) = (px(buf, i, step, -2), px(buf, i, step, -1), px(buf, i, step, 0), px(buf, i, step, 1));
-    let a = 3 * (q0 - p0);
-    let a1 = sclip2((a + 4) >> 3);
-    let a2 = sclip2((a + 3) >> 3);
-    let a3 = (a1 + 1) >> 1;
-    set(buf, i, step, -2, p1 + a3);
-    set(buf, i, step, -1, p0 + a2);
-    set(buf, i, step, 0, q0 - a1);
-    set(buf, i, step, 1, q1 - a3);
-}
-
-fn filter6(buf: &mut [u8], i: usize, step: isize) {
-    let (p2, p1, p0) = (px(buf, i, step, -3), px(buf, i, step, -2), px(buf, i, step, -1));
-    let (q0, q1, q2) = (px(buf, i, step, 0), px(buf, i, step, 1), px(buf, i, step, 2));
-    let a = sclip1(3 * (q0 - p0) + sclip1(p1 - q1));
+fn filter6(p: &mut [i32; 8]) {
+    let a = sclip1(3 * (p[4] - p[3]) + sclip1(p[2] - p[5]));
     let a1 = (27 * a + 63) >> 7;
     let a2 = (18 * a + 63) >> 7;
     let a3 = (9 * a + 63) >> 7;
-    set(buf, i, step, -3, p2 + a3);
-    set(buf, i, step, -2, p1 + a2);
-    set(buf, i, step, -1, p0 + a1);
-    set(buf, i, step, 0, q0 - a1);
-    set(buf, i, step, 1, q1 - a2);
-    set(buf, i, step, 2, q2 - a3);
+    p[1] = i32::from(clip1(p[1] + a3));
+    p[2] = i32::from(clip1(p[2] + a2));
+    p[3] = i32::from(clip1(p[3] + a1));
+    p[4] = i32::from(clip1(p[4] - a1));
+    p[5] = i32::from(clip1(p[5] - a2));
+    p[6] = i32::from(clip1(p[6] - a3));
 }
 
-fn hev(buf: &[u8], i: usize, step: isize, t: i32) -> bool {
-    let (p1, p0, q0, q1) = (px(buf, i, step, -2), px(buf, i, step, -1), px(buf, i, step, 0), px(buf, i, step, 1));
-    (p1 - p0).abs() > t || (q1 - q0).abs() > t
+/// The inner-edge filter: adjusts p1, p0, q0, q1.
+#[inline]
+fn filter4(p: &mut [i32; 8]) {
+    let a = 3 * (p[4] - p[3]);
+    let a1 = sclip2((a + 4) >> 3);
+    let a2 = sclip2((a + 3) >> 3);
+    let a3 = (a1 + 1) >> 1;
+    p[2] = i32::from(clip1(p[2] + a3));
+    p[3] = i32::from(clip1(p[3] + a2));
+    p[4] = i32::from(clip1(p[4] - a1));
+    p[5] = i32::from(clip1(p[5] - a3));
 }
 
-fn needs_filter(buf: &[u8], i: usize, step: isize, t: i32) -> bool {
-    let (p1, p0, q0, q1) = (px(buf, i, step, -2), px(buf, i, step, -1), px(buf, i, step, 0), px(buf, i, step, 1));
-    4 * (p0 - q0).abs() + (p1 - q1).abs() <= t
-}
-
-fn needs_filter2(buf: &[u8], i: usize, step: isize, t: i32, it: i32) -> bool {
-    let g = |k| px(buf, i, step, k);
-    let (p3, p2, p1, p0, q0, q1, q2, q3) = (g(-4), g(-3), g(-2), g(-1), g(0), g(1), g(2), g(3));
-    if 4 * (p0 - q0).abs() + (p1 - q1).abs() > t {
-        return false;
-    }
-    (p3 - p2).abs() <= it && (p2 - p1).abs() <= it && (p1 - p0).abs() <= it && (q3 - q2).abs() <= it && (q2 - q1).abs() <= it && (q1 - q0).abs() <= it
+/// The 2-tap filter on `(p1, p0, q0, q1)`: returns the new `(p0, q0)`.
+#[inline]
+fn filter2(p1: i32, p0: i32, q0: i32, q1: i32) -> (u8, u8) {
+    let a = 3 * (q0 - p0) + sclip1(p1 - q1);
+    let a1 = sclip2((a + 4) >> 3);
+    let a2 = sclip2((a + 3) >> 3);
+    (clip1(p0 + a2), clip1(q0 - a1))
 }
 
 /// Filters `size` positions across an edge. `step` crosses the edge, `along` moves
-/// along it. `mb` selects the 6-tap macroblock-edge filter.
+/// along it. `mb` selects the 6-tap macroblock-edge filter. Each position's eight
+/// pixels are read once into a small array, filtered there and written back.
 #[allow(clippy::too_many_arguments)]
-fn filter_edge(buf: &mut [u8], start: usize, step: isize, along: usize, size: usize, thresh: i32, ithresh: i32, hev_t: i32, mb: bool) {
+fn filter_edge(buf: &mut [u8], start: usize, step: usize, along: usize, size: usize, thresh: i32, ithresh: i32, hev_t: i32, mb: bool) {
     let t2 = 2 * thresh + 1;
     for k in 0..size {
-        let i = start + k * along;
-        if needs_filter2(buf, i, step, t2, ithresh) {
-            if hev(buf, i, step, hev_t) {
-                filter2(buf, i, step);
-            } else if mb {
-                filter6(buf, i, step);
-            } else {
-                filter4(buf, i, step);
-            }
+        let base = start + k * along - 4 * step;
+        let mut p: [i32; 8] = std::array::from_fn(|j| i32::from(buf[base + j * step]));
+        let [p3, p2, p1, p0, q0, q1, q2, q3] = p;
+        if 4 * (p0 - q0).abs() + (p1 - q1).abs() > t2 {
+            continue;
+        }
+        if (p3 - p2).abs() > ithresh
+            || (p2 - p1).abs() > ithresh
+            || (p1 - p0).abs() > ithresh
+            || (q3 - q2).abs() > ithresh
+            || (q2 - q1).abs() > ithresh
+            || (q1 - q0).abs() > ithresh
+        {
+            continue;
+        }
+        if (p1 - p0).abs() > hev_t || (q1 - q0).abs() > hev_t {
+            let (np0, nq0) = filter2(p1, p0, q0, q1);
+            buf[base + 3 * step] = np0;
+            buf[base + 4 * step] = nq0;
+            continue;
+        }
+        if mb {
+            filter6(&mut p);
+        } else {
+            filter4(&mut p);
+        }
+        for j in 1..7 {
+            buf[base + j * step] = p[j] as u8;
         }
     }
 }
 
-fn simple_edge(buf: &mut [u8], start: usize, step: isize, along: usize, thresh: i32) {
+fn simple_edge(buf: &mut [u8], start: usize, step: usize, along: usize, thresh: i32) {
     let t2 = 2 * thresh + 1;
     for k in 0..16 {
-        let i = start + k * along;
-        if needs_filter(buf, i, step, t2) {
-            filter2(buf, i, step);
+        let base = start + k * along - 2 * step;
+        let (p1, p0, q0, q1) =
+            (i32::from(buf[base]), i32::from(buf[base + step]), i32::from(buf[base + 2 * step]), i32::from(buf[base + 3 * step]));
+        if 4 * (p0 - q0).abs() + (p1 - q1).abs() <= t2 {
+            let (np0, nq0) = filter2(p1, p0, q0, q1);
+            buf[base + step] = np0;
+            buf[base + 2 * step] = nq0;
         }
     }
 }
@@ -1003,7 +1034,6 @@ fn loop_filter(f: &mut Frame, mbx: usize, mby: usize, info: &FilterInfo, simple:
     }
     let ys = f.y_stride;
     let yo = mby * 16 * ys + mbx * 16;
-    let ysi = ys as isize;
     if simple {
         if mbx > 0 {
             simple_edge(&mut f.y, yo, 1, ys, limit + 4);
@@ -1014,11 +1044,11 @@ fn loop_filter(f: &mut Frame, mbx: usize, mby: usize, info: &FilterInfo, simple:
             }
         }
         if mby > 0 {
-            simple_edge(&mut f.y, yo, ysi, 1, limit + 4);
+            simple_edge(&mut f.y, yo, ys, 1, limit + 4);
         }
         if info.inner {
             for k in 1..4 {
-                simple_edge(&mut f.y, yo + 4 * k * ys, ysi, 1, limit);
+                simple_edge(&mut f.y, yo + 4 * k * ys, ys, 1, limit);
             }
         }
         return;
@@ -1026,7 +1056,6 @@ fn loop_filter(f: &mut Frame, mbx: usize, mby: usize, info: &FilterInfo, simple:
     let (il, hv) = (info.ilevel, info.hev);
     let cs = f.uv_stride;
     let co = mby * 8 * cs + mbx * 8;
-    let csi = cs as isize;
     if mbx > 0 {
         filter_edge(&mut f.y, yo, 1, ys, 16, limit + 4, il, hv, true);
         filter_edge(&mut f.u, co, 1, cs, 8, limit + 4, il, hv, true);
@@ -1040,16 +1069,16 @@ fn loop_filter(f: &mut Frame, mbx: usize, mby: usize, info: &FilterInfo, simple:
         filter_edge(&mut f.v, co + 4, 1, cs, 8, limit, il, hv, false);
     }
     if mby > 0 {
-        filter_edge(&mut f.y, yo, ysi, 1, 16, limit + 4, il, hv, true);
-        filter_edge(&mut f.u, co, csi, 1, 8, limit + 4, il, hv, true);
-        filter_edge(&mut f.v, co, csi, 1, 8, limit + 4, il, hv, true);
+        filter_edge(&mut f.y, yo, ys, 1, 16, limit + 4, il, hv, true);
+        filter_edge(&mut f.u, co, cs, 1, 8, limit + 4, il, hv, true);
+        filter_edge(&mut f.v, co, cs, 1, 8, limit + 4, il, hv, true);
     }
     if info.inner {
         for k in 1..4 {
-            filter_edge(&mut f.y, yo + 4 * k * ys, ysi, 1, 16, limit, il, hv, false);
+            filter_edge(&mut f.y, yo + 4 * k * ys, ys, 1, 16, limit, il, hv, false);
         }
-        filter_edge(&mut f.u, co + 4 * cs, csi, 1, 8, limit, il, hv, false);
-        filter_edge(&mut f.v, co + 4 * cs, csi, 1, 8, limit, il, hv, false);
+        filter_edge(&mut f.u, co + 4 * cs, cs, 1, 8, limit, il, hv, false);
+        filter_edge(&mut f.v, co + 4 * cs, cs, 1, 8, limit, il, hv, false);
     }
 }
 
@@ -1083,31 +1112,38 @@ fn yuv_to_rgb(y: u8, u: u8, v: u8, out: &mut [u8]) {
 
 impl Frame {
     /// Converts to RGBA (alpha 255) with libwebp's "fancy" bilinear chroma upsampling.
+    /// Output rows come in pairs that share two chroma rows, so big frames convert their
+    /// pairs on all cores.
     pub fn to_rgba(&self) -> Vec<u8> {
         let (w, h) = (self.width, self.height);
         let mut out = vec![255u8; w * h * 4];
-        let cs = self.uv_stride;
-        fn row(plane: &[u8], r: usize, stride: usize, len: usize) -> &[u8] {
-            &plane[r * stride..r * stride + len]
+        if w == 0 || h == 0 {
+            return out;
         }
-        let uv_row = |plane: &'_ Vec<u8>, r: usize| row(plane, r, cs, cs).to_vec();
-        let y_row = |r: usize| row(&self.y, r, self.y_stride, w);
+        let cs = self.uv_stride;
+        let uv = |k: usize| (&self.u[k * cs..(k + 1) * cs], &self.v[k * cs..(k + 1) * cs]);
+        let y_row = |r: usize| &self.y[r * self.y_stride..r * self.y_stride + w];
+        let (first, rest) = out.split_at_mut(w * 4);
         // Row 0 uses chroma row 0 on both sides.
-        let (u0, v0) = (uv_row(&self.u, 0), uv_row(&self.v, 0));
-        upsample_row(y_row(0), &u0, &v0, &u0, &v0, &mut out[..w * 4], w, true);
-        let mut k = 1;
-        while 2 * k - 1 < h {
-            let top = 2 * k - 1;
-            let bottom = 2 * k;
-            let (tu, tv) = (uv_row(&self.u, k - 1), uv_row(&self.v, k - 1));
-            if bottom < h {
-                let (cu, cv) = (uv_row(&self.u, k), uv_row(&self.v, k));
-                upsample_row(y_row(top), &tu, &tv, &cu, &cv, &mut out[top * w * 4..(top + 1) * w * 4], w, true);
-                upsample_row(y_row(bottom), &tu, &tv, &cu, &cv, &mut out[bottom * w * 4..(bottom + 1) * w * 4], w, false);
+        let (u0, v0) = uv(0);
+        upsample_row(y_row(0), u0, v0, u0, v0, first, w, true);
+        // Rows 2k-1 and 2k sit between chroma rows k-1 and k; a last odd row has only k-1.
+        let pair = |k: usize, rows: &mut [u8]| {
+            let (tu, tv) = uv(k - 1);
+            let (top, bottom) = rows.split_at_mut((w * 4).min(rows.len()));
+            if bottom.is_empty() {
+                upsample_row(y_row(2 * k - 1), tu, tv, tu, tv, top, w, true);
             } else {
-                upsample_row(y_row(top), &tu, &tv, &tu, &tv, &mut out[top * w * 4..(top + 1) * w * 4], w, true);
+                let (cu, cv) = uv(k);
+                upsample_row(y_row(2 * k - 1), tu, tv, cu, cv, top, w, true);
+                upsample_row(y_row(2 * k), tu, tv, cu, cv, bottom, w, false);
             }
-            k += 1;
+        };
+        if w * h >= 1 << 18 {
+            use rayon::prelude::*;
+            rest.par_chunks_mut(2 * w * 4).enumerate().for_each(|(i, rows)| pair(i + 1, rows));
+        } else {
+            rest.chunks_mut(2 * w * 4).enumerate().for_each(|(i, rows)| pair(i + 1, rows));
         }
         out
     }

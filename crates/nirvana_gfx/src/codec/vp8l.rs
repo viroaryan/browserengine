@@ -24,6 +24,15 @@ impl<'a> Bits<'a> {
 
     #[inline]
     fn refill(&mut self) {
+        // Whole bytes that fit below 64 bits, taken from one 8-byte load.
+        if let Some(&chunk) = self.data.get(self.pos..).and_then(|rest| rest.first_chunk::<8>()) {
+            let n = 63u32.saturating_sub(self.count) / 8;
+            let v = u64::from_le_bytes(chunk) & ((1u64 << (n * 8)) - 1);
+            self.buf |= v << self.count;
+            self.pos += n as usize;
+            self.count += n * 8;
+            return;
+        }
         while self.count <= 56 {
             // Past the end the stream reads as zeros; `eof` reports it.
             let byte = self.data.get(self.pos).copied().unwrap_or(0);
@@ -41,7 +50,16 @@ impl<'a> Bits<'a> {
         (self.buf & ((1u64 << n) - 1)) as u32
     }
 
-    #[inline]
+    /// Tops the buffer up to more than 56 bits (zeros past the end), so the next three
+    /// 15-bit symbols need no check.
+    #[inline(always)]
+    fn ensure(&mut self) {
+        if self.count <= 56 {
+            self.refill();
+        }
+    }
+
+    #[inline(always)]
     fn consume(&mut self, n: u32) {
         self.buf >>= n;
         self.count -= n;
@@ -65,18 +83,17 @@ impl<'a> Bits<'a> {
 
 const PRIMARY_BITS: u32 = 10;
 
-/// Canonical prefix code with a 10-bit lookup table and a slow path for longer codes.
+/// Canonical prefix code as a two-level lookup table: the next 10 bits index the root
+/// table; codes longer than that go through one sub-table under their first 10 bits.
 struct Huffman {
-    /// (symbol, length); length 0 = not a primary-table entry.
-    table: Vec<(u16, u8)>,
-    /// Symbols sorted by (length, value), and the first code / index per length.
-    sorted: Vec<u16>,
-    first_code: [u32; 16],
-    first_index: [u32; 16],
-    count: [u16; 16],
-    /// A code with a single symbol takes zero bits.
-    single: Option<u16>,
+    /// Root entries, then sub-tables. An entry is `symbol | length << 16 | HIT`, or a link
+    /// `offset | sub_bits << 16` to the sub-table for the codes under that root entry.
+    root: Box<[u32; 1 << PRIMARY_BITS]>,
+    sub: Vec<u32>,
 }
+
+/// Entry flag: a symbol (a link otherwise).
+const HIT: u32 = 1 << 31;
 
 impl Huffman {
     fn from_lengths(lengths: &[u8]) -> Result<Self, CodecError> {
@@ -93,19 +110,11 @@ impl Huffman {
         if nonzero == 0 {
             return Err(err("empty prefix code"));
         }
-        let mut h = Self {
-            table: Vec::new(),
-            sorted: Vec::new(),
-            first_code: [0; 16],
-            first_index: [0; 16],
-            count,
-            single: None,
-        };
         if nonzero == 1 {
-            h.single = Some(last);
-            return Ok(h);
+            // A code with a single symbol takes zero bits.
+            return Ok(Self { root: Box::new([u32::from(last) | HIT; 1 << PRIMARY_BITS]), sub: Vec::new() });
         }
-        // Kraft check: the code must be complete.
+        // Kraft check: the code must be complete, so every table entry gets filled.
         let mut left: i32 = 1;
         for &c in count.iter().skip(1) {
             left = left * 2 - i32::from(c);
@@ -116,64 +125,79 @@ impl Huffman {
         if left != 0 {
             return Err(err("incomplete prefix code"));
         }
+        // Canonical codes: the first code of each length, then symbols in order.
+        let mut next = [0u32; 16];
         let mut code = 0u32;
-        let mut index = 0u32;
         for len in 1..16 {
             code = (code + u32::from(count[len - 1])) << 1;
-            h.first_code[len] = code;
-            h.first_index[len] = index;
-            index += u32::from(count[len]);
+            next[len] = code;
         }
-        let mut offsets = h.first_index;
-        h.sorted = vec![0; nonzero];
+        // Each symbol's code, bit-reversed (the stream is read LSB first).
+        let mut codes: Vec<(u16, u32, u32)> = Vec::with_capacity(nonzero);
         for (s, &l) in lengths.iter().enumerate() {
             if l > 0 {
-                h.sorted[offsets[l as usize] as usize] = s as u16;
-                offsets[l as usize] += 1;
+                let l = u32::from(l);
+                let c = next[l as usize];
+                next[l as usize] += 1;
+                codes.push((s as u16, l, c.reverse_bits() >> (32 - l)));
             }
         }
-        // Primary table indexed by the next PRIMARY_BITS bits (LSB first = code reversed).
-        h.table = vec![(0, 0); 1 << PRIMARY_BITS];
-        let mut next = h.first_code;
-        for &s in &h.sorted {
-            let l = lengths[s as usize] as u32;
-            let c = next[l as usize];
-            next[l as usize] += 1;
+        let root_len = 1usize << PRIMARY_BITS;
+        let mut root = Box::new([0u32; 1 << PRIMARY_BITS]);
+        let mut sub = Vec::new();
+        // Sub-table size per root entry: the longest code under it.
+        let mut sub_bits = vec![0u32; root_len];
+        for &(_, l, rev) in &codes {
+            if l > PRIMARY_BITS {
+                let r = (rev as usize) & (root_len - 1);
+                sub_bits[r] = sub_bits[r].max(l - PRIMARY_BITS);
+            }
+        }
+        for (r, &bits) in sub_bits.iter().enumerate() {
+            if bits > 0 {
+                root[r] = sub.len() as u32 | (bits << 16);
+                sub.resize(sub.len() + (1 << bits), 0);
+            }
+        }
+        for &(s, l, rev) in &codes {
+            let entry = u32::from(s) | (l << 16) | HIT;
             if l <= PRIMARY_BITS {
-                let rev = c.reverse_bits() >> (32 - l);
-                let mut i = rev;
-                while i < (1 << PRIMARY_BITS) {
-                    h.table[i as usize] = (s, l as u8);
+                let mut i = rev as usize;
+                while i < root_len {
+                    root[i] = entry;
                     i += 1 << l;
+                }
+            } else {
+                let link = root[(rev as usize) & (root_len - 1)];
+                let (off, bits) = ((link & 0xffff) as usize, link >> 16);
+                let mut i = (rev >> PRIMARY_BITS) as usize;
+                while i < 1 << bits {
+                    sub[off + i] = entry;
+                    i += 1 << (l - PRIMARY_BITS);
                 }
             }
         }
-        Ok(h)
+        Ok(Self { root, sub })
     }
 
-    #[inline]
+    #[inline(always)]
     fn read(&self, br: &mut Bits) -> u16 {
-        if let Some(s) = self.single {
-            return s;
+        br.ensure();
+        self.read_buffered(br)
+    }
+
+    /// Reads a symbol from bits already in the buffer: at most 15, so three of these may
+    /// follow one `ensure`.
+    #[inline(always)]
+    fn read_buffered(&self, br: &mut Bits) -> u16 {
+        let peek = br.buf as u32;
+        let mut e = self.root[(peek & ((1 << PRIMARY_BITS) - 1)) as usize];
+        if e & HIT == 0 {
+            let sub = (peek >> PRIMARY_BITS) & ((1 << (e >> 16)) - 1);
+            e = self.sub.get((e & 0xffff) as usize + sub as usize).copied().unwrap_or(HIT);
         }
-        let peek = br.peek(15);
-        let (s, l) = self.table[(peek & ((1 << PRIMARY_BITS) - 1)) as usize];
-        if l > 0 {
-            br.consume(u32::from(l));
-            return s;
-        }
-        // Slow path: walk lengths past the table.
-        let mut code = 0u32;
-        for len in 1..16u32 {
-            code = (code << 1) | ((peek >> (len - 1)) & 1);
-            let c = u32::from(self.count[len as usize]);
-            if code < self.first_code[len as usize] + c && code >= self.first_code[len as usize] {
-                br.consume(len);
-                return self.sorted[(self.first_index[len as usize] + code - self.first_code[len as usize]) as usize];
-            }
-        }
-        br.consume(15);
-        0
+        br.consume((e >> 16) & 0x1f);
+        e as u16
     }
 }
 
@@ -423,6 +447,8 @@ fn decode_image(br: &mut Bits, w: u32, h: u32, level0: bool) -> Result<Vec<u32>,
     let meta_w = sub_size(w, meta_bits) as usize;
     let mask = if meta_bits == 0 { u32::MAX } else { (1 << meta_bits) - 1 };
     let mut i = 0;
+    // Column of pixel `i`, kept alongside it (no division per pixel).
+    let mut x = 0usize;
     let mut last_cached = 0;
     let mut group = &groups[0];
     let group_at = |i: usize| -> usize {
@@ -434,19 +460,19 @@ fn decode_image(br: &mut Bits, w: u32, h: u32, level0: bool) -> Result<Vec<u32>,
         }
     };
     while i < total {
-        if (i % wu) as u32 & mask == 0 {
+        if x as u32 & mask == 0 {
             group = &groups[group_at(i)];
         }
         if br.eof() {
             return Err(err("truncated VP8L image"));
         }
-        let s = group.codes[0].read(br) as u32;
+        br.ensure();
+        let s = group.codes[0].read_buffered(br) as u32;
         if s < 256 {
-            let r = u32::from(group.codes[1].read(br));
-            let b = u32::from(group.codes[2].read(br));
+            let r = u32::from(group.codes[1].read_buffered(br));
+            let b = u32::from(group.codes[2].read_buffered(br));
             let a = u32::from(group.codes[3].read(br));
             out[i] = (a << 24) | (r << 16) | (s << 8) | b;
-            i += 1;
         } else if s < 256 + 24 {
             let len = prefix_value(br, s - 256) as usize;
             let dsym = u32::from(group.codes[4].read(br));
@@ -473,6 +499,7 @@ fn decode_image(br: &mut Bits, w: u32, h: u32, level0: bool) -> Result<Vec<u32>,
                 last_cached = end;
             }
             i = end;
+            x = i % wu;
             if i < total {
                 group = &groups[group_at(i)];
             }
@@ -483,13 +510,16 @@ fn decode_image(br: &mut Bits, w: u32, h: u32, level0: bool) -> Result<Vec<u32>,
                 return Err(err("bad colour cache index"));
             }
             out[i] = cache[idx];
-            i += 1;
         }
         if cache_bits > 0 {
-            for p in &out[last_cached..i] {
-                cache[(0x1e35_a7bd_u32.wrapping_mul(*p) >> cache_shift) as usize] = *p;
-            }
-            last_cached = i;
+            let p = out[i];
+            cache[(0x1e35_a7bd_u32.wrapping_mul(p) >> cache_shift) as usize] = p;
+        }
+        i += 1;
+        last_cached = i;
+        x += 1;
+        if x == wu {
+            x = 0;
         }
     }
     Ok(out)
@@ -609,4 +639,58 @@ fn inverse_color_indexing(px: &[u32], w: u32, h: u32, bits: u32, palette: &[u32]
         }
     }
     out
+}
+
+#[cfg(test)]
+mod huffman_tests {
+    use super::*;
+
+    /// Canonical codes of lengths 1..=15 (a complete code) go through both table levels:
+    /// encode a symbol sequence by hand and read it back.
+    #[test]
+    fn long_codes_read_through_the_second_level() {
+        let mut lengths: Vec<u8> = (1..=15).collect();
+        lengths.push(15);
+        let h = Huffman::from_lengths(&lengths).expect("complete code");
+        // Canonical codes: symbol s < 15 is s ones then a zero (length s + 1); 15 is all ones.
+        let code_of = |s: usize| -> (u32, u32) {
+            let l = u32::from(lengths[s]);
+            let c = if s < 15 { ((1u32 << s) - 1) << 1 } else { (1 << 15) - 1 };
+            (c, l)
+        };
+        let seq: Vec<usize> = (0..400).map(|i| (i * 7 + i / 3) % 16).collect();
+        let (mut bytes, mut acc, mut n) = (Vec::new(), 0u64, 0u32);
+        for &s in &seq {
+            let (c, l) = code_of(s);
+            // The stream is LSB first, codes most significant bit first.
+            for k in (0..l).rev() {
+                acc |= u64::from((c >> k) & 1) << n;
+                n += 1;
+            }
+            while n >= 8 {
+                bytes.push(acc as u8);
+                acc >>= 8;
+                n -= 8;
+            }
+        }
+        bytes.push(acc as u8);
+        let mut br = Bits::new(&bytes);
+        let got: Vec<usize> = seq.iter().map(|_| usize::from(h.read(&mut br))).collect();
+        assert_eq!(got, seq);
+        assert!(!br.eof());
+    }
+
+    #[test]
+    fn single_symbol_codes_take_no_bits() {
+        let h = Huffman::from_lengths(&[0, 0, 3, 0]).expect("one symbol");
+        let mut br = Bits::new(&[0xff]);
+        assert_eq!((h.read(&mut br), h.read(&mut br)), (2, 2));
+        assert_eq!(br.read(8), 0xff);
+    }
+
+    #[test]
+    fn incomplete_and_oversubscribed_codes_are_rejected() {
+        assert!(Huffman::from_lengths(&[1, 2]).is_err());
+        assert!(Huffman::from_lengths(&[1, 1, 1]).is_err());
+    }
 }

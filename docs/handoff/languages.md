@@ -248,6 +248,39 @@ In qemu a single big photo is about even (the engine's decoder spreads conversio
 IDCT over cores, zune-jpeg uses one, and qemu emulates NEON slowly); on one core zune-jpeg
 is 1.3x faster there too. A check on a real phone would settle big photos.
 
+## Round 12 (Jan 1): WebP
+
+Both WebP decoders stay the engine's own (safe Rust); the image crate's `image-webp`
+is slower for lossy and about as fast for lossless on ARM. Callgrind, 1080p: lossy spent
+46% in the boolean decoder reading one byte per 8 bits; lossless 48% in prefix-code
+reads, with codes over 10 bits walking lengths one by one.
+
+- Lossy (`vp8.rs`): the boolean decoder keeps 56 bits and refills 7 bytes at a time
+  (libwebp's layout; same bits, same end-of-data zeros); token probabilities are laid out
+  by coefficient position once per frame; DC-only blocks skip the full inverse DCT (same
+  result); the loop filter reads each position's 8 pixels once; RGBA conversion runs
+  row pairs on the thread pool for big frames.
+- Lossless (`vp8l.rs`): two-level prefix tables (10-bit root, sub-tables for longer
+  codes) instead of the length walk, bulk 8-byte refills, no division per pixel, three
+  symbols read per refill. 30% fewer instructions.
+- Fuzzing found a panic that was already on main: damaged token data gave coefficients
+  past 16 bits and the inverse transform's multiplies overflowed. Coefficients (and the
+  WHT output) are now held to 16 bits, as libvpx stores them; the multiplies widen to
+  64 bits. Regression input `tests/fixtures/fuzz/webp_vp8_huge_coeffs.webp`.
+- Pixels: identical (hash) on 29 files: the 19 codec fixtures, 1080p lossy and lossless
+  photos, Pillow q20/q75/q95, odd sizes, and cut files (which still fail the same way).
+
+| Best of 5, 1080p | before | after |
+|---|---|---|
+| Lossy, ARM64 in qemu | 322 ms | 248 ms |
+| Lossy, x86-64 | 88 ms | 76 ms |
+| Lossless, ARM64 in qemu | 242 ms | 125 ms |
+| Lossless, x86-64 | 47 ms | 50 ms (noise; the image crate 33 ms) |
+
+On x86 the lossless time is bound by the chain of dependent table reads, not by the
+instruction count; ARM cores with less out-of-order room gain more. Next steps there:
+a packed table that reads a whole literal pixel at once when its four codes are short.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
