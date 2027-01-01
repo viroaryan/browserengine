@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.nirvana.browser.data.BrowserPrefs
@@ -108,6 +109,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inlineVideos: com.nirvana.browser.ui.media.InlineVideoLayer
     private lateinit var homeContainer: FrameLayout
     private lateinit var homeLayout: ScrollView
+    private lateinit var homeBackdrop: com.nirvana.browser.ui.AuroraBackdropView
+    private lateinit var homeEmblemHalo: FrameLayout
+    private lateinit var tvHomeGreeting: TextView
     private lateinit var btnHomePrivateToggle: LinearLayout
     private lateinit var ivPrivateToggleIcon: ImageView
     private lateinit var tvPrivateToggleLabel: TextView
@@ -399,6 +403,9 @@ class MainActivity : AppCompatActivity() {
         nirvanaView = findViewById(R.id.nirvanaView)
         homeContainer = findViewById(R.id.homeContainer)
         homeLayout = findViewById(R.id.homeLayout)
+        homeBackdrop = findViewById(R.id.homeBackdrop)
+        homeEmblemHalo = findViewById(R.id.homeEmblemHalo)
+        tvHomeGreeting = findViewById(R.id.tvHomeGreeting)
         btnHomePrivateToggle = findViewById(R.id.btnHomePrivateToggle)
         ivPrivateToggleIcon = findViewById(R.id.ivPrivateToggleIcon)
         tvPrivateToggleLabel = findViewById(R.id.tvPrivateToggleLabel)
@@ -430,6 +437,8 @@ class MainActivity : AppCompatActivity() {
         btnRefresh = findViewById(R.id.btnRefresh)
 
         Type.apply(tvHomeBrand, TextRole.DISPLAY)
+        Type.apply(tvHomeGreeting, TextRole.LABEL)
+        tvHomeGreeting.letterSpacing = 0.04f
         Type.apply(tvHomeSubtitle, TextRole.SUPPORTING)
         Type.apply(tvHomeSearchPlaceholder, TextRole.BODY)
         Type.apply(tvHomeShieldTitle, TextRole.BODY_STRONG)
@@ -583,10 +592,22 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.setBackgroundColor(barColor)
         toolbarLayout.setBackgroundColor(barColor)
-        bottomNavBar.setBackgroundColor(barColor)
         homeContainer.setBackgroundColor(pal.backdropBase)
+        homeBackdrop.setPalette(pal)
         topDivider.setBackgroundColor(pal.borderColor)
+        // The start page's glow runs up to the toolbar; a line there would cut it off.
+        topDivider.visibility = if (tab.isOnHome) View.INVISIBLE else View.VISIBLE
         bottomDivider.setBackgroundColor(pal.borderColor)
+
+        // Floating bottom bar: a rounded surface capsule with a hairline edge and a soft
+        // shadow, hovering over the page instead of a flat strip across the screen.
+        bottomNavBar.background = Ui.rounded(
+            ColorUtils.setAlphaComponent(pal.surfaceBg, if (pal.isDark) 0xF5 else 0xFA),
+            r(29),
+            pal.borderColor,
+            maxOf(1, Ui.dp(this, 0.7f))
+        )
+        Ui.tintShadow(bottomNavBar, pal)
 
         omniboxContainer.background = Ui.rounded(pal.omniboxBg, r(23))
         btnOmniboxBadge.background = Ui.ripple(pal, null, r(19))
@@ -595,10 +616,24 @@ class MainActivity : AppCompatActivity() {
         btnTabs.foreground = Ui.ripple(pal, null, r(21))
         btnMenu.background = Ui.ripple(pal, null, r(21))
 
-        homeSearchCard.background = Ui.ripple(pal, Ui.rounded(pal.controlBg, r(28)), r(28))
+        homeSearchCard.background = Ui.ripple(
+            pal,
+            Ui.rounded(pal.surfaceBg, r(30), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f))),
+            r(30)
+        )
+        Ui.tintShadow(homeSearchCard, pal)
+        homeEmblemHalo.background = Ui.halo(
+            ColorUtils.setAlphaComponent(pal.accentColor, if (pal.isDark) 0x55 else 0x38),
+            r(48)
+        )
         btnHomeEngine.background = Ui.ripple(pal, null, r(21))
         suggestionsScroll.background = Ui.rounded(pal.surfaceBg, r(20), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f)))
-        cardShieldStatus.background = Ui.ripple(pal, Ui.rounded(pal.controlBg, r(20)), r(20))
+        cardShieldStatus.background = Ui.ripple(
+            pal,
+            Ui.rounded(pal.surfaceBg, r(22), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f))),
+            r(22)
+        )
+        Ui.tintShadow(cardShieldStatus, pal)
         shieldIconWell.background = Ui.oval(pal.shieldSoftBg)
         btnHomePrivateToggle.background = Ui.ripple(
             pal,
@@ -624,6 +659,12 @@ class MainActivity : AppCompatActivity() {
 
         tvHomeBrand.setTextColor(primaryText)
         tvHomeBrand.text = if (tab.isIncognito) "Private tab" else "Nirvana"
+        paintWordmark(pal)
+        tvHomeGreeting.setTextColor(secondaryText)
+        tvHomeGreeting.text = getString(
+            if (tab.isIncognito) R.string.greeting_private
+            else HomeController.greetingRes(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
+        )
         tvHomeSubtitle.text = if (tab.isIncognito) {
             "History, cookies and site data from this tab are forgotten when you close it"
         } else {
@@ -659,6 +700,23 @@ class MainActivity : AppCompatActivity() {
         ivShield.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
         ivShield.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
         progressBar.setColor(pal.accentColor)
+    }
+
+    /** The start page wordmark in an indigo → violet gradient (solid text in private tabs). */
+    private fun paintWordmark(pal: BrowserPalette) {
+        val text = tvHomeBrand.text?.toString().orEmpty()
+        if (pal.isIncognito || text.isEmpty()) {
+            tvHomeBrand.paint.shader = null
+            tvHomeBrand.invalidate()
+            return
+        }
+        val w = tvHomeBrand.paint.measureText(text).coerceAtLeast(1f)
+        val from = pal.accentColor
+        val to = if (pal.isDark) 0xFFD8B4FE.toInt() else 0xFF9333EA.toInt()
+        tvHomeBrand.paint.shader = android.graphics.LinearGradient(
+            0f, 0f, w, 0f, from, to, android.graphics.Shader.TileMode.CLAMP
+        )
+        tvHomeBrand.invalidate()
     }
 
     private fun setupListeners() {

@@ -56,9 +56,11 @@ class ToolbarScrollBehavior(
             isCollapsed = true
             accumulatedDy = 0f
             lastToggleTime = now
-            val h = bottomBar.height.takeIf { it > 0 }?.toFloat() ?: (56f * density)
+            // The bar floats above the bottom edge: slide it past its own margin and shadow.
+            val h = bottomBar.height.takeIf { it > 0 }?.toFloat() ?: (58f * density)
+            val margin = (bottomBar.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
             bottomBar.animate()
-                .translationY(h + 4f * density)
+                .translationY(h + margin + 16f * density)
                 .setDuration(animDurationMs)
                 .setInterpolator(interpolator)
                 .start()
