@@ -37,7 +37,7 @@ const RUNAWAY_TIMER_MS: u64 = 1_200;
 const MAX_TIMER_FIRES_PER_STEP: usize = 2048;
 /// Wall-clock cap for one microtask drain or network pump. A page whose promise chain
 /// keeps scheduling itself is cut off here instead of freezing the engine.
-const MICROTASK_DRAIN_MS: u64 = 500;
+const MICROTASK_DRAIN_MS: u64 = 5000;
 /// Wall-clock cap for one host-initiated call (an event listener, an observer callback).
 const HOST_CALL_MS: u64 = 1000;
 /// Live-object ceiling for one realm (the engine collects garbage before refusing).

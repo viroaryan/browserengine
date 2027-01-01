@@ -478,6 +478,10 @@ pub trait ModuleHost {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         self.fetch(url).map(String::into_bytes)
     }
+    /// Told when `import()` asks for the module at `url`, before the job that loads it
+    /// runs: a host can start the download so that several `import()` calls made together
+    /// fetch in parallel. The default does nothing.
+    fn prefetch(&self, _url: &str) {}
 }
 
 /// The parts of a realm that every realm shares: well-known symbols and hidden classes.
@@ -8547,6 +8551,12 @@ impl Vm {
                         // in the middle of the importing code (or of its module's
                         // evaluation, which would run the imported module out of order).
                         let realm = self.heap.cur_realm;
+                        if let Some(host) = self.module_host.clone() {
+                            let url = self.resolve_module_url(referrer.as_deref(), &spec);
+                            if !self.modules.by_url.contains_key(&(realm, Rc::clone(&url), ty)) {
+                                host.prefetch(&url);
+                            }
+                        }
                         self.jobs.push_back(Job::DynamicImport {
                             realm,
                             referrer,

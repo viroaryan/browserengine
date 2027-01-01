@@ -2948,13 +2948,17 @@
       Object.defineProperty(out, 'item', { value: function (n) { return this[n >>> 0] || null; } });
       return out;
     }
-    dget('firstElementChild', function () { return D.documentElement; });
-    dget('lastElementChild', function () { var k = docKids(true); return k.length ? k[k.length - 1] : null; });
-    dget('childElementCount', function () { return docKids(true).length; });
-    dget('children', function () { return docKids(true); });
-    dget('childNodes', function () { return docKids(false); });
-    dget('firstChild', function () { var k = docKids(false); return k.length ? k[0] : null; });
-    dget('lastChild', function () { var k = docKids(false); return k.length ? k[k.length - 1] : null; });
+    // These always stand for the document's own children: the Node accessors that the
+    // prototype chain offers read the native node links, which have no doctype and (for the
+    // document) no element children, so `document.firstElementChild` read as null.
+    function dkid(name, get) { Object.defineProperty(D, name, { get: get, configurable: true }); }
+    dkid('firstElementChild', function () { var k = docKids(true); return k.length ? k[0] : null; });
+    dkid('lastElementChild', function () { var k = docKids(true); return k.length ? k[k.length - 1] : null; });
+    dkid('childElementCount', function () { return docKids(true).length; });
+    dkid('children', function () { return docKids(true); });
+    dkid('childNodes', function () { return docKids(false); });
+    dkid('firstChild', function () { var k = docKids(false); return k.length ? k[0] : null; });
+    dkid('lastChild', function () { var k = docKids(false); return k.length ? k[k.length - 1] : null; });
     dget('parentNode', function () { return null; });
     dget('ownerDocument', function () { return null; });
     dval('referrer', '');
@@ -2980,6 +2984,14 @@
     dval('timeline', { get currentTime() { return typeof performance !== 'undefined' ? performance.now() : 0; } });
     dval('lastModified', new Date().toLocaleString());
     dval('doctype', makeDocType('html', '', ''));
+    // The document's doctype is its first child: it has the document as parent and the
+    // next child (usually <html>) as its next sibling.
+    (function (dt) {
+      if (!dt) return;
+      Object.defineProperty(dt, 'parentNode', { get: function () { return D.doctype === dt ? D : null; }, configurable: true });
+      Object.defineProperty(dt, 'nextSibling', { get: function () { if (D.doctype !== dt) return null; var k = docKids(false); return k[1] || null; }, configurable: true });
+      Object.defineProperty(dt, 'previousSibling', { get: function () { return null; }, configurable: true });
+    })(D.doctype);
     dval('implementation', {
       hasFeature: function () { return true; },
       // Never hand back the live document: scripts write into these freely

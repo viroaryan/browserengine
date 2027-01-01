@@ -208,6 +208,30 @@ impl NetBridge {
     /// Synchronously fetches an ES module script (`import ...`), applying the same CSP/adblock
     /// filter and same-origin cookie policy as `fetch()`.
     pub(crate) fn fetch_module_sync(&self, url: &Url) -> Result<String, String> {
+        let headers = self.module_request_headers(url)?;
+        fetch_module_with(&self.http, url, &headers)
+    }
+
+    /// Starts fetching an ES module on a worker thread (the same checks and headers as
+    /// [`Self::fetch_module_sync`]); the receiver yields its source or error.
+    pub(crate) fn fetch_module_async(&self, url: &Url) -> std::sync::mpsc::Receiver<Result<String, String>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match self.module_request_headers(url) {
+            Err(e) => {
+                let _ = tx.send(Err(e));
+            }
+            Ok(headers) => {
+                let http = self.http.clone();
+                let url = url.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(fetch_module_with(&http, &url, &headers));
+                });
+            }
+        }
+        rx
+    }
+
+    fn module_request_headers(&self, url: &Url) -> Result<Vec<(String, String)>, String> {
         if url.scheme() != "http" && url.scheme() != "https" {
             return Err("unsupported module URL scheme".to_string());
         }
@@ -233,14 +257,7 @@ impl NetBridge {
                 headers.push(("Cookie".to_string(), c));
             }
         }
-        let resp = self
-            .http
-            .request("GET", url, &headers, None, 8 * 1024 * 1024)
-            .map_err(|e| e.to_string())?;
-        if resp.status < 200 || resp.status >= 300 {
-            return Err(format!("HTTP {}", resp.status));
-        }
-        Ok(resp.decoded_text())
+        Ok(headers)
     }
 
     fn spawn(&self, p: Pending) {
@@ -668,3 +685,11 @@ fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pend
 }
 
 const NET_PRELUDE: &str = include_str!("net_prelude.js");
+
+fn fetch_module_with(http: &HttpHandler, url: &Url, headers: &[(String, String)]) -> Result<String, String> {
+    let resp = http.request("GET", url, headers, None, 8 * 1024 * 1024).map_err(|e| e.to_string())?;
+    if resp.status < 200 || resp.status >= 300 {
+        return Err(format!("HTTP {}", resp.status));
+    }
+    Ok(resp.decoded_text())
+}

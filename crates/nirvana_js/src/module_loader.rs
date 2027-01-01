@@ -115,6 +115,11 @@ pub struct NirvanaModuleLoader {
     blob_sources: RefCell<HashMap<String, String>>,
     /// Counter of network module fetches performed in this realm.
     fetched_count: Cell<usize>,
+    /// Static imports of fetched modules, requested ahead on worker threads so a module
+    /// graph downloads in parallel rather than one request at a time.
+    inflight: RefCell<HashMap<String, std::sync::mpsc::Receiver<Result<String, String>>>>,
+    /// Every URL already requested (in flight, prefetched or loaded).
+    requested: RefCell<std::collections::HashSet<String>>,
 }
 
 impl NirvanaModuleLoader {
@@ -126,6 +131,8 @@ impl NirvanaModuleLoader {
             prefetched_sources: RefCell::new(HashMap::new()),
             blob_sources: RefCell::new(HashMap::new()),
             fetched_count: Cell::new(0),
+            inflight: RefCell::new(HashMap::new()),
+            requested: RefCell::new(std::collections::HashSet::new()),
         }
     }
 
@@ -223,11 +230,27 @@ impl NirvanaModuleLoader {
             if self.fetched_count.get() >= MAX_MODULES_PER_PAGE {
                 return Err("Module load limit reached for this document".into());
             }
-            let url = Url::parse(resolved).map_err(|_| format!("Invalid module URL '{resolved}'"))?;
-            self.fetched_count.set(self.fetched_count.get() + 1);
-            self.net.fetch_module_sync(&url)?
+            let pending = self.inflight.borrow_mut().remove(resolved);
+            let started = std::time::Instant::now();
+            let was_prefetched = pending.is_some();
+            let code = match pending {
+                Some(rx) => rx.recv().unwrap_or_else(|_| Err("module fetch was cancelled".into()))?,
+                None => {
+                    let url = Url::parse(resolved).map_err(|_| format!("Invalid module URL '{resolved}'"))?;
+                    self.fetched_count.set(self.fetched_count.get() + 1);
+                    self.requested.borrow_mut().insert(resolved.to_string());
+                    self.net.fetch_module_sync(&url)?
+                }
+            };
+            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                eprintln!("PROFILE module fetch {} ms (prefetched {was_prefetched}): {resolved}", started.elapsed().as_millis());
+            }
+            code
         };
         let path = resolved.split(['?', '#']).next().unwrap_or(resolved).to_ascii_lowercase();
+        if !path.ends_with(".json") && !path.ends_with(".css") {
+            self.prefetch_static_imports(resolved, &code);
+        }
         Ok(if path.ends_with(".json") || resolved.starts_with("data:application/json") {
             format!("export default {};", code.trim())
         } else if path.ends_with(".css") || resolved.starts_with("data:text/css") {
@@ -240,6 +263,129 @@ impl NirvanaModuleLoader {
     }
 }
 
+impl NirvanaModuleLoader {
+    /// Starts fetching the http(s) modules that `code` imports statically, so that when the
+    /// module graph reaches them their source is already on its way.
+    fn prefetch_static_imports(&self, referrer: &str, code: &str) {
+        for spec in static_import_specifiers(code) {
+            if self.fetched_count.get() >= MAX_MODULES_PER_PAGE {
+                return;
+            }
+            let Some(resolved) = self.resolve_specifier(&spec, Some(referrer)) else { continue };
+            self.start_fetch(&resolved);
+        }
+    }
+
+    /// Starts downloading the http(s) module at `resolved` on a worker thread, unless it
+    /// was requested already; `load_source` then waits for that download.
+    pub fn start_fetch(&self, resolved: &str) {
+        if !(resolved.starts_with("https://") || resolved.starts_with("http://")) || self.fetched_count.get() >= MAX_MODULES_PER_PAGE {
+            return;
+        }
+        if self.prefetched_sources.borrow().contains_key(resolved) || !self.requested.borrow_mut().insert(resolved.to_string()) {
+            return;
+        }
+        let Ok(url) = Url::parse(resolved) else { return };
+        self.fetched_count.set(self.fetched_count.get() + 1);
+        let rx = self.net.fetch_module_async(&url);
+        self.inflight.borrow_mut().insert(resolved.to_string(), rx);
+    }
+}
+
+/// The module specifiers of `import ... from "x"`, `import "x"` and `export ... from "x"`
+/// in module source. A quick scan: it skips comments, strings and template literals, and
+/// only looks at statements that start with `import` / `export` at brace depth 0.
+pub fn static_import_specifiers(code: &str) -> Vec<String> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut depth = 0i32;
+    let word_at = |i: usize, w: &[u8]| -> bool {
+        b[i..].starts_with(w)
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'$' || b[i - 1] == b'.'))
+            && b.get(i + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$'))
+    };
+    let skip_string = |mut i: usize, q: u8| -> usize {
+        i += 1;
+        while i < b.len() && b[i] != q {
+            if b[i] == b'\\' {
+                i += 1;
+            }
+            i += 1;
+        }
+        i + 1
+    };
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'"' | b'\'' | b'`' => i = skip_string(i, b[i]),
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            b'i' | b'e' if depth == 0 && (word_at(i, b"import") || word_at(i, b"export")) => {
+                let is_import = b[i] == b'i';
+                let mut j = i + 6;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                // `import(` and `import.meta` are expressions, not declarations.
+                if is_import && matches!(b.get(j), Some(b'(') | Some(b'.')) {
+                    i = j;
+                    continue;
+                }
+                // `export default ...`, `export const x = ...` and the like have no `from`.
+                if !is_import
+                    && ["default", "const", "let", "var", "function", "class", "async"].iter().any(|w| word_at(j, w.as_bytes()))
+                {
+                    i = j;
+                    continue;
+                }
+                // Scan the clause to its string, stopping at a `;` or a statement that
+                // plainly is not an import (`export const`, `export function`).
+                let mut k = j;
+                let mut found = None;
+                while k < b.len() && k - j < 4096 {
+                    match b[k] {
+                        b'"' | b'\'' => {
+                            let end = skip_string(k, b[k]);
+                            let before = &code[i..k];
+                            if is_import || before.trim_end().ends_with("from") {
+                                found = code.get(k + 1..end.saturating_sub(1)).map(str::to_string);
+                            }
+                            k = end;
+                            break;
+                        }
+                        b';' | b'(' | b'=' => break,
+                        _ => k += 1,
+                    }
+                }
+                if let Some(s) = found {
+                    out.push(s);
+                }
+                i = k.max(i + 6);
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 /// Shares one loader between the runtime (import maps, preloads) and the VM.
 pub struct ModuleHostBridge(pub Rc<NirvanaModuleLoader>);
 
@@ -250,6 +396,10 @@ impl priti12::ModuleHost for ModuleHostBridge {
 
     fn fetch(&self, url: &str) -> Result<String, String> {
         self.0.load_source(url)
+    }
+
+    fn prefetch(&self, url: &str) {
+        self.0.start_fetch(url);
     }
 }
 

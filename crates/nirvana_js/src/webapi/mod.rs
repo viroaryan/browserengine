@@ -918,7 +918,7 @@ const WEBAPI_SHIM: &str = r#"
                         el.connectedCallback();
                     }
                 } catch (e) {
-                    if (g.console) console.error('customElements connectedCallback:', String(e));
+                    if (g.console) console.error('customElements connectedCallback:', e && e.stack ? String(e.stack) : String(e));
                 }
             }
             g.__nirvanaUpgradeCustomElement = function(el) {
@@ -934,7 +934,7 @@ const WEBAPI_SHIM: &str = r#"
                     upgradeElement(el, ctor);
                 } else if (typeof el.connectedCallback === 'function' && !el.__ceConnected) {
                     el.__ceConnected = true;
-                    try { el.connectedCallback(); } catch (e) { if (g.console) console.error('customElements connectedCallback:', String(e)); }
+                    try { el.connectedCallback(); } catch (e) { if (g.console) console.error('customElements connectedCallback:', e && e.stack ? String(e.stack) : String(e)); }
                 }
             };
             g.__nirvanaDisconnectCustomElement = function(el) {

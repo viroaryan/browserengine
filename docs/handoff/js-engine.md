@@ -17,6 +17,42 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 58 (Jan 1 2027): live GitHub, YouTube, Wikipedia
+
+Tested on the live sites through this workspace's proxy (Aryan allowed YouTube, GitHub,
+Google, Wikipedia and Amazon.in on Jan 1).
+
+- The live tests ran through the proxy support that landed in 9f741d8 (crate::proxy,
+  HTTPS_PROXY / SSL_CERT_FILE); my own proxy patch from this round was dropped in
+  favour of it at the rebase.
+- GitHub scroll code read `document.firstElementChild.classList` and threw:
+  `document.firstElementChild` / `childElementCount` came from Node.prototype accessors
+  (native links have no element children for the document), because `dget` skips a name
+  that is already `in` the document. They are now defined on the document itself. The
+  doctype now has the document as parentNode and <html> as nextSibling.
+- runtime.rs `MICROTASK_DRAIN_MS` 500 -> 5000: a drain of promise jobs (which is where
+  `import()` evaluates a chunk) was cut off after 500 ms, leaving modules half run
+  ("u.l is not a function" in GitHub's cookie-consent element). Chrome has no such limit;
+  5 s still stops a runaway promise loop.
+- module_loader.rs: the module cap was raised to 4096 in 0fbd100 (GitHub's Issues page
+  needs ~140 chunks; past 96 every `import()` failed).
+  Modules now download in parallel: the static imports of each fetched module
+  (`static_import_specifiers`, a comment/string-aware scan) start on worker threads, and
+  priti12 calls the new `ModuleHost::prefetch` when `import()` queues its job, so a
+  webpack `Promise.all(chunks.map(import))` fetches together. GitHub Issues: time spent
+  waiting on module downloads 8.9 s -> 0.2 s, repo module evaluation 5.7 s -> 1.3 s.
+- customElements callback errors now print their stack.
+- Seen, not engine bugs: YouTube's player asks "Sign in to confirm you're not a bot",
+  Google answers "unusual traffic" and Amazon.in sends an AWS WAF challenge. All three
+  are the sites' bot checks for this data-centre address; left alone. The proxy also
+  blocks some image hosts (thumb.wikimedia.org, camo.githubusercontent.com), so those
+  pictures are missing in these screenshots only.
+- For the rendering side: the YouTube watch page's Subscribe button label is invisible
+  (white on white).
+
+Tests: `nirvana_js/tests/module_prefetch_test.rs`,
+`nirvana_js/tests/document_children_test.rs`.
+
 ## Round 57 (Jan 1 2027): events through shadow trees
 
 - dom_prelude.js `dispatch` builds the DOM §4.9 event path through shadow trees: a

@@ -141,7 +141,7 @@ pub(crate) struct ModuleRecord {
 #[derive(Default)]
 pub(crate) struct ModuleGraph {
     pub records: Vec<ModuleRecord>,
-    by_url: HashMap<(u16, Rc<str>, ModuleType), usize>,
+    pub(crate) by_url: HashMap<(u16, Rc<str>, ModuleType), usize>,
     async_counter: u64,
     /// Namespaces created while their module was still linking; filled once linked.
     pending_ns: Vec<usize>,
