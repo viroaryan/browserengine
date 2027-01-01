@@ -65,6 +65,15 @@ jobs:
           set -o pipefail
           ./gradlew :app:assembleRelease :app:testDebugUnitTest -PnirvanaEngine=prebuilt --no-daemon 2>&1 | tee ../gradle.log || {
             grep -E -A3 '^e: |What went wrong' ../gradle.log | grep -v '^--' | head -60 | while IFS= read -r l; do echo "::error::$l"; done
+            # Failed unit tests: class, test and the first line of the failure.
+            python3 - <<'PY' || true
+          import glob, xml.etree.ElementTree as ET
+          for f in glob.glob("app/build/test-results/**/*.xml", recursive=True):
+              for tc in ET.parse(f).getroot().iter("testcase"):
+                  for fail in list(tc.findall("failure")) + list(tc.findall("error")):
+                      msg = (fail.get("message") or fail.text or "").strip().splitlines()[:1]
+                      print(f"::error::test {tc.get('classname')}.{tc.get('name')}: {msg[0] if msg else ''}")
+          PY
             exit 1
           }
           mkdir -p ../out
