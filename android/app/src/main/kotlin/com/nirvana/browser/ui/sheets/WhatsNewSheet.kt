@@ -15,7 +15,8 @@ import com.nirvana.browser.ui.theme.TextRole
 
 /**
  * "What's new": shown once after an update that changes the app's look, so the changes are
- * found rather than missed. Bump [EDITION] with the next set of visible changes.
+ * found rather than missed. Bump [EDITION] with the next set of visible changes, and keep it to
+ * about six items so the Got it button stays on screen.
  */
 object WhatsNewSheet {
 
@@ -38,15 +39,7 @@ object WhatsNewSheet {
         Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
             "Deep in a long page, scroll up a little and a round button glides you to the top."),
         Item(R.drawable.ic_home, Ui.Wells.INDIGO, "A new start page",
-            "Soft moving colours, a greeting, raised shortcuts and Jump back in to your recent pages."),
-        Item(R.drawable.ic_refresh, Ui.Wells.GREEN, "Pull down to reload",
-            "At the top of any page, pull down and let go."),
-        Item(R.drawable.ic_grid, Ui.Wells.VIOLET, "Tabs you can swipe away",
-            "Swipe a tab card sideways to close it, and switch between normal and private tabs."),
-        Item(R.drawable.ic_share, Ui.Wells.BLUE, "Long-press any link",
-            "Open it in a new or private tab, copy it, share it or add it to your start page."),
-        Item(R.drawable.ic_more, Ui.Wells.SLATE, "A quicker menu",
-            "Everything in one grid, with Reader, Desktop and Dark pages as one-tap switches.")
+            "Soft moving colours, raised shortcuts and Jump back in. Pull down any page to reload.")
     )
 
     fun shouldShow(context: Context): Boolean =

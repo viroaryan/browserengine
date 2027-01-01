@@ -101,9 +101,9 @@ adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 shot 01_home_light 8
 adb shell pidof "$PKG" >/dev/null 2>&1 || log "MISSING app process after start (crashed?)"
 # The one-time "What's new" sheet comes up on a fresh install: keep a picture, then close it.
-if dump | find_node text "Got it" >/dev/null; then
+if dump | find_node text "What's new in Nirvana" >/dev/null; then
     shot 00_whats_new 1
-    tap text "Got it"
+    tap_scrolling text "Got it"
     sleep 1
     shot 01_home_light 2
 fi
