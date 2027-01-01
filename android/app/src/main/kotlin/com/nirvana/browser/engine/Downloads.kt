@@ -34,7 +34,8 @@ object Downloads {
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(name)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        offer.optString("mime").takeIf { it.isNotEmpty() }?.let { request.setMimeType(it) }
+        // Without a known type the server's type is used.
+        offer.optString("mime").takeIf { it.isNotEmpty() && it != "application/octet-stream" }?.let { request.setMimeType(it) }
         if (!cookie.isNullOrEmpty()) request.addRequestHeader("Cookie", cookie)
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

@@ -1566,6 +1566,92 @@ impl NirvanaEngine {
         ))
     }
 
+    /// The picture under a screen point (a long press on an image, also inside a link),
+    /// as a whole address, or `None` when there is none.
+    pub fn image_address_at(&self, screen_x: f32, screen_y: f32) -> Option<String> {
+        let hit = self.hit_test(screen_x, screen_y)?;
+        let dom = self.dom.as_ref()?;
+        let (x, y) = self.page_point(screen_x, screen_y);
+        let is_img = |n: NodeId| dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("img"));
+        let mut node = if is_img(hit.node_id) { Some(hit.node_id) } else { None };
+        if node.is_none() {
+            // A link or picture element around the image: the image under the point.
+            let root = self.layout_root.as_ref()?;
+            let mut stack = vec![hit.node_id];
+            while let Some(n) = stack.pop() {
+                if is_img(n)
+                    && let Some(b) = find_box_for_node(root, n)
+                {
+                    let bb = b.dimensions.border_box();
+                    if x >= bb.x() && x <= bb.x() + bb.width() && y >= bb.y() && y <= bb.y() + bb.height() {
+                        node = Some(n);
+                        break;
+                    }
+                }
+                stack.extend(dom.children(n));
+            }
+        }
+        let src = img_chosen_src(dom, node?)?;
+        let lower = src.to_ascii_lowercase();
+        if lower.starts_with("data:") || lower.starts_with("blob:") {
+            return Some(src);
+        }
+        let base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok())?;
+        let mut doc_base = base.clone();
+        let mut stack = vec![dom.root_id()];
+        while let Some(n) = stack.pop() {
+            if dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("base"))
+                && let Some(href) = dom.get_attribute(n, "href")
+                && let Ok(b) = base.join(href.trim())
+            {
+                doc_base = b;
+                break;
+            }
+            stack.extend(dom.children(n).into_iter().rev());
+        }
+        doc_base.join(&src).ok().map(|u| u.as_str().to_string())
+    }
+
+    /// "Save image": offers the picture at `address` for saving, as a download link
+    /// would ([`Self::take_script_download`]): a web picture's address, or a `data:` or
+    /// `blob:` picture's bytes. `false` when it cannot be saved.
+    pub fn save_image(&mut self, address: &str) -> bool {
+        let lower = address.trim().to_ascii_lowercase();
+        let inline = lower.starts_with("data:") || lower.starts_with("blob:");
+        if !inline && !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return false;
+        }
+        // A web address whose last part has no extension is saved as "image".
+        let name = if inline {
+            "image"
+        } else {
+            let named = Url::parse(address).ok().map(|u| crate::document_viewer::file_name(&u)).is_some_and(|n| n.contains('.'));
+            if named { "" } else { "image" }
+        };
+        let before = self.file_saves.len();
+        if let Some(js) = self.js_runtime.as_mut() {
+            let mut call = String::from("typeof __nirvanaDownload === 'function' && __nirvanaDownload(");
+            crate::interaction::push_json_str(&mut call, address.trim());
+            call.push(',');
+            crate::interaction::push_json_str(&mut call, name);
+            call.push(')');
+            let _ = js.eval(&call);
+        }
+        self.collect_script_downloads();
+        if self.file_saves.len() > before {
+            return true;
+        }
+        // No script on the page: a web picture is still downloaded by its address.
+        if !inline
+            && let Ok(url) = Url::parse(address.trim())
+            && let Some(offer) = crate::document_viewer::link_download_offer(&url, name, None)
+        {
+            self.file_saves.push_back((offer, None));
+            return true;
+        }
+        false
+    }
+
     /// Ends Find in page: the highlights go.
     pub fn clear_find(&mut self) {
         self.find_in_page("", 0);
@@ -8056,6 +8142,53 @@ pub fn iframe_embed(dom: &DomTree, node_id: NodeId) -> Option<nirvana_core::medi
         .find_map(nirvana_core::media_embed::media_embed)
 }
 
+/// The address an `<img>` shows: its `src`, or for a lazily loaded picture (a blank GIF
+/// placeholder, no `src`) its `data-src`, `data-original`, first `srcset` candidate or its
+/// `<picture>`'s first `<source>`.
+fn img_chosen_src(dom: &DomTree, node_id: NodeId) -> Option<String> {
+    let raw_src = dom.get_attribute(node_id, "src").map(|s| s.trim()).unwrap_or("");
+    if !raw_src.is_empty() && !raw_src.starts_with("data:image/gif") {
+        Some(raw_src.to_string())
+    } else {
+        dom.get_attribute(node_id, "data-src")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                dom.get_attribute(node_id, "data-original")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| dom.get_attribute(node_id, "srcset").and_then(first_srcset_url))
+            .or_else(|| {
+                dom.get_attribute(node_id, "data-srcset")
+                    .and_then(first_srcset_url)
+            })
+            .or_else(|| {
+                // Fall back to <picture><source srcset="..."> sibling when <img> has no src
+                dom.parent(node_id).and_then(|parent_id| {
+                    if dom.tag_name(parent_id).is_some_and(|t| t.eq_ignore_ascii_case("picture")) {
+                        dom.children(parent_id).into_iter().find_map(|sib| {
+                            if dom.tag_name(sib).is_some_and(|t| t.eq_ignore_ascii_case("source")) {
+                                dom.get_attribute(sib, "srcset").and_then(first_srcset_url)
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+            .or_else(|| {
+                if !raw_src.is_empty() {
+                    Some(raw_src.to_string())
+                } else {
+                    None
+                }
+            })
+    }
+}
+
 fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
     let mut images = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -8083,47 +8216,7 @@ fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("img")
         {
-            let raw_src = dom.get_attribute(node_id, "src").map(|s| s.trim()).unwrap_or("");
-            let chosen = if !raw_src.is_empty() && !raw_src.starts_with("data:image/gif") {
-                Some(raw_src.to_string())
-            } else {
-                dom.get_attribute(node_id, "data-src")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        dom.get_attribute(node_id, "data-original")
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                    })
-                    .or_else(|| dom.get_attribute(node_id, "srcset").and_then(first_srcset_url))
-                    .or_else(|| {
-                        dom.get_attribute(node_id, "data-srcset")
-                            .and_then(first_srcset_url)
-                    })
-                    .or_else(|| {
-                        // Fall back to <picture><source srcset="..."> sibling when <img> has no src
-                        dom.parent(node_id).and_then(|parent_id| {
-                            if dom.tag_name(parent_id).is_some_and(|t| t.eq_ignore_ascii_case("picture")) {
-                                dom.children(parent_id).into_iter().find_map(|sib| {
-                                    if dom.tag_name(sib).is_some_and(|t| t.eq_ignore_ascii_case("source")) {
-                                        dom.get_attribute(sib, "srcset").and_then(first_srcset_url)
-                                    } else {
-                                        None
-                                    }
-                                })
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .or_else(|| {
-                        if !raw_src.is_empty() {
-                            Some(raw_src.to_string())
-                        } else {
-                            None
-                        }
-                    })
-            };
+            let chosen = img_chosen_src(dom, node_id);
             if let Some(src) = chosen {
                 images.push((node_id, src));
             }

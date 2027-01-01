@@ -874,6 +874,20 @@ class NirvanaEngine internal constructor(
         return nativeSelectionHandles(nativePtr)
     }
 
+    /** The picture under the point (a long press), as a whole address, or null. */
+    @Synchronized
+    fun imageAddressAt(x: Float, y: Float): String? {
+        if (nativePtr == 0L) return null
+        return nativeImageAddressAt(nativePtr, x, y)
+    }
+
+    /** "Save image": offers the picture like a download link ([takeScriptDownload]). */
+    @Synchronized
+    fun saveImage(address: String): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeSaveImage(nativePtr, address)
+    }
+
     /** Ends Find in page: the highlights go. */
     @Synchronized
     fun clearFind() {
@@ -1050,6 +1064,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
+    private external fun nativeImageAddressAt(enginePtr: Long, x: Float, y: Float): String?
+    private external fun nativeSaveImage(enginePtr: Long, address: String): Boolean
     private external fun nativeSelectWordAt(enginePtr: Long, x: Float, y: Float): Boolean
     private external fun nativeDragSelectionHandle(enginePtr: Long, start: Boolean, x: Float, y: Float): Boolean
     private external fun nativeSelectAllText(enginePtr: Long)
