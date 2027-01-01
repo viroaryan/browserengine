@@ -1569,7 +1569,17 @@
   });
   getter(HP, 'htmlFor', function () { return this.getAttribute('for') || ''; }, function (v) { this.setAttribute('for', v); });
   // Reflected boolean attributes.
-  ['hidden', 'disabled', 'selected', 'required', 'readOnly', 'multiple', 'autofocus', 'autoplay', 'controls',
+  // `hidden` (HTML §6.1): "until-found", or whether the element is hidden.
+  getter(HP, 'hidden', function () {
+    var v = this.getAttribute('hidden');
+    if (v === null) return false;
+    return v.toLowerCase() === 'until-found' ? 'until-found' : true;
+  }, function (v) {
+    if (typeof v === 'string' && v.toLowerCase() === 'until-found') this.setAttribute('hidden', 'until-found');
+    else if (v) this.setAttribute('hidden', '');
+    else this.removeAttribute('hidden');
+  });
+  ['disabled', 'selected', 'required', 'readOnly', 'multiple', 'autofocus', 'autoplay', 'controls',
    'loop', 'muted', 'defaultMuted', 'playsInline', 'open', 'async', 'defer', 'noValidate', 'reversed', 'inert',
    'formNoValidate', 'isMap', 'noModule', 'allowFullscreen', 'default', 'indeterminate'].forEach(function (prop) {
     var attr = { readOnly: 'readonly', defaultMuted: 'muted', playsInline: 'playsinline', noValidate: 'novalidate', formNoValidate: 'formnovalidate', isMap: 'ismap', noModule: 'nomodule', allowFullscreen: 'allowfullscreen' }[prop] || prop;

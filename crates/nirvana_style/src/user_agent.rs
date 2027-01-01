@@ -100,8 +100,14 @@ slot {
     display: contents;
 }
 
-[hidden] {
-    display: none !important;
+[hidden]:not([hidden="until-found"]):not(embed) {
+    display: none;
+}
+
+/* HTML §15.3.1: a hidden="until-found" element keeps its box but not its contents, and
+   find-in-page or a fragment link reveals it (Wikipedia's collapsed mobile sections). */
+[hidden="until-found"]:not(embed) {
+    content-visibility: hidden;
 }
 
 html {

@@ -17,6 +17,33 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 61 (Jan 1 2027): a real `performance`, `hidden` as a UA rule
+
+- New `nirvana_js/src/dom/performance_prelude.js` (after the SVG prelude): `performance`
+  is a Performance (EventTarget) with User Timing 3 (`mark` options, `measure` between
+  marks / navigation timing names / an options object, the spec's errors), sorted
+  `getEntries*`, `clearResourceTimings`, `setResourceTimingBufferSize`, `toJSON`,
+  `eventCounts`, and a working PerformanceObserver (`entryTypes` or `type` + `buffered`,
+  delivered in a later task, `supportedEntryTypes`). Engine hooks
+  `__nirvanaPerfResource(url, start, end, initiator, status)` and
+  `__nirvanaPerfPaint(name, t)` add resource and paint entries; nothing calls them yet
+  (for the page-load side: call them from the loader and the first paint). Before,
+  `measure(n, a, b)` was always 0 ms, observers never fired and GitHub's route change
+  threw on the missing `clearResourceTimings`.
+- dom_prelude.js: `el.hidden` returns / sets "until-found" (HTML §6.1).
+- nirvana_style: `[hidden]` is now the UA rule `[hidden]:not([hidden="until-found"])
+  :not(embed) { display: none }` (was `!important`, and compute.rs also forced
+  `display: none` after the cascade), so author CSS overrides it as in Chrome;
+  `[hidden="until-found"]` gets `content-visibility: hidden` and keeps its box.
+- Checked live: GitHub's Code button opens the Clone panel; Wikipedia mobile sections are
+  collapsed and a tap on a heading opens one. A GitHub folder tap now routes in place,
+  but this workspace's proxy refuses GitHub's `_file_tree_layout` / `latest-commit` data
+  (403 "sessions are bound to their configured repositories"), so the folder shows
+  "Unable to load page" here only.
+
+Tests: `nirvana_js/tests/performance_timeline_test.rs`,
+`nirvana_android/tests/hidden_attribute_style_test.rs`.
+
 ## Round 60 (Jan 1 2027): YouTube search works by tap and typing
 
 - nirvana_style compute.rs / incremental.rs: `pointer-events: auto` was ignored (the

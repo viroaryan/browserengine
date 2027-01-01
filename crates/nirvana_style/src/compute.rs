@@ -1842,9 +1842,9 @@ fn apply_html_presentational_attrs(
     node_id: Id<Node>,
     computed: &mut ComputedValues,
 ) {
-    if dom.get_attribute(node_id, "hidden").is_some() {
-        computed.display = Display::None;
-    }
+    // `hidden` is the UA style sheet's `[hidden]` rule (HTML §15.3.1), which author CSS
+    // may override like any other; forcing `display: none` here beat every author rule
+    // and made `hidden="until-found"` disappear instead of keeping its box.
     // `<table align>` places the table itself (handled below), not its text.
     if let Some(align) = dom.get_attribute(node_id, "align")
         && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("table"))
