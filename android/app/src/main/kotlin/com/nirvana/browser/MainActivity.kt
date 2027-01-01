@@ -939,9 +939,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnClearUrl.setOnClickListener {
+            // Clearing leaves the field's empty-state panel (current page, paste, recent).
             etUrl.setText("")
             btnClearUrl.visibility = View.GONE
-            suggestionsScroll.visibility = View.GONE
         }
 
         etUrl.addTextChangedListener(object : TextWatcher {
@@ -1818,8 +1818,9 @@ class MainActivity : AppCompatActivity() {
     private fun scheduleOmniboxSuggestions(query: String) {
         val q = query.trim()
         val currentGen = ++suggestGen
-        if (q.isEmpty()) {
-            suggestionsScroll.visibility = View.GONE
+        val here = currentTab()
+        if (q.isEmpty() || (!here.isOnHome && !here.isSearchSerp && q == here.url)) {
+            renderOmniboxZeroState()
             return
         }
 
@@ -1854,6 +1855,118 @@ class MainActivity : AppCompatActivity() {
                 renderSuggestionsPanel(q, webSuggestions, localMatches.take(3))
             }
         }
+    }
+
+    /**
+     * What the focused address bar shows before anything is typed: the page you're on (copy
+     * or share it), Paste and go when the clipboard holds text, and your latest sites.
+     */
+    private fun renderOmniboxZeroState() {
+        val pal = currentPalette()
+        val tab = currentTab()
+        fun dp(v: Int) = Ui.dp(this, v)
+        suggestionsPanel.removeAllViews()
+        var count = 0
+
+        if (!tab.isOnHome && tab.url.isNotEmpty()) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = Ui.rounded(pal.controlBg, dp(18).toFloat())
+                setPadding(dp(12), dp(10), dp(6), dp(10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(dp(8), dp(6), dp(8), dp(6))
+                }
+            }
+            val icon = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) }
+            }
+            SiteIcons.bind(icon, tab.url, null, tab.title, pal, fetch = false)
+            card.addView(icon)
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(Ui.text(this, TextRole.BODY_STRONG, pal.primaryText,
+                if (tab.isSearchSerp) tab.searchQuery else tab.title.ifBlank { SiteIcons.hostOf(tab.url) ?: tab.url }, 1))
+            col.addView(Ui.text(this, TextRole.SUPPORTING, pal.secondaryText, formatOmniboxDisplay(tab.url), 1).apply {
+                setPadding(0, dp(2), 0, 0)
+            })
+            card.addView(col)
+            fun action(res: Int, label: String, onTap: () -> Unit) = ImageView(this).apply {
+                setImageResource(res)
+                setColorFilter(pal.accentColor)
+                val pad = dp(10)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                background = Ui.ripple(pal, null, dp(20).toFloat())
+                contentDescription = label
+                setOnClickListener { onTap() }
+            }
+            card.addView(action(R.drawable.ic_copy, "Copy link") {
+                copyToClipboard("Link", tab.url, "Link copied")
+                etUrl.clearFocus()
+                hideKeyboard()
+            })
+            card.addView(action(R.drawable.ic_share, "Share") {
+                etUrl.clearFocus()
+                hideKeyboard()
+                shareCurrentUrl()
+            })
+            suggestionsPanel.addView(card)
+            count++
+        }
+
+        // Only the clip's type is read here (no "pasted from clipboard" notice); the text is
+        // read when the row is tapped.
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val hasText = try {
+            cm.hasPrimaryClip() && cm.primaryClipDescription?.let {
+                it.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+                    it.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_URILIST) ||
+                    it.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_HTML)
+            } == true
+        } catch (_: SecurityException) {
+            false
+        }
+        if (hasText) {
+            suggestionsPanel.addView(buildSuggestionRow(R.drawable.ic_copy, "Paste and go", null) {
+                val text = try {
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+                } catch (_: SecurityException) {
+                    ""
+                }
+                if (text.isEmpty()) {
+                    notice("The clipboard is empty")
+                } else {
+                    hideKeyboard()
+                    suggestionsScroll.visibility = View.GONE
+                    submitOmniboxInput(text.take(2048))
+                }
+            })
+            count++
+        }
+
+        if (!tab.isIncognito) {
+            val seen = mutableSetOf<String>()
+            val recent = storage.getHistory().filter { h ->
+                h.url != tab.url && h.url.startsWith("http") && seen.add(SiteIcons.hostOf(h.url) ?: h.url)
+            }.take(4)
+            if (recent.isNotEmpty()) {
+                suggestionsPanel.addView(Ui.text(this, TextRole.LABEL, pal.secondaryText, "Recent").apply {
+                    setPadding(dp(16), dp(10), dp(16), dp(4))
+                })
+                for (h in recent) {
+                    suggestionsPanel.addView(buildSuggestionRow(R.drawable.ic_history, h.title.ifBlank { h.url }, h.url) {
+                        hideKeyboard()
+                        suggestionsScroll.visibility = View.GONE
+                        navigateTo(h.url)
+                    })
+                    count++
+                }
+            }
+        }
+        suggestionsScroll.visibility = if (count > 0) View.VISIBLE else View.GONE
     }
 
     private fun renderSuggestionsPanel(

@@ -31,6 +31,8 @@ object WhatsNewSheet {
             "Settings, Appearance: six accent colours. Bars, buttons, dialogs and the start page follow it."),
         Item(R.drawable.ic_download, Ui.Wells.TEAL, "Downloads in the menu",
             "Every file you saved, with live progress, ready to open with a tap."),
+        Item(R.drawable.ic_copy, Ui.Wells.GREEN, "A smarter address bar",
+            "Tap it to copy or share the page you're on, paste and go, or jump back to a recent site."),
         Item(R.drawable.ic_undo, Ui.Wells.ORANGE, "Undo a closed tab",
             "Closed one by mistake? Tap Undo, or Reopen closed tab in the tab switcher."),
         Item(R.drawable.ic_arrow_up, Ui.Wells.BLUE, "Back to top",
