@@ -638,6 +638,15 @@ object VideoPlayerDialog {
 
             root.addView(spinner, FrameLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40), Gravity.CENTER))
 
+            // The seek bar in Nirvana's colours: accent for what's played, a soft white for
+            // what's loaded, and a white scrubber.
+            video.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+                setPlayedColor(0xFFA5B4FC.toInt())
+                setScrubberColor(Color.WHITE)
+                setBufferedColor(0x66FFFFFF)
+                setUnplayedColor(0x33FFFFFF)
+            }
+
             // Double-tap anywhere: the left third rewinds 10 s, the right third skips
             // 10 s; a plain tap still reaches PlayerView's own controls.
             // A bubble on the tapped side says how far the double-tap moved (taps in a row add up).
