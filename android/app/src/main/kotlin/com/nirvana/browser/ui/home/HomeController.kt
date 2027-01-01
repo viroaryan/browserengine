@@ -105,6 +105,7 @@ object HomeController {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = Ui.dp(activity, 8) }
+                clipChildren = false
             }
             for (c in 0 until COLUMNS) row.addView(cells[start + c])
             container.addView(row)

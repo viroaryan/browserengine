@@ -13,13 +13,15 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.nirvana.browser.R
 import com.nirvana.browser.data.BrowserTab
+import com.nirvana.browser.ui.icons.SiteIcons
 import com.nirvana.browser.ui.kit.Ui
 import com.nirvana.browser.ui.theme.BrowserPalette
 import com.nirvana.browser.ui.theme.TextRole
 
 /**
- * The browser menu: five labelled quick actions for the current page, then the full list.
- * Toggles show a real switch so their state is readable at a glance.
+ * The browser menu: the current page (logo, title, address), five round quick actions, the
+ * page view toggles as pill chips that fill with the accent when on, then a four-column grid
+ * of tiles for everything else.
  */
 object OverflowMenuSheet {
 
@@ -55,38 +57,42 @@ object OverflowMenuSheet {
         val p = palette
         val dialog = BottomSheetDialog(activity)
         val onPage = !state.tab.isOnHome
+        fun dp(v: Int) = Ui.dp(activity, v)
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = Ui.rounded(p.surfaceBg, 0f).apply {
-                val r = Ui.dp(activity, 28).toFloat()
+                val r = dp(28).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 12))
+            setPadding(0, dp(10), 0, dp(14))
         }
         root.addView(View(activity).apply {
-            background = Ui.rounded(p.borderColor, Ui.dp(activity, 2).toFloat())
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 32), Ui.dp(activity, 4)).apply {
+            background = Ui.rounded(p.borderColor, dp(2).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = Ui.dp(activity, 14)
+                bottomMargin = dp(12)
             }
         })
 
-        // Quick actions for the page on screen.
+        // The page this menu acts on: its logo, title and address (or the start page).
+        root.addView(pageHeader(activity, state, p))
+
+        // Quick actions for the page on screen, as round buttons.
         val quick = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(Ui.dp(activity, 8), 0, Ui.dp(activity, 8), Ui.dp(activity, 10))
+            setPadding(dp(8), dp(4), dp(8), dp(12))
         }
-        fun quickAction(icon: Int, label: String, enabled: Boolean, tint: Int = p.primaryText, onClick: () -> Unit) {
+        fun quickAction(icon: Int, label: String, enabled: Boolean, tint: Int = p.primaryText, filled: Boolean = false, onClick: () -> Unit) {
             val cell = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 6))
+                setPadding(0, dp(4), 0, dp(4))
                 alpha = if (enabled) 1f else 0.38f
                 contentDescription = label
                 if (enabled) {
-                    background = Ui.ripple(p, null, Ui.dp(activity, 16).toFloat())
+                    background = Ui.ripple(p, null, dp(18).toFloat())
                     isClickable = true
                     setOnClickListener {
                         dialog.dismiss()
@@ -95,18 +101,18 @@ object OverflowMenuSheet {
                 }
             }
             val well = FrameLayout(activity).apply {
-                background = Ui.rounded(p.controlBg, Ui.dp(activity, 16).toFloat())
-                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 52), Ui.dp(activity, 44))
+                background = Ui.oval(if (filled) p.accentSoftBg else p.controlBg)
+                layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
             }
             well.addView(ImageView(activity).apply {
                 setImageResource(icon)
                 setColorFilter(tint)
-                layoutParams = FrameLayout.LayoutParams(Ui.dp(activity, 22), Ui.dp(activity, 22), Gravity.CENTER)
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
             cell.addView(well)
             cell.addView(Ui.text(activity, TextRole.CAPTION, p.secondaryText, label, 1).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, Ui.dp(activity, 7), 0, 0)
+                setPadding(0, dp(7), 0, 0)
             })
             quick.addView(cell)
         }
@@ -115,7 +121,8 @@ object OverflowMenuSheet {
             if (state.isBookmarked) R.drawable.ic_star_filled else R.drawable.ic_star_outline,
             if (state.isBookmarked) "Saved" else "Bookmark",
             onPage,
-            if (state.isBookmarked) p.accentColor else p.primaryText
+            if (state.isBookmarked) p.accentColor else p.primaryText,
+            filled = state.isBookmarked
         ) { callbacks.onToggleBookmark() }
         quickAction(R.drawable.ic_share, "Share", onPage) { callbacks.onShare() }
         quickAction(R.drawable.ic_pin, "Add to start", true) { callbacks.onPinToHome() }
@@ -125,60 +132,112 @@ object OverflowMenuSheet {
             onPage
         ) { callbacks.onReloadOrStop() }
         root.addView(quick)
-        root.addView(Ui.insetDivider(activity, p, 0))
 
-        val list = LinearLayout(activity).apply {
+        val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, Ui.dp(activity, 6), 0, 0)
-        }
-        fun item(icon: Int, title: String, enabled: Boolean = true, onClick: (View) -> Unit) {
-            var rowRef: View? = null
-            val row = Ui.row(activity, p, icon, title, enabled = enabled) {
-                val anchor = rowRef ?: return@row
-                onClick(anchor)
-                dialog.dismiss()
-            }
-            row.minimumHeight = Ui.dp(activity, 52)
-            row.setPadding(Ui.dp(activity, 20), row.paddingTop, Ui.dp(activity, 20), row.paddingBottom)
-            rowRef = row
-            list.addView(row)
-        }
-        fun toggle(icon: Int, title: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-            val sw = Ui.switch(activity, p, on)
-            val row = Ui.row(activity, p, icon, title, trailing = sw, enabled = enabled) {
-                sw.isChecked = !on
-                // Let the switch finish moving before the sheet slides away.
-                sw.postDelayed({
-                    dialog.dismiss()
-                    onClick()
-                }, 160)
-            }
-            row.minimumHeight = Ui.dp(activity, 52)
-            row.setPadding(Ui.dp(activity, 20), row.paddingTop, Ui.dp(activity, 16), row.paddingBottom)
-            list.addView(row)
+            setPadding(dp(16), 0, dp(16), 0)
         }
 
-        item(R.drawable.ic_add, "New tab") { callbacks.onNewTab() }
-        item(R.drawable.ic_incognito, "New private tab") { callbacks.onNewPrivateTab() }
-        item(R.drawable.ic_bookmarks, "Bookmarks") { callbacks.onOpenBookmarks() }
-        item(R.drawable.ic_history, "History") { callbacks.onOpenHistory() }
-        item(R.drawable.ic_search, "Find in page", enabled = onPage) { callbacks.onFindInPage() }
-        item(R.drawable.ic_save_pdf, "Save as PDF", enabled = onPage) { callbacks.onSaveAsPdf() }
-        toggle(R.drawable.ic_reader, "Reader view", state.tab.readerModeActive, enabled = onPage) {
-            callbacks.onToggleReaderMode()
+        // Page view toggles as pill chips that fill with the accent when on.
+        val chips = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = dp(14) }
         }
-        toggle(R.drawable.ic_desktop, "Desktop site", state.tab.desktopMode) { callbacks.onToggleDesktopMode() }
-        toggle(R.drawable.ic_dark_mode, "Dark web pages", state.forceDarkWeb) { callbacks.onToggleDarkWeb() }
-        list.addView(Ui.insetDivider(activity, p, 0).apply {
-            (layoutParams as LinearLayout.LayoutParams).setMargins(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 6))
-        })
-        item(R.drawable.ic_trash, "Clear browsing data") { callbacks.onClearBrowsingData() }
-        item(R.drawable.ic_settings, "Settings") { anchor -> callbacks.onOpenSettings(anchor) }
+        fun chip(icon: Int, label: String, on: Boolean, enabled: Boolean, last: Boolean = false, onClick: () -> Unit) {
+            val ink = if (on) p.onAccent else p.primaryText
+            val c = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { if (!last) marginEnd = dp(8) }
+                val r = dp(21).toFloat()
+                background = Ui.ripple(
+                    p,
+                    if (on) Ui.rounded(p.accentColor, r) else Ui.rounded(p.controlBg, r, p.borderColor, maxOf(1, Ui.dp(activity, 0.7f))),
+                    r
+                )
+                alpha = if (enabled) 1f else 0.38f
+                isClickable = enabled
+                contentDescription = "$label: ${if (on) "on" else "off"}"
+                if (enabled) {
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onClick()
+                    }
+                }
+            }
+            c.addView(ImageView(activity).apply {
+                setImageResource(icon)
+                setColorFilter(ink)
+                layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
+            })
+            c.addView(Ui.text(activity, TextRole.LABEL, ink, label, 1))
+            chips.addView(c)
+        }
+        chip(R.drawable.ic_reader, "Reader", state.tab.readerModeActive, onPage) { callbacks.onToggleReaderMode() }
+        chip(R.drawable.ic_desktop, "Desktop", state.tab.desktopMode, true) { callbacks.onToggleDesktopMode() }
+        chip(R.drawable.ic_dark_mode, "Dark pages", state.forceDarkWeb, true, last = true) { callbacks.onToggleDarkWeb() }
+        body.addView(chips)
+
+        // Everything else as a four-column grid of tiles.
+        class Tile(val icon: Int, val label: String, val enabled: Boolean, val tint: Int?, val onClick: (View) -> Unit)
+        val tiles = listOf(
+            Tile(R.drawable.ic_add, "New tab", true, null) { callbacks.onNewTab() },
+            Tile(R.drawable.ic_incognito, "Private tab", true, null) { callbacks.onNewPrivateTab() },
+            Tile(R.drawable.ic_bookmarks, "Bookmarks", true, null) { callbacks.onOpenBookmarks() },
+            Tile(R.drawable.ic_history, "History", true, null) { callbacks.onOpenHistory() },
+            Tile(R.drawable.ic_search, "Find", onPage, null) { callbacks.onFindInPage() },
+            Tile(R.drawable.ic_save_pdf, "Save PDF", onPage, null) { callbacks.onSaveAsPdf() },
+            Tile(R.drawable.ic_trash, "Clear data", true, p.dangerColor) { callbacks.onClearBrowsingData() },
+            Tile(R.drawable.ic_settings, "Settings", true, null) { anchor -> callbacks.onOpenSettings(anchor) }
+        )
+        val grid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        for (rowStart in tiles.indices step 4) {
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { bottomMargin = dp(8) }
+            }
+            for (i in rowStart until minOf(rowStart + 4, tiles.size)) {
+                val t = tiles[i]
+                val cell = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (i % 4 != 3) marginEnd = dp(8)
+                    }
+                    val r = dp(20).toFloat()
+                    background = Ui.ripple(p, Ui.rounded(p.controlBg, r), r)
+                    setPadding(dp(4), dp(14), dp(4), dp(12))
+                    alpha = if (t.enabled) 1f else 0.38f
+                    contentDescription = t.label
+                    isClickable = t.enabled
+                }
+                if (t.enabled) {
+                    cell.setOnClickListener {
+                        t.onClick(cell)
+                        dialog.dismiss()
+                    }
+                }
+                cell.addView(ImageView(activity).apply {
+                    setImageResource(t.icon)
+                    setColorFilter(t.tint ?: p.primaryText)
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                })
+                cell.addView(Ui.text(activity, TextRole.CAPTION, t.tint ?: p.primaryText, t.label, 1).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(8), 0, 0)
+                })
+                row.addView(cell)
+            }
+            grid.addView(row)
+        }
+        body.addView(grid)
 
         root.addView(ScrollView(activity).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            addView(list)
+            addView(body)
         })
 
         dialog.setContentView(root)
@@ -192,5 +251,61 @@ object OverflowMenuSheet {
         }
         dialog.window?.let { Ui.setSystemBarColors(it, status = null, navigation = p.surfaceBg) }
         dialog.show()
+    }
+
+    /** Logo, title and host of the current page, or the start page's emblem. */
+    private fun pageHeader(activity: Activity, state: State, p: BrowserPalette): View {
+        fun dp(v: Int) = Ui.dp(activity, v)
+        val tab = state.tab
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(20), dp(12))
+        }
+        val well = FrameLayout(activity).apply {
+            background = Ui.rounded(p.controlBg, dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(14) }
+        }
+        val logo = ImageView(activity).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+        }
+        val title: String
+        val sub: String
+        if (tab.isOnHome) {
+            if (tab.isIncognito) {
+                logo.setImageResource(R.drawable.ic_incognito)
+                logo.setColorFilter(p.accentColor)
+            } else {
+                logo.setImageResource(R.drawable.ic_nirvana_emblem)
+            }
+            title = if (tab.isIncognito) "Private tab" else "Start page"
+            sub = if (tab.isIncognito) "Nothing from this tab is kept" else "Nirvana"
+        } else {
+            val host = SiteIcons.hostOf(tab.url)
+            title = tab.title.ifBlank { host ?: tab.url }
+            sub = host ?: tab.url
+            SiteIcons.bind(logo, tab.url, null, title, p, fetch = false)
+        }
+        well.addView(logo)
+        row.addView(well)
+        val col = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(Ui.text(activity, TextRole.BODY_STRONG, p.primaryText, title, 1))
+        col.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, sub, 1).apply {
+            setPadding(0, dp(2), 0, 0)
+        })
+        row.addView(col)
+        if (!tab.isOnHome) {
+            val secure = tab.url.startsWith("https://")
+            row.addView(ImageView(activity).apply {
+                setImageResource(if (secure) R.drawable.ic_lock else R.drawable.ic_lock_open)
+                setColorFilter(if (secure) p.shieldColor else p.dangerColor)
+                contentDescription = if (secure) "Secure connection" else "Connection is not secure"
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(10) }
+            })
+        }
+        return row
     }
 }
