@@ -17,7 +17,10 @@ const PROXY_HELPERS: &str = r#"
     // Standard CSS property names, so `'opacity' in el.style` is true as in browsers.
     // Animation libraries (GSAP's CSSPlugin, Velocity, jQuery's vendor-prefix probe) use
     // that check to decide whether a key is a style or a plain property.
-    var __cssProps = (function () {
+    // Built on first use (about 400 names, each camel-cased), not for every page.
+    var __cssPropsSet = null;
+    function __cssProps() { return __cssPropsSet || (__cssPropsSet = __buildCssProps()); }
+    function __buildCssProps() {
         var names = ('align-content align-items align-self all animation animation-composition animation-delay animation-direction ' +
             'animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function ' +
             'appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode ' +
@@ -82,11 +85,11 @@ const PROXY_HELPERS: &str = r#"
         }
         ['cssText', 'cssFloat', 'length', 'parentRule'].forEach(function (k) { set[k] = true; });
         return set;
-    })();
+    }
     globalThis.__createStyleProxy = function(target, el) {
         var proxy = new Proxy(target, {
             has(t, p) {
-                return (typeof p === 'string' && __cssProps[p] === true) || (p in t);
+                return (typeof p === 'string' && __cssProps()[p] === true) || (p in t);
             },
             get(t, p) {
                 if (p === 'length') return t.__styleLength();

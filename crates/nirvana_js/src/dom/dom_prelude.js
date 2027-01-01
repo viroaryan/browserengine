@@ -1431,23 +1431,25 @@
         return null;
       }
     }
+    var HANDLER_PROTOS = [HP, g.SVGElement && g.SVGElement.prototype, Document.prototype].filter(Boolean);
     NAMES.forEach(function (ev) {
       var name = 'on' + ev;
-      [HP, g.SVGElement && g.SVGElement.prototype, Document.prototype].forEach(function (proto) {
-        if (!proto) return;
-        getter(proto, name, function () {
-          // Document has the handlers (GlobalEventHandlers) but no content attributes.
-          var code = typeof this.getAttribute === 'function' ? this.getAttribute(name) : null, h = slot(this)[name];
-          // A property set after the attribute wins until the attribute changes.
-          if (h && h.attr === code) return h.fn;
-          if (code == null) return h ? h.fn : null;
-          var fn = h && h.compiledFrom === code ? h.fn : compile(this, name, code);
-          slot(this)[name] = { fn: fn, attr: code, compiledFrom: code };
-          return fn;
-        }, function (fn) {
-          slot(this)[name] = { fn: typeof fn === 'function' ? fn : null, attr: typeof this.getAttribute === 'function' ? this.getAttribute(name) : null };
-        });
-      });
+      // One getter and setter per handler, shared by the three prototypes (made once per
+      // page for about 90 handlers, so building them three times showed in page set-up).
+      var get = function () {
+        // Document has the handlers (GlobalEventHandlers) but no content attributes.
+        var code = typeof this.getAttribute === 'function' ? this.getAttribute(name) : null, h = slot(this)[name];
+        // A property set after the attribute wins until the attribute changes.
+        if (h && h.attr === code) return h.fn;
+        if (code == null) return h ? h.fn : null;
+        var fn = h && h.compiledFrom === code ? h.fn : compile(this, name, code);
+        slot(this)[name] = { fn: fn, attr: code, compiledFrom: code };
+        return fn;
+      };
+      var set = function (fn) {
+        slot(this)[name] = { fn: typeof fn === 'function' ? fn : null, attr: typeof this.getAttribute === 'function' ? this.getAttribute(name) : null };
+      };
+      for (var i = 0; i < HANDLER_PROTOS.length; i++) getter(HANDLER_PROTOS[i], name, get, set);
     });
   })();
   // label.control (HTML §4.10.4): the element named by `for`, or else the first labelable

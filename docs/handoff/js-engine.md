@@ -17,6 +17,29 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 52 (Jan 1 2027): less JS set-up per page
+
+- In the app the commit thread is warmed at start-up, so every page pays the warm realm
+  set-up (realm_bench, about 20 ms), 14 ms of it running the built-in preludes.
+- cssom_prelude.js: the ~1,200 `CSSStyleDeclaration.prototype` IDL accessors are
+  defined by `ensureIdl()` on the first declaration (`makeDecl`, `getComputedStyle`)
+  instead of at set-up. Element `style` objects are proxies over a raw object and do
+  not use these accessors. Reflection on `CSSStyleDeclaration.prototype` before any
+  declaration exists shows no per-property accessors yet.
+- document.rs PROXY_HELPERS: the CSS property-name set behind `'x' in el.style` is
+  built on first use (`__cssProps()`).
+- dom_prelude.js: the ~90 `on<event>` handler accessors share one getter/setter pair
+  across HTMLElement, SVGElement and Document prototypes.
+- realm_bench warm 19.7 -> 14.7 ms; page-load bench warm `realm` column 18.8-20.9 ->
+  14.7-16.8 ms.
+- Found, not fixed yet: `Heap::transition_shape` copies the whole entry list at each
+  new property, about 8M instructions (10%) per warm realm from the big prototypes.
+  Sharing the list between a shape and its child (append in place when the parent is
+  the list's tip) is the next step; the hot `get_data_at` / `set_data_at_checked`
+  paths must not get slower.
+
+Tests: `nirvana_js/tests/lazy_css_tables_test.rs`.
+
 ## Round 51 (Jan 1 2027): big page scripts parsed lazily; window.event
 
 - Page scripts of 128 KB or more (`vm::LAZY_PARSE_MIN_BYTES`) go through

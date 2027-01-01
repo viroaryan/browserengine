@@ -121,6 +121,7 @@
   var CSSStyleDeclaration = iface('CSSStyleDeclaration');
   // owner: { state, changed(), rule }
   function makeDecl(state, rule) {
+    ensureIdl();
     var d = make(CSSStyleDeclaration);
     priv.set(d, { state: state || '', rule: rule || null, n: 0 });
     declIndices(d);
@@ -198,8 +199,13 @@
     return r[1];
   });
   // One attribute per property: `style.backgroundColor`, `style['background-color']`,
-  // `style.webkitTransform`, `style.cssFloat`.
-  (function () {
+  // `style.webkitTransform`, `style.cssFloat`. About 1,200 accessors, which take a few
+  // milliseconds to define, so they are defined when the first declaration is made
+  // (`makeDecl`, `getComputedStyle`) rather than for every page.
+  var idlReady = false;
+  function ensureIdl() {
+    if (idlReady) return;
+    idlReady = true;
     var names = N.idl();
     for (var i = 0; i < names.length; i++) {
       (function (attr, prop) {
@@ -218,7 +224,7 @@
         });
       })(names[i][0], names[i][1]);
     }
-  })();
+  }
 
   // ---- getComputedStyle ---------------------------------------------------------------
   var orderCache = null;
@@ -393,6 +399,7 @@
     var host = { c: true, el: el, pseudo: '', ok: true, host: null };
     host.host = host;
     var rec = ps.name ? { c: true, el: el, pseudo: ps.name, ok: ps.ok, host: host } : (ps.ok ? host : { c: true, el: el, pseudo: '', ok: false, host: host });
+    ensureIdl();
     var d = make(CSSStyleDeclaration);
     priv.set(d, rec);
     return d;
