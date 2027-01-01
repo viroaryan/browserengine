@@ -6272,6 +6272,11 @@ fn always_sets_completion(s: &Stmt) -> bool {
     }
 }
 
+/// IsSimpleParameterList: plain identifiers only, with no default and no rest.
+fn simple_params(params: &[crate::ast::Param]) -> bool {
+    params.iter().all(|p| !p.rest && p.default.is_none() && matches!(p.pattern, crate::ast::Pattern::Ident(..)))
+}
+
 #[cfg(test)]
 mod lazy_tests {
     use std::rc::Rc;
@@ -6322,9 +6327,4 @@ mod lazy_tests {
         assert_eq!(envs.len(), 2);
         assert!(Rc::ptr_eq(&envs[0], &envs[1]));
     }
-}
-
-/// IsSimpleParameterList: plain identifiers only, with no default and no rest.
-fn simple_params(params: &[crate::ast::Param]) -> bool {
-    params.iter().all(|p| !p.rest && p.default.is_none() && matches!(p.pattern, crate::ast::Pattern::Ident(..)))
 }

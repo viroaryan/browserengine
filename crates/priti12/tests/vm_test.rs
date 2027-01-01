@@ -1371,20 +1371,22 @@ fn reentrant_getter_and_proxy_throw_range_error_instead_of_stack_overflow() {
 
 #[test]
 fn huge_sparse_writes_raise_range_error_instead_of_aborting() {
-    // Arrays are stored densely: these used to try to allocate tens of gigabytes.
+    // Huge indices and lengths switch the array to sparse storage (no tens of gigabytes
+    // allocated); only lengths past 2^32 - 1 are RangeErrors. Expected values from Node.
     assert_eq!(
         val(r#"
             var r = [];
-            try { var a = []; a[2147483648] = 1; r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
-            try { var b = []; b.length = 4294967295; r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
-            try { new Array(4294967295); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { var a = []; a[2147483648] = 1; r.push(a.length); } catch (e) { r.push(e instanceof RangeError); }
+            try { var b = []; b.length = 4294967295; r.push(b.length); } catch (e) { r.push(e instanceof RangeError); }
+            try { r.push(new Array(4294967295).length); } catch (e) { r.push(e instanceof RangeError); }
             try { Array.prototype.slice.call({ length: 4294967296 }, 0); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
             try { Array.prototype.map.call({ length: 1e10 }, function (x) { return x; }); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { var d = []; d.length = 4294967296; r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
             var c = []; c[5] = 1;
             r.push(c.length);
             r.join(',')
         "#),
-        "true,true,true,true,true,6"
+        "2147483649,4294967295,4294967295,true,true,true,6"
     );
 }
 

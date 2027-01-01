@@ -10783,10 +10783,10 @@ impl Vm {
                     }
                     return Ok(true);
                 }
-                if i >= cur_len {
-                    if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind {
-                        el.resize(i + 1, Val::Empty);
-                    }
+                if i >= cur_len
+                    && let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind
+                {
+                    el.resize(i + 1, Val::Empty);
                 }
                 if let Slot::Data(v) = &prop.slot
                     && prop.enumerable
