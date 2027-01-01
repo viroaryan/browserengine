@@ -329,6 +329,7 @@ class MainActivity : AppCompatActivity() {
         setupBackDispatcher()
         initFirstTab()
         applyPrefsToUiAndEngine()
+        if (currentTab().isOnHome) animateHomeIn()
         if (!siteRequests.onNotificationIntent(intent)) handleIncomingIntent(intent)
     }
 
@@ -1354,6 +1355,30 @@ class MainActivity : AppCompatActivity() {
         toolbarScrollBehavior.resetVisible()
         updateTabUiState()
         updateShieldBadge()
+        animateHomeIn()
+    }
+
+    /**
+     * The start page's blocks rise into place one after another (logo, greeting, name,
+     * search box, shortcuts, blocking card). With system animations off they just appear.
+     */
+    private fun animateHomeIn() {
+        val column = homeLayout.getChildAt(0) as? android.view.ViewGroup ?: return
+        val rise = Ui.dp(this, 18).toFloat()
+        val ease = android.view.animation.DecelerateInterpolator(2f)
+        for (i in 0 until column.childCount) {
+            val child = column.getChildAt(i)
+            child.animate().cancel()
+            child.alpha = 0f
+            child.translationY = rise
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(40L * i)
+                .setDuration(420)
+                .setInterpolator(ease)
+                .start()
+        }
     }
 
     /**
@@ -1388,7 +1413,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         // The native session is the source of truth for the badge; never under-report the model.
-        tvTabCount.text = getString(R.string.count_value, maxOf(tabs.size, nirvanaView.tabCount()))
+        val countText = getString(R.string.count_value, maxOf(tabs.size, nirvanaView.tabCount()))
+        if (tvTabCount.text?.toString() != countText && !tvTabCount.text.isNullOrEmpty()) {
+            // A small bump when the number of tabs changes.
+            tvTabCount.animate().cancel()
+            tvTabCount.scaleX = 1.3f
+            tvTabCount.scaleY = 1.3f
+            tvTabCount.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                .setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+        }
+        tvTabCount.text = countText
         val canGoBack = tab.backStack.isNotEmpty() || !tab.isOnHome
         btnBack.isEnabled = canGoBack
         btnBack.alpha = if (canGoBack) 1.0f else 0.32f

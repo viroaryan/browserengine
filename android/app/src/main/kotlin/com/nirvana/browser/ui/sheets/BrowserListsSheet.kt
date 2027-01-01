@@ -217,10 +217,19 @@ object BrowserListsSheet {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(Ui.dp(activity, 32), Ui.dp(activity, 28), Ui.dp(activity, 32), Ui.dp(activity, 36))
-            addView(Ui.icon(activity, icon, 28, p.secondaryText))
-            addView(Ui.text(activity, TextRole.BODY_STRONG, p.primaryText, title).apply {
+            // The empty state's icon in a large soft accent circle.
+            addView(android.widget.FrameLayout(activity).apply {
+                background = Ui.oval(p.accentSoftBg)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 76), Ui.dp(activity, 76))
+                addView(ImageView(activity).apply {
+                    setImageResource(icon)
+                    setColorFilter(p.accentColor)
+                    layoutParams = android.widget.FrameLayout.LayoutParams(Ui.dp(activity, 32), Ui.dp(activity, 32), Gravity.CENTER)
+                })
+            })
+            addView(Ui.text(activity, TextRole.HEADLINE, p.primaryText, title).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, Ui.dp(activity, 12), 0, Ui.dp(activity, 4))
+                setPadding(0, Ui.dp(activity, 16), 0, Ui.dp(activity, 6))
             })
             addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, body).apply { gravity = Gravity.CENTER })
         }
@@ -248,14 +257,20 @@ object BrowserListsSheet {
         }
         val subtitle = if (meta != null) "$host  ·  $meta" else host
         val row = Ui.row(activity, p, null, title.ifBlank { host }, subtitle, remove, onClick = onOpen)
-        row.setPadding(Ui.dp(activity, 20), Ui.dp(activity, 8), Ui.dp(activity, 6), Ui.dp(activity, 8))
-        val icon = ImageView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 28), Ui.dp(activity, 28)).apply {
-                marginEnd = Ui.dp(activity, 16)
+        row.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 6), Ui.dp(activity, 8))
+        // The site's logo on a small rounded tile, like the start page shortcuts.
+        val tile = android.widget.FrameLayout(activity).apply {
+            background = Ui.rounded(p.controlBg, Ui.dp(activity, 12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 42), Ui.dp(activity, 42)).apply {
+                marginEnd = Ui.dp(activity, 14)
             }
         }
+        val icon = ImageView(activity).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(Ui.dp(activity, 24), Ui.dp(activity, 24), Gravity.CENTER)
+        }
         SiteIcons.bind(icon, url, null, title.ifBlank { host }, p, fetch = fetchIcon)
-        row.addView(icon, 0)
+        tile.addView(icon)
+        row.addView(tile, 0)
         return row
     }
 

@@ -207,7 +207,7 @@ object VideoPlayerDialog {
         }
         private val spinner = ProgressBar(activity).apply {
             isIndeterminate = true
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFFA5B4FC.toInt())
         }
         private var errorPanel: LinearLayout? = null
         private var errorDetailView: TextView? = null
@@ -640,9 +640,20 @@ object VideoPlayerDialog {
 
             // Double-tap anywhere: the left third rewinds 10 s, the right third skips
             // 10 s; a plain tap still reaches PlayerView's own controls.
+            // A bubble on the tapped side says how far the double-tap moved (taps in a row add up).
+            val rewindBubble = seekBubble()
+            val forwardBubble = seekBubble()
+            root.addView(rewindBubble, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START
+            ).apply { marginStart = Ui.dp(activity, 40) })
+            root.addView(forwardBubble, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END
+            ).apply { marginEnd = Ui.dp(activity, 40) })
             val taps = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    seekBy(if (e.x < root.width / 3f) -10_000L else 10_000L)
+                    val back = e.x < root.width / 3f
+                    seekBy(if (back) -10_000L else 10_000L)
+                    showSeekBubble(if (back) rewindBubble else forwardBubble, back)
                     return true
                 }
             })
@@ -723,12 +734,27 @@ object VideoPlayerDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
             ))
 
-            // Top bar: close, title/host, speed, resize mode, and quality/tracks picker.
+            // Top bar: close, title/host, speed, resize mode, and quality/tracks picker, over a
+            // dark fade so it reads on bright video, and shown and hidden with the controls.
             val bar = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(Ui.dp(activity, 8), Ui.dp(activity, 12), Ui.dp(activity, 12), Ui.dp(activity, 8))
+                setPadding(Ui.dp(activity, 8), Ui.dp(activity, 12), Ui.dp(activity, 12), Ui.dp(activity, 28))
+                background = android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(0xB3000000.toInt(), 0x59000000, 0x00000000)
+                )
             }
+            video.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                val show = visibility == View.VISIBLE
+                bar.animate().cancel()
+                if (show) {
+                    bar.visibility = View.VISIBLE
+                    bar.animate().alpha(1f).setDuration(180).start()
+                } else {
+                    bar.animate().alpha(0f).setDuration(220).withEndAction { bar.visibility = View.GONE }.start()
+                }
+            })
             bar.addView(ImageView(activity).apply {
                 setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
                 setColorFilter(Color.WHITE)
@@ -785,6 +811,34 @@ object VideoPlayerDialog {
             root.addView(bar, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
             ))
+        }
+
+        private var seekRunMs = 0L
+        private var seekRunBack = false
+
+        /** The round label that flashes on the side of a double-tap seek. */
+        private fun seekBubble(): TextView = TextView(activity).apply {
+            Type.apply(this, TextRole.BODY_STRONG)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minWidth = Ui.dp(activity, 96)
+            setPadding(Ui.dp(activity, 18), Ui.dp(activity, 14), Ui.dp(activity, 18), Ui.dp(activity, 14))
+            background = Ui.rounded(0x66000000, Ui.dp(activity, 28).toFloat(), 0x33FFFFFF, Ui.dp(activity, 1))
+            alpha = 0f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        private fun showSeekBubble(bubble: TextView, back: Boolean) {
+            seekRunMs = if (bubble.alpha > 0f && seekRunBack == back) seekRunMs + 10_000L else 10_000L
+            seekRunBack = back
+            val secs = seekRunMs / 1000
+            bubble.text = if (back) "\u00AB  $secs s" else "$secs s  \u00BB"
+            bubble.animate().cancel()
+            bubble.scaleX = 0.88f
+            bubble.scaleY = 0.88f
+            bubble.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(120).withEndAction {
+                bubble.animate().alpha(0f).setStartDelay(520).setDuration(260).start()
+            }.start()
         }
 
         private fun showTrackPicker() {
