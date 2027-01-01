@@ -1419,6 +1419,153 @@ impl NirvanaEngine {
         count
     }
 
+    /// The text geometry of the page as laid out now, with the DOM it was read against.
+    fn with_page_text<R>(&self, f: impl FnOnce(&nirvana_layout::text_geometry::TextGeometry, &DomTree) -> R) -> Option<R> {
+        let root = self.layout_root.as_ref()?;
+        if let Some(shared) = self.shared_dom.as_ref()
+            && let Ok(dom) = shared.try_borrow()
+        {
+            let geometry = nirvana_layout::text_geometry::TextGeometry::collect(root, &dom);
+            return Some(f(&geometry, &dom));
+        }
+        let dom = self.dom.as_ref()?;
+        let geometry = nirvana_layout::text_geometry::TextGeometry::collect(root, dom);
+        Some(f(&geometry, dom))
+    }
+
+    /// A screen point as a page point (CSS px).
+    fn page_point(&self, screen_x: f32, screen_y: f32) -> (f32, f32) {
+        let s = self.render_scale();
+        (screen_x / s + self.scroll_x, screen_y / s + self.scroll_y)
+    }
+
+    /// Sets the user's selection through the page's `Selection`, from `a` to `b` (DOM
+    /// boundary points), so the page sees `selectionchange` and `getSelection()`.
+    fn set_user_selection(&mut self, a: (NodeId, usize), b: (NodeId, usize)) -> bool {
+        let Some(js) = self.js_runtime.as_mut() else { return false };
+        let _ = js.eval(&format!("__nirvanaSelOffsets=[{},{}]", a.1, b.1));
+        let ok = js.call_global_with_nodes("__nirvanaUserSelect", &[a.0, b.0]).unwrap_or(false);
+        self.render_guarded();
+        ok
+    }
+
+    /// Long press on text: selects the word under the point (letters and digits of any
+    /// script, with the marks and joiners they carry, and apostrophes inside a word).
+    /// `false` when the point is not on text.
+    pub fn select_word_at(&mut self, screen_x: f32, screen_y: f32) -> bool {
+        let (x, y) = self.page_point(screen_x, screen_y);
+        let word = self.with_page_text(|geometry, dom| {
+            let (node, offset) = geometry.caret_at(dom, None, x, y)?;
+            // Only text under the finger, not the nearest text to a blank area.
+            let data = dom.character_data(node)?;
+            let len = data.chars().count();
+            let on_text = geometry
+                .text_rects(dom, node, 0, len)
+                .iter()
+                .any(|r| x >= r.x() - 2.0 && x <= r.x() + r.width() + 2.0 && y >= r.y() && y <= r.y() + r.height());
+            if !on_text {
+                return None;
+            }
+            let chars: Vec<char> = data.chars().collect();
+            let word = |i: usize| chars.get(i).is_some_and(|&c| is_word_char(c) || (is_apostrophe(c) && i > 0 && i + 1 < chars.len() && is_word_char(chars[i - 1]) && is_word_char(chars[i + 1])));
+            // The caret may sit just after the word when the finger is on its last half.
+            let mut at = offset.min(len);
+            if !word(at) && at > 0 && word(at - 1) {
+                at -= 1;
+            }
+            if !word(at) {
+                return None;
+            }
+            let mut start = at;
+            while start > 0 && word(start - 1) {
+                start -= 1;
+            }
+            let mut end = at;
+            while end < len && word(end) {
+                end += 1;
+            }
+            Some(((node, start), (node, end)))
+        });
+        match word.flatten() {
+            Some((a, b)) => self.set_user_selection(a, b),
+            None => false,
+        }
+    }
+
+    /// Drags a selection handle to the screen point: the other end stays and this end
+    /// follows the finger, character by character. `start` says which handle.
+    pub fn drag_selection_handle(&mut self, start: bool, screen_x: f32, screen_y: f32) -> bool {
+        let (x, y) = self.page_point(screen_x, screen_y);
+        let ends = self.with_page_text(|geometry, dom| {
+            let range = dom.selection()?;
+            let fixed = if start { (range.end_container(), range.end_offset()) } else { (range.start_container(), range.start_offset()) };
+            let moved = geometry.caret_at(dom, None, x, y)?;
+            Some((fixed, moved))
+        });
+        match ends.flatten() {
+            Some((fixed, moved)) if fixed != moved => self.set_user_selection(fixed, moved),
+            _ => false,
+        }
+    }
+
+    /// Select all: the page's whole text.
+    pub fn select_all_text(&mut self) {
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.eval("typeof __nirvanaUserSelectAll === 'function' && __nirvanaUserSelectAll()");
+        }
+        self.render_guarded();
+    }
+
+    /// Ends the user's selection (a tap elsewhere, Copy done).
+    pub fn clear_text_selection(&mut self) {
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.eval("typeof __nirvanaUserClearSelection === 'function' && __nirvanaUserClearSelection()");
+        }
+        self.render_guarded();
+    }
+
+    /// The selected text as a reader sees it (for Copy, Share and Search).
+    pub fn selected_text(&self) -> Option<String> {
+        self.with_page_text(|geometry, dom| dom.selection().map(|r| geometry.range_text(dom, r)))
+            .flatten()
+            .filter(|t| !t.is_empty())
+    }
+
+    /// Where the selection's handles go, as JSON in screen px:
+    /// `{"start":[x,y,height],"end":[x,y,height],"box":[left,top,right,bottom]}`: the
+    /// start handle under the first character's left edge, the end handle under the last
+    /// one's right edge, and the box the toolbar floats above. `None` with no selection.
+    pub fn selection_handles(&self) -> Option<String> {
+        let rects = self.with_page_text(|geometry, dom| dom.selection().map(|r| geometry.range_rects(dom, r)))??;
+        let mut sorted = rects;
+        sorted.sort_by(|a, b| a.y().total_cmp(&b.y()).then(a.x().total_cmp(&b.x())));
+        let first = *sorted.first()?;
+        let last = *sorted.last()?;
+        let s = self.render_scale();
+        let sx = |x: f32| (x - self.scroll_x) * s;
+        let sy = |y: f32| (y - self.scroll_y) * s;
+        let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for rect in &sorted {
+            l = l.min(rect.x());
+            t = t.min(rect.y());
+            r = r.max(rect.x() + rect.width());
+            b = b.max(rect.y() + rect.height());
+        }
+        Some(format!(
+            "{{\"start\":[{:.1},{:.1},{:.1}],\"end\":[{:.1},{:.1},{:.1}],\"box\":[{:.1},{:.1},{:.1},{:.1}]}}",
+            sx(first.x()),
+            sy(first.y()),
+            first.height() * s,
+            sx(last.x() + last.width()),
+            sy(last.y()),
+            last.height() * s,
+            sx(l),
+            sy(t),
+            sx(r),
+            sy(b)
+        ))
+    }
+
     /// Ends Find in page: the highlights go.
     pub fn clear_find(&mut self) {
         self.find_in_page("", 0);
@@ -8245,6 +8392,19 @@ fn collect_reader_blocks(dom: &DomTree, node_id: NodeId, out: &mut Vec<String>) 
     for child in dom.children(node_id) {
         collect_reader_blocks(dom, child, out);
     }
+}
+
+/// A character a long press selects with its word: letters and digits of any script and
+/// the marks, joiners and no-break pieces that belong to them (Devanagari vowel signs and
+/// virama, zero-width joiners).
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(c, '\u{200c}' | '\u{200d}' | '_')
+        || matches!(c as u32, 0x0300..=0x036F | 0x0900..=0x0DFF | 0x1AB0..=0x1AFF | 0x20D0..=0x20FF) && !matches!(c, '।' | '॥')
+}
+
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '’')
 }
 
 /// Makes every `src="…"` and `href="…"` in reader HTML a whole address against `base`

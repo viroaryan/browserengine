@@ -1157,3 +1157,28 @@ What was fake or unused, and what it is now:
 - Screenshot: /mnt/project-files/browserengine-shots/round54-reader-view-before-after.png.
 - Still unused in `browser_ux_bridge`: its reader and find sessions (the engine calls
   the extractor directly).
+
+## Round 55: selecting and copying page text (Jan 1)
+- **Missing:** a long press did something only on a link; text on a page could not be
+  selected, copied, shared or searched. The DOM Selection (`range_prelude.js`) and its
+  painting (`paint_document_selection`) and `TextGeometry::caret_at` were there, used
+  only by page script.
+- Engine: `select_word_at(x, y)` (the word under the finger: letters and digits of any
+  script with their marks and joiners, apostrophes inside a word; nothing off the text),
+  `drag_selection_handle(start, x, y)`, `select_all_text`, `clear_text_selection`, all
+  through the page's own `Selection` (prelude `__nirvanaUserSelect`, `...SelectAll`,
+  `...ClearSelection`), so the page sees `selectionchange` and `getSelection()`;
+  `selected_text` from new `TextGeometry::range_text` (only painted text, in reading order,
+  white space as shown, a line break between lines: no script or style text);
+  `selection_handles` (JSON, screen px). JNI for each.
+- Kotlin `engine/TextSelectionUi.kt`: two drop handles (PopupWindows) that drag the ends,
+  and the floating ActionMode with Copy, Share, Web search (new tab) and Select all; the
+  handles follow the page as it scrolls; a tap, Back or a new page ends the selection.
+  `NirvanaView.onLongPress` selects text when it is not on a link or a field.
+- Tests: `text_selection_test.rs` (4: English, Hindi, apostrophes, off-text, handles,
+  select all without script text, painted highlight). Suite 4112 pass, 1 known; Kotlin CI
+  and aarch64 clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round55-text-selection.png (the
+  toolbar is Android's own and is not in the engine picture).
+- Left: text inside fields (`input`/`textarea`) keeps its own handling; no magnifier
+  while dragging.

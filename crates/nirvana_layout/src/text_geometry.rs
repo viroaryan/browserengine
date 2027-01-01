@@ -152,6 +152,69 @@ impl TextGeometry {
         out
     }
 
+    /// The text inside `range` as a reader sees it, for Copy: only painted text (no
+    /// script or style text), in reading order, white space collapsed as shown, a line
+    /// break between pieces on different lines.
+    pub fn range_text(&self, dom: &DomTree, range: &nirvana_dom::Range) -> String {
+        use nirvana_dom::range_selection::compare_boundary_points_raw as cmp;
+        use std::cmp::Ordering::{Greater, Less};
+        let start = BoundaryPoint::new(range.start_container(), range.start_offset());
+        let end = BoundaryPoint::new(range.end_container(), range.end_offset());
+        let mut pieces: Vec<(Rect, Rect, String)> = Vec::new();
+        for &text in self.runs.keys() {
+            let data = dom.character_data(text).unwrap_or("");
+            let len = data.chars().count();
+            let before_end = cmp(dom, BoundaryPoint::new(text, 0), end).is_ok_and(|o| o == Less);
+            let after_start = cmp(dom, BoundaryPoint::new(text, len), start).is_ok_and(|o| o == Greater);
+            if !before_end || !after_start {
+                continue;
+            }
+            let from = if text == start.container { start.offset } else { 0 };
+            let to = if text == end.container { end.offset } else { len };
+            if from >= to {
+                continue;
+            }
+            let rects = self.text_rects(dom, text, from, to);
+            let (Some(first), Some(last)) = (rects.first().copied(), rects.last().copied()) else { continue };
+            let mut piece = String::new();
+            let mut space = false;
+            for c in data.chars().skip(from).take(to - from) {
+                if c.is_whitespace() && c != '\u{a0}' {
+                    space = true;
+                } else {
+                    if space {
+                        piece.push(' ');
+                    }
+                    space = false;
+                    piece.push(c);
+                }
+            }
+            if space {
+                piece.push(' ');
+            }
+            pieces.push((first, last, piece));
+        }
+        pieces.sort_by(|a, b| a.0.y().total_cmp(&b.0.y()).then(a.0.x().total_cmp(&b.0.x())));
+        let mut out = String::new();
+        let mut prev_last: Option<Rect> = None;
+        for (first, last, piece) in pieces {
+            if let Some(p) = prev_last
+                && first.y() >= p.y() + p.height() - 1.0
+            {
+                let trimmed = out.trim_end().len();
+                out.truncate(trimmed);
+                out.push('\n');
+                out.push_str(piece.trim_start());
+            } else if out.ends_with(' ') && piece.starts_with(' ') {
+                out.push_str(&piece[1..]);
+            } else {
+                out.push_str(&piece);
+            }
+            prev_last = Some(last);
+        }
+        out.trim().to_string()
+    }
+
     fn caret_rect(&self, mapped: &[MappedRun<'_>], at: usize) -> Option<Rect> {
         let m = mapped.iter().find(|m| m.offsets.last().is_some_and(|&end| at <= end)).or(mapped.last())?;
         let x = m.boundary_x(m.index_at(at));
