@@ -23,6 +23,9 @@ rayon = "1.12.0"
 # build the Rust code alone and need no nasm.
 rav1d = { package = "sqzer-rav1d", version = "0.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 jxl-oxide = { version = "0.12", default-features = false }
+# JPEG decoding with SIMD (SSE/AVX2, NEON); also what `tiff` uses for JPEG-in-TIFF.
+zune-jpeg = "0.5"
+zune-core = "0.5"
 tiff = "0.11"
 
 # dav1d's ARM64 NEON assembly, assembled by the C toolchain that `ring` already needs for

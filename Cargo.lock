@@ -1467,6 +1467,8 @@ dependencies = [
  "sqzer-rav1d",
  "tiff",
  "tiny-skia",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

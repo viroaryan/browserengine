@@ -217,6 +217,37 @@ candidate for gzip pages.
 Whole PNG decode (`decode_image`), best of 5: 1080p photo 38.8 -> 27.2 ms, optimised
 1080p PNG 35.0 -> 20.2 ms, 400x300 thumbnail 2.2 -> 1.2 ms.
 
+## Round 11 (Jan 1): JPEG through zune-jpeg
+
+JPEG decode speed moved to this area from the page-load work (coordinator, Jan 1); its
+round 11 (`upsample_2x_row`) stays in the engine's decoder. Callgrind on a 1080p photo:
+colour conversion 37%, IDCT 35%, entropy decoding 23%, all scalar. The engine's decoder
+did about 4x the work per core of `zune-jpeg` 0.5 (the decoder the `image` crate uses;
+already in the build through `tiff`; SSE/AVX2 and NEON paths).
+
+- `codec::jpeg::decode` now tries `decode_fast` (zune-jpeg, strict mode, RGBA out) for
+  grayscale and YCbCr JPEGs, and falls back to the engine's decoder (`decode_own`) for
+  CMYK / YCCK / Adobe RGB, anything zune-jpeg rejects (strict mode turns a cut or damaged
+  stream into an error, so partial images keep the engine's behaviour; zune-jpeg would
+  fill the rest half-transparent grey) and images over the pixel cap.
+- The engine's decoder also gathers baseline coefficients and runs the IDCT on the thread
+  pool afterwards (it did so only for progressive files).
+- Pixels: on the 9 codec fixtures, 13 more (Pillow 4:4:4 / 4:2:2 / 4:2:0, baseline and
+  progressive, grey, q30, q100, 33x17, ffmpeg) and the 118 benchmark-corpus JPEGs, the two
+  decoders agree within 3 levels (mean under 0.15). `fast_path_tests` pins this on the
+  fixtures (`JPEG_COMPARE_DIR` runs it on any folder).
+
+| Best of 5 | before | after |
+|---|---|---|
+| 1080p baseline, x86-64 | 23 ms | 10 ms |
+| 1080p progressive, x86-64 | 39 ms | 24.5 ms |
+| 118 corpus JPEGs, x86-64 (sum) | 46 ms | 13.5 ms |
+| 118 corpus JPEGs, ARM64 in qemu (sum) | 400 ms | 228 ms |
+
+In qemu a single big photo is about even (the engine's decoder spreads conversion and
+IDCT over cores, zune-jpeg uses one, and qemu emulates NEON slowly); on one core zune-jpeg
+is 1.3x faster there too. A check on a real phone would settle big photos.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

@@ -240,6 +240,45 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
     if !is_jpeg(bytes) {
         return Err(err("not a JPEG"));
     }
+    if let Some(img) = decode_fast(bytes, max_pixels) {
+        return Ok(img);
+    }
+    decode_own(bytes, max_pixels)
+}
+
+/// Grayscale and YCbCr JPEGs (nearly every JPEG on the web) through `zune-jpeg`, which has
+/// SIMD paths (SSE/AVX2, NEON on phones): about twice as fast as [`decode_own`] per core.
+/// `None` sends the image to [`decode_own`]: CMYK / YCCK / Adobe RGB, anything zune-jpeg
+/// rejects (damaged, cut or unusual streams), and images over `max_pixels`, whose error
+/// message comes from there.
+fn decode_fast(bytes: &[u8], max_pixels: usize) -> Option<Rgba8Image> {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+    let opts = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        // Strict: a damaged or cut stream is an error here, so it goes to the engine's
+        // decoder, which keeps what decoded (zune-jpeg would fill the rest with a
+        // half-transparent grey).
+        .set_strict_mode(true)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    dec.decode_headers().ok()?;
+    if !matches!(dec.input_colorspace()?, ColorSpace::YCbCr | ColorSpace::Luma) {
+        return None;
+    }
+    let info = dec.info()?;
+    let (w, h) = (usize::from(info.width), usize::from(info.height));
+    if w == 0 || h == 0 || w.saturating_mul(h) > max_pixels {
+        return None;
+    }
+    let pixels = dec.decode().ok()?;
+    (pixels.len() == w * h * 4).then_some(Rgba8Image { width: w as u32, height: h as u32, pixels })
+}
+
+/// The engine's own decoder: everything [`decode_fast`] leaves to it.
+fn decode_own(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError> {
     let mut qt = [[0u16; 64]; 4];
     let mut dc: [Option<HuffTable>; 4] = [None, None, None, None];
     let mut ac: [Option<HuffTable>; 4] = [None, None, None, None];
@@ -364,9 +403,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
                     c.bw = mcux * c.h;
                     c.bh = mcuy * c.v;
                     c.plane = vec![0u8; c.bw * 8 * c.bh * 8];
-                    if progressive {
-                        c.coefs = vec![0i16; c.bw * c.bh * 64];
-                    }
+                    c.coefs = vec![0i16; c.bw * c.bh * 64];
                 }
                 frame = Some(Frame { width, height, progressive, comps, hmax, vmax, mcux, mcuy });
             }
@@ -394,7 +431,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
                 let al = u32::from(seg[3 + ns * 2] & 15);
                 let mut bits = Bits::new(bytes, seg_end);
                 let mut eobrun = 0u32;
-                decode_scan(f, &scan, &mut bits, &dc, &ac, &qt, restart_interval, ss, se.min(63), ah, al, &mut eobrun)?;
+                decode_scan(f, &scan, &mut bits, &dc, &ac, restart_interval, ss, se.min(63), ah, al, &mut eobrun)?;
                 pos = bits.pos;
                 continue;
             }
@@ -403,17 +440,21 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
         pos = seg_end;
     }
     let mut f = frame.ok_or_else(|| err("JPEG has no frame"))?;
-    if f.progressive {
-        // Every block row is independent: run the IDCT in bands on the shared thread pool.
-        use rayon::prelude::*;
-        for c in &mut f.comps {
-            let q = qt[c.tq];
-            let bw = c.bw;
-            const BAND: usize = 8; // block rows per task
-            let coefs = std::mem::take(&mut c.coefs);
-            c.plane.par_chunks_mut(BAND * 64 * bw).enumerate().for_each(|(band, plane)| {
-                idct_rows(&coefs[(band * BAND * bw * 64).min(coefs.len())..], plane, bw, &q);
-            });
+    // Scans only gather coefficients (baseline and progressive alike); every block row is
+    // independent, so the IDCT runs in bands on the shared thread pool for big images.
+    for c in &mut f.comps {
+        let q = qt[c.tq];
+        let bw = c.bw;
+        const BAND: usize = 8; // block rows per task
+        let coefs = std::mem::take(&mut c.coefs);
+        let band = |(band, plane): (usize, &mut [u8])| {
+            idct_rows(&coefs[(band * BAND * bw * 64).min(coefs.len())..], plane, bw, &q);
+        };
+        if c.plane.len() >= 1 << 18 {
+            use rayon::prelude::*;
+            c.plane.par_chunks_mut(BAND * 64 * bw).enumerate().for_each(band);
+        } else {
+            c.plane.chunks_mut(BAND * 64 * bw).enumerate().for_each(band);
         }
     }
     Ok(color_convert(&f, adobe_transform))
@@ -440,7 +481,6 @@ fn decode_scan(
     bits: &mut Bits,
     dc: &[Option<HuffTable>; 4],
     ac: &[Option<HuffTable>; 4],
-    qt: &[[u16; 64]; 4],
     restart_interval: usize,
     ss: usize,
     se: usize,
@@ -503,11 +543,13 @@ fn decode_scan(
                     } else {
                         let dct = dc[comp.dc_table].as_ref().ok_or_else(|| err("missing DC table"))?;
                         let act = ac[comp.ac_table].as_ref().ok_or_else(|| err("missing AC table"))?;
-                        let q = &qt[comp.tq];
-                        let mut blk = [0i32; 64];
+                        // Raw (quantised) coefficients; the IDCT pass after the scans
+                        // dequantises them.
+                        let base = (by * comp.bw + bx) * 64;
+                        let blk = &mut comp.coefs[base..base + 64];
                         let s = u32::from(bits.decode(dct)?);
                         comp.dc_pred = comp.dc_pred.wrapping_add(bits.receive_extend(s));
-                        blk[0] = comp.dc_pred.wrapping_mul(i32::from(q[0]));
+                        blk[0] = comp.dc_pred as i16;
                         let mut k = 1;
                         while k < 64 {
                             if bits.nbits < 16 {
@@ -522,8 +564,7 @@ fn decode_scan(
                                 if k > 63 {
                                     break;
                                 }
-                                let z = ZIGZAG[k];
-                                blk[z] = i32::from(c >> 8) * i32::from(q[z]);
+                                blk[ZIGZAG[k]] = c >> 8;
                                 k += 1;
                                 continue;
                             }
@@ -540,12 +581,9 @@ fn decode_scan(
                             if k > 63 {
                                 break;
                             }
-                            let z = ZIGZAG[k];
-                            blk[z] = bits.receive_extend(s) * i32::from(q[z]);
+                            blk[ZIGZAG[k]] = bits.receive_extend(s) as i16;
                             k += 1;
                         }
-                        let stride = comp.bw * 8;
-                        idct_block(&blk, &mut comp.plane, by * 8 * stride + bx * 8, stride);
                     }
                 }
             }
@@ -946,5 +984,69 @@ mod upsample_tests {
                 assert_eq!(a, b, "cw {cw}, w {w}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+
+    fn fixtures() -> Vec<(String, Vec<u8>)> {
+        let dir = std::env::var("JPEG_COMPARE_DIR")
+            .unwrap_or_else(|_| format!("{}/tests/fixtures/codec", env!("CARGO_MANIFEST_DIR")));
+        let mut v: Vec<_> = std::fs::read_dir(&dir)
+            .expect("fixture dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
+            .map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), std::fs::read(&p).expect("read")))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// zune-jpeg and the engine's decoder agree on every JPEG the fast path takes, and the
+    /// fast path leaves CMYK to the engine's decoder.
+    #[test]
+    fn fast_path_matches_the_engine_decoder() {
+        for (name, bytes) in fixtures() {
+            let Some(fast) = decode_fast(&bytes, 1 << 26) else {
+                eprintln!("{name}: left to the engine's decoder");
+                assert!(!name.contains("gray") && !name.starts_with('q') && !name.starts_with("prog"), "{name} should take the fast path");
+                continue;
+            };
+            let own = decode_own(&bytes, 1 << 26).expect(&name);
+            assert_eq!((fast.width, fast.height), (own.width, own.height), "{name}");
+            let (mut sum, mut max) = (0u64, 0u8);
+            for (a, b) in fast.pixels.iter().zip(&own.pixels) {
+                let d = a.abs_diff(*b);
+                sum += u64::from(d);
+                max = max.max(d);
+            }
+            let mean = sum as f64 / fast.pixels.len() as f64;
+            eprintln!("{name}: mean {mean:.3} max {max}");
+            assert!(mean < 0.5 && max <= 8, "{name}: mean {mean} max {max}");
+        }
+    }
+
+    #[test]
+    fn cut_files_go_to_the_engine_decoder() {
+        let bytes = std::fs::read(format!("{}/tests/fixtures/codec/q420.jpg", env!("CARGO_MANIFEST_DIR"))).expect("q420");
+        let cut = &bytes[..bytes.len() / 2];
+        assert!(decode_fast(cut, 1 << 26).is_none());
+        assert_eq!(decode(cut, 1 << 26).ok().map(|i| i.pixels), decode_own(cut, 1 << 26).ok().map(|i| i.pixels));
+    }
+
+    #[test]
+    fn cmyk_goes_to_the_engine_decoder() {
+        let bytes = std::fs::read(format!("{}/tests/fixtures/codec/cmyk.jpg", env!("CARGO_MANIFEST_DIR"))).expect("cmyk");
+        assert!(decode_fast(&bytes, 1 << 26).is_none());
+        assert!(decode(&bytes, 1 << 26).is_ok());
+    }
+
+    #[test]
+    fn oversized_images_get_the_engine_decoders_error() {
+        let bytes = std::fs::read(format!("{}/tests/fixtures/codec/q420.jpg", env!("CARGO_MANIFEST_DIR"))).expect("q420");
+        assert!(decode_fast(&bytes, 10).is_none());
+        assert!(decode(&bytes, 10).is_err());
     }
 }

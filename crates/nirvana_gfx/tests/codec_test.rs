@@ -112,13 +112,17 @@ fn truncated_images_still_show_what_arrived() {
         let img = codec::decode(cut, MAX_PIXELS).unwrap().unwrap_or_else(|e| panic!("{name}: {e}"));
         let full = codec::decode(&bytes, MAX_PIXELS).unwrap().unwrap();
         assert_eq!((img.width, img.height), (full.width, full.height), "{name}");
-        // The top rows arrived: exact for PNG/GIF/baseline JPEG; a progressive JPEG that
-        // lost its last refinement scans shows a slightly coarser first pass.
+        // The top rows arrived: exact for PNG/GIF; a progressive JPEG that lost its last
+        // refinement scans shows a slightly coarser first pass. A cut JPEG goes to the
+        // engine's own decoder and a whole one to zune-jpeg, which round a few values
+        // differently (up to 3 levels).
         let row = img.width as usize * 4;
         let diff: u32 = img.pixels[..row].iter().zip(&full.pixels[..row]).map(|(&a, &b)| u32::from(a.abs_diff(b))).sum();
         let mean = f64::from(diff) / row as f64;
         if name.starts_with("prog") {
             assert!(mean < 8.0, "{name}: first row mean diff {mean:.2}");
+        } else if name.ends_with(".jpg") {
+            assert!(mean < 1.0, "{name}: first row mean diff {mean:.2}");
         } else {
             assert_eq!(diff, 0, "{name}: first row");
         }
