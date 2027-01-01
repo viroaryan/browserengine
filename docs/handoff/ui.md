@@ -110,6 +110,9 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 38. Shortcut sheet: Move earlier / Move later (`HomeController.moved`).
 39. Settings: Make Nirvana your default browser card (RoleManager on 29+, default apps screen
     below), hidden once it is. Emulator script presses Wait on system ANR dialogs.
+40. Tab switcher Close all (second tap confirms) for the side shown: `MainActivity.closeAllTabs`.
+    CI: the emulator's Pixel Launcher kept showing "isn't responding" over the app after cold
+    boots; the script disables it on CI only and names any dialog it dismisses.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
