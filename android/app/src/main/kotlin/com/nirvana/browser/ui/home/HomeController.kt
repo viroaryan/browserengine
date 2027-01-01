@@ -134,6 +134,7 @@ object HomeController {
             }
             contentDescription = title
         }
+        Ui.pressScale(cell)
 
         // Raised tiles on the start page's glow: a surface card with a hairline edge and a
         // soft shadow, so the logos read as buttons rather than flat squares.

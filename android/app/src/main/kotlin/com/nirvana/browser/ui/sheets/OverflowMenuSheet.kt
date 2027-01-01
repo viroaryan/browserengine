@@ -93,6 +93,7 @@ object OverflowMenuSheet {
                 contentDescription = label
                 if (enabled) {
                     background = Ui.ripple(p, null, dp(18).toFloat())
+                    Ui.pressScale(this)
                     isClickable = true
                     setOnClickListener {
                         dialog.dismiss()
@@ -158,6 +159,7 @@ object OverflowMenuSheet {
                 )
                 alpha = if (enabled) 1f else 0.38f
                 isClickable = enabled
+                if (enabled) Ui.pressScale(this)
                 contentDescription = "$label: ${if (on) "on" else "off"}"
                 if (enabled) {
                     setOnClickListener {
@@ -214,6 +216,7 @@ object OverflowMenuSheet {
                     isClickable = t.enabled
                 }
                 if (t.enabled) {
+                    Ui.pressScale(cell)
                     cell.setOnClickListener {
                         t.onClick(cell)
                         dialog.dismiss()

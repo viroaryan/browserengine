@@ -112,6 +112,22 @@ object Ui {
         val INDIGO = 0xFF6366F1.toInt()
     }
 
+    /** Shrinks [view] slightly while it is pressed and springs it back, for a tactile feel. */
+    fun pressScale(view: View, scale: Float = 0.95f) {
+        fun to(target: Float, ms: Long) = android.animation.AnimatorSet().apply {
+            playTogether(
+                android.animation.ObjectAnimator.ofFloat(view, View.SCALE_X, target),
+                android.animation.ObjectAnimator.ofFloat(view, View.SCALE_Y, target)
+            )
+            duration = ms
+            interpolator = android.view.animation.DecelerateInterpolator()
+        }
+        view.stateListAnimator = android.animation.StateListAnimator().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), to(scale, 90))
+            addState(intArrayOf(), to(1f, 180))
+        }
+    }
+
     fun oval(fill: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(fill)

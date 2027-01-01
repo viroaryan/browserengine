@@ -191,6 +191,14 @@ class NirvanaView @JvmOverloads constructor(
     /** A URL the page opened with `window.open` during a tap: the app opens it in a new tab. */
     var onNewTabListener: ((String) -> Unit)? = null
 
+    /**
+     * Pull-to-refresh: how far the page has been pulled down past its top, in view pixels
+     * (with resistance applied). `done` is true once, when the finger lifts (distance is 0
+     * when the gesture was cancelled). Called on the UI thread.
+     */
+    var onPullListener: ((distancePx: Float, done: Boolean) -> Unit)? = null
+    private var pullPx = 0f
+
     /** A long press on a link: its resolved address and its text (called on the UI thread). */
     var onLinkLongPressListener: ((url: String, text: String?) -> Unit)? = null
     /**
@@ -690,6 +698,7 @@ class NirvanaView @JvmOverloads constructor(
                 gestureAxisLock = 0
                 gestureAccumX = 0f
                 gestureAccumY = 0f
+                pullPx = 0f
                 pageDrag = PAGE_DRAG_NONE
                 pageOwnsGesture = false
                 // Queue scroll-target hit-testing onto the render thread so touch-down never
@@ -744,6 +753,13 @@ class NirvanaView @JvmOverloads constructor(
                 } else if (gestureAxisLock == 2) {
                     dy = 0f
                 }
+                // Dragging down at the very top of the page pulls to refresh instead of scrolling.
+                val pull = onPullListener
+                if (pull != null && gestureAxisLock == 1 && (pullPx > 0f || (distanceY < 0f && cachedScrollY <= 0.5f))) {
+                    pullPx = (pullPx - distanceY * 0.5f).coerceAtLeast(0f)
+                    pull(pullPx, false)
+                    if (pullPx > 0f) return true
+                }
                 if (kotlin.math.abs(dx) < 0.05f && kotlin.math.abs(dy) < 0.05f) return true
                 lastScrollActivityNs = System.nanoTime()
                 synchronized(scrollTargetLock) {
@@ -766,6 +782,8 @@ class NirvanaView @JvmOverloads constructor(
             ): Boolean {
                 // The page took this drag (a slider, a canvas, a carousel): no fling.
                 if (pageOwnsGesture) return true
+                // A pull-to-refresh drag doesn't fling the page.
+                if (pullPx > 0f) return true
                 // Enforce dominant-axis lock on flings so vertical reading flings never drift sideways.
                 scroller.abortAnimation()
                 flingLastX = 0
@@ -1119,6 +1137,11 @@ class NirvanaView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val handled = gestureDetector.onTouchEvent(event)
         val action = event.actionMasked
+        if (pullPx > 0f && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            val distance = if (action == MotionEvent.ACTION_UP) pullPx else 0f
+            pullPx = 0f
+            onPullListener?.invoke(distance, true)
+        }
         if (pageDrag == PAGE_DRAG_TRACKING && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
             pageDrag = PAGE_DRAG_NONE
             synchronized(engineLock) {

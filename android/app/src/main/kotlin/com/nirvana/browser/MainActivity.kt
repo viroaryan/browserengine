@@ -438,6 +438,8 @@ class MainActivity : AppCompatActivity() {
         btnBookmark = findViewById(R.id.btnBookmark)
         btnRefresh = findViewById(R.id.btnRefresh)
 
+        Ui.pressScale(homeSearchCard, 0.98f)
+        Ui.pressScale(cardShieldStatus, 0.98f)
         Type.apply(tvHomeBrand, TextRole.DISPLAY)
         Type.apply(tvHomeGreeting, TextRole.LABEL)
         tvHomeGreeting.letterSpacing = 0.04f
@@ -474,6 +476,71 @@ class MainActivity : AppCompatActivity() {
         }
         // Players move with the page on every scrolled frame, not only on the next list.
         nirvanaView.onPageScrolledListener = { sx, sy -> inlineVideos.onPageScrolled(sx, sy) }
+        setupPullToRefresh()
+    }
+
+    private lateinit var pullIndicator: FrameLayout
+    private lateinit var pullIcon: ImageView
+
+    /**
+     * Pull down at the top of a page to reload it: a round refresh badge follows the finger
+     * and turns, fills with the accent once far enough, and spins while the page reloads.
+     */
+    private fun setupPullToRefresh() {
+        val size = Ui.dp(this, 44)
+        pullIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_refresh)
+            layoutParams = FrameLayout.LayoutParams(Ui.dp(this@MainActivity, 22), Ui.dp(this@MainActivity, 22), Gravity.CENTER)
+        }
+        pullIndicator = FrameLayout(this).apply {
+            elevation = Ui.dp(this@MainActivity, 6).toFloat()
+            alpha = 0f
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(pullIcon)
+        }
+        (nirvanaView.parent as? android.view.ViewGroup)?.addView(
+            pullIndicator,
+            FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        )
+        val threshold = Ui.dp(this, 72).toFloat()
+        nirvanaView.onPullListener = { distance, done ->
+            val pal = currentPalette()
+            val armed = distance >= threshold
+            pullIndicator.background = Ui.oval(if (armed) pal.accentColor else pal.surfaceBg)
+            Ui.tintShadow(pullIndicator, pal)
+            pullIcon.setColorFilter(if (armed) pal.onAccent else pal.accentColor)
+            if (!done) {
+                pullIndicator.animate().cancel()
+                pullIcon.animate().cancel()
+                pullIndicator.visibility = View.VISIBLE
+                val f = (distance / threshold).coerceIn(0f, 1.4f)
+                pullIndicator.alpha = f.coerceAtMost(1f)
+                pullIndicator.translationY = distance.coerceAtMost(threshold * 1.4f) - size / 2f
+                pullIndicator.scaleX = 0.6f + 0.4f * f.coerceAtMost(1f)
+                pullIndicator.scaleY = pullIndicator.scaleX
+                pullIcon.rotation = distance * 1.6f
+                if (armed && pullIndicator.tag != true) {
+                    pullIndicator.tag = true
+                    pullIndicator.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                } else if (!armed) {
+                    pullIndicator.tag = false
+                }
+            } else if (armed && !currentTab().isOnHome) {
+                pullIndicator.tag = false
+                pullIndicator.animate().translationY(threshold * 0.8f).scaleX(1f).scaleY(1f).setDuration(160).start()
+                pullIcon.animate().rotationBy(720f).setDuration(900)
+                    .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).withEndAction {
+                        pullIndicator.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(200)
+                            .withEndAction { pullIndicator.visibility = View.GONE }.start()
+                    }.start()
+                reloadCurrentTab()
+            } else {
+                pullIndicator.tag = false
+                pullIndicator.animate().translationY(-size.toFloat()).alpha(0f).setDuration(180)
+                    .withEndAction { pullIndicator.visibility = View.GONE }.start()
+            }
+        }
     }
 
     private fun initFirstTab() {

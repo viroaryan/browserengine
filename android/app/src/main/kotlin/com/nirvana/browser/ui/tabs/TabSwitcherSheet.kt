@@ -127,6 +127,7 @@ object TabSwitcherSheet {
             // The open tab stands up off the sheet; the others rest close to it.
             elevation = Ui.dp(activity, if (isActive) 8 else 2).toFloat()
             Ui.tintShadow(this, p)
+            Ui.pressScale(this, 0.97f)
             isClickable = true
             contentDescription = (if (tab.isIncognito) "Private tab: " else "Tab: ") + titleOf(tab)
             setOnClickListener {
