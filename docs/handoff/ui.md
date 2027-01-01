@@ -78,6 +78,13 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 21. Press-dip on bar buttons, bookmark star pop.
 22. Bookmarks search (shared `searchBox`, `matchesWords`).
 23. Search engine picker tiles and accent-tinted selection.
+24. Clear browsing data sheet (`PageDialogs.showClearDataConfirm`, palette optional).
+25. Tab cards and Settings sections rise in one after another (`playEntrance`).
+26. Bottom bar home button gets an accent pill on the start page.
+27. Accent colour picker in Settings > Appearance: `BrowserPrefs.accent`, `BrowserTheme.ACCENTS`,
+    `withAccent` (the default `indigo` returns the palette untouched; private tabs unchanged).
+    `resolveForContext` applies it, so every screen built from it follows; `Ui.accentEnd`,
+    `NoticePill` and `AuroraBackdropView.glowColors` read `palette.accentKey`.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
