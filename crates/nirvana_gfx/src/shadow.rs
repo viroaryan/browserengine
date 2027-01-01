@@ -294,6 +294,48 @@ impl ShadowGeometry {
     }
 }
 
+/// What [`paint_rows`]' per-column tables depend on: the blurred shape's left and right
+/// edges, its corner radius and blur, and the columns painted.
+type ColumnTableKey = (u32, u32, u32, u32, i32, usize);
+
+thread_local! {
+    /// Column tables of the last few shadows painted. A scrolled page repaints the same
+    /// shadows strip after strip, and a list of cards shares one column layout, so the
+    /// error function would otherwise be worked out again for every column of each.
+    static COLUMN_TABLES: std::cell::RefCell<Vec<(ColumnTableKey, std::rc::Rc<[f32]>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Most column tables a thread keeps.
+const COLUMN_TABLES_KEPT: usize = 16;
+
+/// `hx[t * cols + i]`: blurred width of row-shape `t` at column `px0 + i`. Term 0 is the
+/// straight middle, term `k + 1` is corner slice `k` of `n`.
+fn column_tables(s: &BlurredRoundedRect, n: u32, px0: i32, cols: usize) -> std::rc::Rc<[f32]> {
+    let key = (s.x0.to_bits(), s.x1.to_bits(), s.radius.to_bits(), s.sigma.to_bits(), px0, cols);
+    if let Some(hit) = COLUMN_TABLES.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())) {
+        return hit;
+    }
+    let terms = 1 + n as usize;
+    let mut hx = vec![0.0f32; terms * cols];
+    for t in 0..terms {
+        let inset = if t == 0 { 0.0 } else { s.slice_inset(t as u32 - 1, n) };
+        let row = &mut hx[t * cols..(t + 1) * cols];
+        for (i, v) in row.iter_mut().enumerate() {
+            *v = s.span(inset, (px0 + i as i32) as f32 + 0.5);
+        }
+    }
+    let hx: std::rc::Rc<[f32]> = hx.into();
+    COLUMN_TABLES.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= COLUMN_TABLES_KEPT {
+            c.remove(0);
+        }
+        c.push((key, hx.clone()));
+    });
+    hx
+}
+
 /// Calls `paint(x, y, alpha)` for every pixel of `[px0, px1) x [py0, py1)` the shadow
 /// reaches, with `alpha` in 0..=1. Gives the same values as [`ShadowGeometry::alpha_at`]
 /// but works per row from tables, so the error function runs per row and per column,
@@ -315,16 +357,8 @@ pub fn paint_rows(g: &ShadowGeometry, px0: i32, py0: i32, px1: i32, py1: i32, mu
     let inv = 1.0 / s.sigma;
     // hx[t * cols + i]: blurred width of row-shape t at column i. Term 0 is the straight
     // middle, term k + 1 is corner slice k.
-    let mut hx = vec![0.0f32; if tables { terms * cols } else { 0 }];
-    if tables {
-        for t in 0..terms {
-            let inset = if t == 0 { 0.0 } else { s.slice_inset(t as u32 - 1, n) };
-            let row = &mut hx[t * cols..(t + 1) * cols];
-            for (i, v) in row.iter_mut().enumerate() {
-                *v = s.span(inset, (px0 + i as i32) as f32 + 0.5);
-            }
-        }
-    }
+    let hx = if tables { column_tables(s, n, px0, cols) } else { std::rc::Rc::from(Vec::new()) };
+    let hx: &[f32] = &hx;
     let (cx0, cy0, cx1, cy1, cr) = g.clip;
     let mut weights = vec![0.0f32; terms];
     let mut active: Vec<usize> = Vec::with_capacity(terms);
@@ -484,6 +518,49 @@ mod coverage_shortcut_tests {
         }
         // The margin gives up only a sliver of the fully covered pixels.
         assert!(found as f64 >= full as f64 * 0.99, "{found} of {full}");
+    }
+
+
+    fn paint_all(g: &ShadowGeometry, bands: &[(i32, i32)]) -> Vec<u32> {
+        let mut out = vec![0u32; 160 * 160];
+        for &(y0, y1) in bands {
+            paint_rows(g, 0, y0, 160, y1, |x, y, a| out[(y * 160 + x) as usize] = a.to_bits());
+        }
+        out
+    }
+
+    #[test]
+    fn kept_column_tables_paint_exactly_what_fresh_ones_do() {
+        let mut seed = 0x51ed_270b_u32;
+        let mut next = |m: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % 10_000) as f32 / 10_000.0 * m
+        };
+        let strips = [(0, 37), (37, 38), (38, 101), (101, 160)];
+        for case in 0..120 {
+            let (x, w, r, blur) = (next(60.0), next(90.0) + 1.0, next(30.0), next(24.0));
+            // Shadows that share their columns (a list of cards) at different heights.
+            let shapes: Vec<ShadowGeometry> = (0..3)
+                // The last one is wider: same left edge, other columns.
+                .filter_map(|k| {
+                    let wk = if k == 2 { w + 9.0 } else { w };
+                    shadow_geometry(Rect::new(x, 10.0 + 45.0 * k as f32 + next(5.0), wk, 30.0), r, 0.0, 2.0, blur, 0.0, case % 4 == 3)
+                })
+                .collect();
+            for g in &shapes {
+                COLUMN_TABLES.with(|c| c.borrow_mut().clear());
+                let fresh = paint_all(g, &[(0, 160)]);
+                // Warm now, and painted strip by strip as a scroll does.
+                assert_eq!(paint_all(g, &strips), fresh, "case {case}");
+            }
+            for g in &shapes {
+                let warm = paint_all(g, &strips);
+                COLUMN_TABLES.with(|c| c.borrow_mut().clear());
+                assert_eq!(warm, paint_all(g, &[(0, 160)]), "case {case}: a neighbour's table");
+            }
+        }
     }
 
 }

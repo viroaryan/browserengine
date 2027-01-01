@@ -516,7 +516,29 @@ impl Canvas {
                     self.fill_rect(Rect::new(il_u as f32, y as f32, (ir_u - il_u) as f32, 1.0), Rgba::new(color.r, color.g, color.b, a));
                 }
             }
+            // With circular corners, the pixels the box surely covers fully (most of a round
+            // avatar's or a pill's row) are one run each side; only those beside the curve
+            // are worked out one by one.
+            let (ca, cb) = crate::shadow::full_coverage_span_circular(
+                rect.x(),
+                rect.y(),
+                rect.x() + rect.width(),
+                rect.y() + rect.height(),
+                &radii,
+                py,
+            )
+            .map_or((0, 0), |(lo, hi)| ((lo - 0.5).ceil().max(0.0) as u32, ((hi - 0.5).floor() + 1.0).max(0.0) as u32));
+            if ca < cb && color.a > 0 {
+                for (sa, sb) in [(ca.max(x0), cb.min(il_u)), (ca.max(ir_u), cb.min(x1))] {
+                    if sa < sb {
+                        self.fill_row_rounded(y, sa, sb, color);
+                    }
+                }
+            }
             for x in (x0..il_u).chain(ir_u..x1) {
+                if x >= ca && x < cb {
+                    continue;
+                }
                 let px = x as f32 + 0.5;
                 let cov = crate::shadow::rounded_rect_coverage_radii(
                     rect.x(),

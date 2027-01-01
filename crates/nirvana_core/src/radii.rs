@@ -30,6 +30,7 @@ impl Radii {
     }
 
     /// The largest radius on either axis.
+    #[inline]
     pub fn max_radius(&self) -> f32 {
         self.0.iter().fold(0.0f32, |m, &(x, y)| m.max(x).max(y))
     }

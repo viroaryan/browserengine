@@ -329,6 +329,27 @@ error function, about 25%), scaled images (`draw_image`, 20%), fills and text. T
 sticky header is repainted in full every frame (`overlay_bands`), as large as the
 newly exposed strip at a fast drag and larger at a slow one.
 
+## Round 14 (Jan 1): shadow tables kept between strips; round fills as runs
+
+On news, box-shadow rows were a third of each scroll frame (2.2G of 5.4G instructions
+for 120 frames). `paint_rows` rebuilt its per-column blur tables (the error function,
+terms x columns) on every call, and a scroll calls it for every strip. The tables depend
+only on the shape's left and right edges, radius, blur and the columns painted, so
+`column_tables` keeps the last 16 per thread (shadow.rs). Cards in a list share them too.
+`fill_rounded_rect` also jumps over the per-row span a circular-cornered box surely
+covers (`full_coverage_span_circular`, round 13) and fills it as a run. `max_radius` is
+inlined (it ran once per shadow pixel).
+
+Results, pixels byte-identical (6 pages x 3 positions plus a drag):
+- news scroll: instructions 5.44G -> 3.96G; frame median 4.64 -> 3.58 ms, 95th
+  percentile 6.7 -> 5.1 ms. spa 1.67 -> 1.45 ms (p95 4.8 -> 3.7). Others within 5%.
+- news full-screen paint, one core: 19.3 -> 17.0 ms.
+Tests: `kept_column_tables_paint_exactly_what_fresh_ones_do` (catches a table shared by
+shadows with other columns). Full suite 3,987 pass.
+
+Left in a news scroll frame: scaled images (`draw_image`, about 25%), fills, text, the
+shadow pixels themselves, and the sticky header repainted every frame.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,
