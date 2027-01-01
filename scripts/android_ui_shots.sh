@@ -126,8 +126,12 @@ tap id btnBookmark && shot 04b_bookmark_notice 1
 # Long-press a spot on the page: the link sheet when it lands on a link.
 adb shell input swipe 300 900 300 900 800
 sleep 2
-shot 04c_long_press 1
-back
+if dump | find_node text "Copy link" >/dev/null; then
+    shot 04c_link_sheet 1
+    back
+else
+    log "long press did not land on a link"
+fi
 
 # 4. Overflow menu.
 tap id btnMenu && shot 05_menu 2 && back
