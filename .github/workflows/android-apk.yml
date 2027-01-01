@@ -4,7 +4,7 @@ name: Android APK & UI screenshots
 # the app's screens on an emulator, so every UI change can be seen and installed.
 on:
   push:
-    branches: [main]
+    branches: [main, "ui/**"]
     paths:
       - "android/**"
       - "crates/**"
