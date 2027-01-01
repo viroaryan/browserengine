@@ -1424,20 +1424,57 @@ impl NirvanaEngine {
         self.find_in_page("", 0);
     }
 
-    /// Builds a clean Reader Mode HTML view from the active DOM headings & paragraphs.
+    /// Reader view: the page's article, found the way Firefox's Readability finds it (text
+    /// density and link density of each container, with class and id hints), kept with its
+    /// pictures (lazy-loaded ones too), lists, quotes, code, tables and links, and headed by
+    /// its title, author and date. Its addresses are made whole against the page. Pages with
+    /// no article fall back to their headings and paragraphs; `None` when there is no text.
     pub fn extract_reader_html(&self) -> Option<String> {
         let dom = self.dom.as_ref()?;
-        let title = self
-            .page_title
-            .clone()
-            .unwrap_or_else(|| "Reader View".to_string());
-        let mut sections = Vec::new();
-        collect_reader_blocks(dom, dom.root_id(), &mut sections);
-        if sections.is_empty() {
-            return None;
-        }
+        let article = nirvana_ipc::reader_find::ReaderModeExtractor::default().extract(dom);
+        let (title, byline, body_html) = match article {
+            Some(doc) => {
+                let mut byline = Vec::new();
+                if let Some(b) = doc.byline.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                    byline.push(escape_html(b));
+                }
+                if let Some(d) = doc.published_time.as_deref().and_then(reader_date) {
+                    byline.push(escape_html(&d));
+                }
+                let body = drop_leading_title(&demote_h1(&doc.content_html), &doc.title);
+                (doc.title, byline.join(" · "), body)
+            }
+            None => {
+                let mut sections = Vec::new();
+                collect_reader_blocks(dom, dom.root_id(), &mut sections);
+                if sections.is_empty() {
+                    return None;
+                }
+                let title = self.page_title.clone().unwrap_or_else(|| "Reader View".to_string());
+                (title, String::new(), sections.join("\n"))
+            }
+        };
+        // The reader page is shown without the article's address as its base, so its
+        // pictures and links carry whole addresses (against the page's `<base>`).
+        let page_base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok()).map(|u| {
+            let mut stack = vec![dom.root_id()];
+            while let Some(n) = stack.pop() {
+                if dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("base"))
+                    && let Some(href) = dom.get_attribute(n, "href")
+                    && let Ok(b) = u.join(href.trim())
+                {
+                    return b;
+                }
+                stack.extend(dom.children(n).into_iter().rev());
+            }
+            u
+        });
+        let body_html = match page_base.as_ref() {
+            Some(b) => absolutize_reader_urls(&body_html, b),
+            None => body_html,
+        };
+        let byline_html = if byline.is_empty() { String::new() } else { format!("<p class=\"reader-byline\">{byline}</p>") };
         let escaped_title = escape_html(&title);
-        let body_html = sections.join("\n");
         Some(format!(
             "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>{escaped_title}</title>\
             <style>\
@@ -1445,10 +1482,16 @@ impl NirvanaEngine {
             h1 {{ font-size: 24px; color: #191918; margin-bottom: 12px; }}\
             h2 {{ font-size: 20px; color: #191918; margin-top: 16px; margin-bottom: 8px; }}\
             p {{ margin-top: 10px; margin-bottom: 10px; }}\
+            img {{ max-width: 100%; height: auto; }}\
+            figure {{ margin: 16px 0; }} figcaption {{ font-size: 14px; color: #6B6A66; }}\
+            pre {{ overflow-x: auto; background: #F0EEE8; padding: 10px; font-size: 14px; }}\
+            table {{ border-collapse: collapse; }} td, th {{ border: 1px solid #DDD9CF; padding: 4px 8px; }}\
             .reader-badge {{ font-size: 12px; color: #D97757; margin-bottom: 6px; font-weight: bold; }}\
+            .reader-byline {{ font-size: 14px; color: #6B6A66; margin-top: -4px; }}\
             </style></head><body>\
             <div class=\"reader-badge\">NIRVANA READER VIEW</div>\
             <h1>{escaped_title}</h1>\
+            {byline_html}\
             {body_html}\
             </body></html>"
         ))
@@ -8202,6 +8245,79 @@ fn collect_reader_blocks(dom: &DomTree, node_id: NodeId, out: &mut Vec<String>) 
     for child in dom.children(node_id) {
         collect_reader_blocks(dom, child, out);
     }
+}
+
+/// Makes every `src="…"` and `href="…"` in reader HTML a whole address against `base`
+/// (the values are as the reader serialiser escapes them: `&amp;` and `&quot;`).
+fn absolutize_reader_urls(html: &str, base: &Url) -> String {
+    let mut out = String::with_capacity(html.len() + 256);
+    let mut rest = html;
+    loop {
+        let next = ["src=\"", "href=\""].iter().filter_map(|k| rest.find(k).map(|i| (i, k.len()))).min();
+        let Some((at, klen)) = next else { break };
+        let value_start = at + klen;
+        let Some(len) = rest[value_start..].find('"') else { break };
+        out.push_str(&rest[..value_start]);
+        let raw = rest[value_start..value_start + len].replace("&quot;", "\"").replace("&amp;", "&");
+        let whole = if raw.starts_with('#') { raw.clone() } else { base.join(raw.trim()).map(|u| u.as_str().to_string()).unwrap_or(raw.clone()) };
+        out.push_str(&whole.replace('&', "&amp;").replace('"', "&quot;"));
+        out.push('"');
+        rest = &rest[value_start + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The article's own top heading becomes a section heading: the reader page's title is
+/// its one `<h1>`.
+fn demote_h1(html: &str) -> String {
+    html.replace("<h1>", "<h2>").replace("</h1>", "</h2>")
+}
+
+/// Removes the article's first heading when it repeats the title shown above it.
+fn drop_leading_title(html: &str, title: &str) -> String {
+    let Some(open) = html.find("<h2>") else { return html.to_string() };
+    // Only a heading before any paragraph or picture is the article's title.
+    let before = &html[..open];
+    if before.contains("<p") || before.contains("<img") {
+        return html.to_string();
+    }
+    let Some(close_rel) = html[open..].find("</h2>") else { return html.to_string() };
+    let inner = &html[open + 4..open + close_rel];
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if norm(&text.replace("&amp;", "&")) == norm(title) {
+        format!("{}{}", &html[..open], &html[open + close_rel + 5..])
+    } else {
+        html.to_string()
+    }
+}
+
+/// An article's publication time (`2026-12-30T08:15:00Z`, `2026-12-30`) as a date people
+/// read: "30 Dec 2026". Other forms are shown as written, when short.
+fn reader_date(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let date = raw.get(..10).unwrap_or(raw);
+    let parts: Vec<&str> = date.split('-').collect();
+    if let [y, m, d] = parts[..]
+        && y.len() == 4
+        && let (Ok(year), Ok(month), Ok(day)) = (y.parse::<u32>(), m.parse::<usize>(), d.parse::<u32>())
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+    {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return Some(format!("{day} {} {year}", MONTHS[month - 1]));
+    }
+    (!raw.is_empty() && raw.chars().count() <= 40).then(|| raw.to_string())
 }
 
 fn escape_html(input: &str) -> String {

@@ -1135,3 +1135,25 @@ What was fake or unused, and what it is now:
 - Screenshot: /mnt/project-files/browserengine-shots/round53-find-in-page-before-after.png.
 - Left: a match that spans two elements (`en<b>gine</b>`) or a line break is not found;
   right-to-left runs are counted but not highlighted.
+
+## Round 54: Reader view uses the real article extractor (Jan 1)
+- **Unused:** `nirvana_ipc::reader_find::ReaderModeExtractor` (a Readability-style
+  extractor: candidate scoring by text and commas, class/id hints, link density,
+  siblings, metadata for title, author, site and date) was never called. The app's
+  Reader view used `collect_reader_blocks`: every `p`/`h1-3`/`li`/`blockquote` in the
+  page outside `nav`/`aside`/`footer`, as plain text. So pictures, lists, links, code
+  and tables were lost, the `<title>` with its " | Site" suffix was the heading and the
+  article's own h1 came again, and comments and other page text came along.
+- `extract_reader_html` now uses the extractor (fallback: the old blocks), demotes the
+  article's h1 and drops it when it repeats the title, adds "Author · 30 Dec 2026"
+  (`reader_date`), and makes every `src`/`href` a whole address against the page (its
+  `<base>` too; `absolutize_reader_urls`), since the reader page is loaded without the
+  article as its base, which had left pictures blank.
+- Extractor: `reader_image_src` takes `data-src`/`data-lazy-src`/`data-original` before
+  a `src` placeholder, else the first `srcset` candidate (lazily loaded news pictures).
+- Kotlin `ReaderStyle`: styles for the byline, captions and code blocks.
+- Tests: `reader_view_test.rs` (2, fixture `tests/fixtures/reader_article.html`). Suite
+  4095 pass, 1 known; Kotlin CI and aarch64 clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round54-reader-view-before-after.png.
+- Still unused in `browser_ux_bridge`: its reader and find sessions (the engine calls
+  the extractor directly).
