@@ -75,5 +75,9 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 18-19. History search (`BrowserListsSheet.matchesHistory`).
 20. Shortcut long-press sheet (`HomeController.showShortcutActions`) with edit.
 
+21. Press-dip on bar buttons, bookmark star pop.
+22. Bookmarks search (shared `searchBox`, `matchesWords`).
+23. Search engine picker tiles and accent-tinted selection.
+
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
