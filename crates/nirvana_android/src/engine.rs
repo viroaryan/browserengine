@@ -8981,17 +8981,37 @@ fn discover_scripts(dom: &DomTree) -> Vec<DiscoveredScript> {
     scripts
 }
 
+/// Whether an element is hidden by its own markup: the `hidden` attribute, or an inline
+/// `display: none` / `visibility: hidden`. A page keeps text it shows only later that way
+/// (Google's search check keeps a "having trouble accessing Google" note hidden until it
+/// gives up), and the app must not read such text as what the page shows.
+fn is_hidden_element(dom: &DomTree, node_id: NodeId) -> bool {
+    if dom.get_attribute(node_id, "hidden").is_some() {
+        return true;
+    }
+    let Some(style) = dom.get_attribute(node_id, "style") else { return false };
+    style.split(';').any(|decl| {
+        let Some((name, value)) = decl.split_once(':') else { return false };
+        let value = value.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "display" => value == "none",
+            "visibility" => value == "hidden",
+            _ => false,
+        }
+    })
+}
+
 fn collect_visible_text(dom: &DomTree, node_id: NodeId, buf: &mut String, max_chars: usize) {
     if buf.len() >= max_chars {
         return;
     }
     if dom.node_type(node_id) == Some(NodeType::Element)
-        && dom.tag_name(node_id).is_some_and(|t| {
+        && (dom.tag_name(node_id).is_some_and(|t| {
             matches!(
                 t.to_ascii_lowercase().as_str(),
-                "script" | "style" | "noscript" | "head" | "svg"
+                "script" | "style" | "noscript" | "head" | "svg" | "template"
             )
-        })
+        }) || is_hidden_element(dom, node_id))
     {
         return;
     }

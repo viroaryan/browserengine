@@ -57,6 +57,24 @@ class BrowserModelsTest {
     }
 
     @Test
+    fun aRealGoogleResultsPageIsNotTakenForAWall() {
+        // The app reads at most 512 characters of page text: a results page must pass.
+        val results = ("Hello - Wikipedia https://en.wikipedia.org Hello is a salutation or greeting in the " +
+            "English language. Adele - Hello (Official Music Video) YouTube ").repeat(4).take(512)
+        assertFalse(
+            SmartSearchService.isSearchWallOrEmpty(SearchEngine.GOOGLE, "https://www.google.com/search?q=hello&sei=x", results)
+        )
+        assertTrue(SmartSearchService.isSearchWallOrEmpty(SearchEngine.GOOGLE, "https://www.google.com/search?q=hello", "  "))
+        assertTrue(
+            SmartSearchService.isSearchWallOrEmpty(
+                SearchEngine.GOOGLE,
+                "https://www.google.com/search?q=hello",
+                "If you're having trouble accessing Google Search, please click here, or send feedback."
+            )
+        )
+    }
+
+    @Test
     fun googleUsesDirectGoogleUrlAndDoesNotFallBackToDuckDuckGo() {
         assertTrue(SearchEngine.GOOGLE.searchUrl.startsWith("https://www.google.com/search?q="))
         assertFalse(

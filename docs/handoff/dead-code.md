@@ -1433,3 +1433,30 @@ What was fake or unused, and what it is now:
   `examples/scroll_feed_probe.rs` (scroll a feed, count items).
 - Tests: `dom_identity_test.rs` (3), `script_focus_on_tap_test.rs` (2). Suite 4186 pass,
   1 known; clippy clean.
+
+## Round 68: Google search opens Google's results (Jan 1)
+- Aryan's phone (4G, no proxy): searching "hello" with Google showed the app's own
+  "Google could not complete this search: all 3 resolution steps failed" page.
+- **Forced-in rule:** `isSearchWallOrEmpty` called any google.com page with under 550
+  characters of text a wall, but the app reads at most 512 (`getPageTextSnippet(512)`),
+  so every Google page, results included, was thrown away and replaced by the app's own
+  fetch. Now only a page with under 40 characters counts as empty.
+- **Fake fallback:** that fetch (`nirvana_net::search_engine`, chain GoogleDirect,
+  GoogleMobileHtml, StartpageSyndicated) runs no JavaScript, and Google has answered
+  non-JS clients with its script check since 2025, so all 3 steps fail on every network.
+  When it fails and the engine did load a page, `performSearch` now keeps the engine's page.
+- **Too short a wait:** the app gave a page 4 x 40 ms of timers before judging it. The
+  engine passes Google's check (checked live: its script sets `SG_SS` and moves on with
+  `location.replace` to `&sei=`), but on a slow phone the check can take longer. While
+  the page still reads as a check, timers now keep running up to 3 s
+  (`SEARCH_CHECK_WAIT_MS`), up to 3 hops.
+- **Wrong text:** `page_text_snippet` read hidden text too. Google's check keeps "If
+  you're having trouble accessing Google Search" in a `display:none` div, which matched
+  the wall words. Elements with `hidden` or inline `display:none` / `visibility:hidden`
+  are now skipped (`is_hidden_element`).
+- Not checked: Google's results page itself. From this sandbox Google answers the
+  `&sei=` request with its "unusual traffic" page (the sandbox's address), so the phone
+  is the real test. Round 63's proxy code connects directly when Android has no proxy.
+- Tests: `search_check_flow_test.rs` (2; the hidden-text one fails on the old code),
+  `BrowserModelsTest.aRealGoogleResultsPageIsNotTakenForAWall`. Probe:
+  `examples/search_nav_probe.rs`. Suite 4191 pass, 1 known; clippy, Android CI clean.
