@@ -652,6 +652,14 @@ impl JsRuntime {
         self.dom_handle.as_ref().and_then(|h| h.pending_form_post.borrow_mut().take())
     }
 
+    /// Consumes the files links with a `download` attribute asked to save, oldest first.
+    pub fn take_pending_downloads(&self) -> Vec<crate::dom::ScriptDownload> {
+        self.dom_handle
+            .as_ref()
+            .map(|h| std::mem::take(&mut *h.pending_downloads.borrow_mut()))
+            .unwrap_or_default()
+    }
+
     /// Consumes a pending JS-initiated scroll (`window.scrollTo` / `el.scrollIntoView`), if any.
     pub fn take_pending_scroll(&self) -> Option<ScrollIntent> {
         self.dom_handle.as_ref().and_then(|h| h.pending_scroll.borrow_mut().take())

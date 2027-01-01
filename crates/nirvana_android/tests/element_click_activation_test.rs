@@ -104,8 +104,10 @@ fn a_link_click_navigates_and_a_fragment_link_stays_on_the_page() {
     e.navigate(&url).expect("navigate");
     js(&mut e, "document.getElementById('frag').click(); 1");
     assert_eq!(e.take_script_navigation(), None, "a fragment stays on the page");
+    // Another site's file: the `download` attribute is ignored and the link followed, as
+    // in browsers (the server's headers decide whether it is saved).
     js(&mut e, "document.getElementById('dl').click(); 1");
-    assert_eq!(e.take_script_navigation(), None, "a download link does not replace the page");
+    assert_eq!(e.take_script_navigation().as_deref(), Some("https://example.com/file.zip"));
     js(&mut e, "document.getElementById('inner').click(); 1");
     assert_eq!(e.take_script_navigation().as_deref(), Some("https://example.com/next"), "a click inside a link follows it");
 }

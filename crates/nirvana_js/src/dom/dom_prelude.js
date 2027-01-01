@@ -1830,10 +1830,20 @@
     el.checked = true;
     return { changed: true, restore: function () { if (prev) prev.checked = true; else el.checked = false; } };
   }
+  function downloadable(href) {
+    var h = String(href);
+    if (/^(blob|data):/i.test(h)) return true;
+    try { return new URL(h).origin === g.location.origin; } catch (e) { return false; }
+  }
   function navigateTo(link) {
     var href = link.href;
     if (!href) return;
-    if (link.hasAttribute('download')) return; // No download manager to hand the file to.
+    // A `download` link saves the file (same-origin, blob: and data: addresses; a link to
+    // another site's file is followed, as in browsers).
+    if (link.hasAttribute('download') && typeof g.__nirvanaDownload === 'function' && downloadable(href)) {
+      g.__nirvanaDownload(href, link.getAttribute('download') || '');
+      return;
+    }
     var target = String(link.target || '').toLowerCase();
     if (target === '_blank' && typeof g.open === 'function') { g.open(href, '_blank'); return; }
     var here = String(g.location.href).split('#')[0], hash = href.indexOf('#');

@@ -8,6 +8,9 @@ use crate::dom::helpers::{collect_text_content, set_text_content};
 use crate::dom::selector::{collect_matching_descendants, find_descendant};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
+
+/// The largest `blob:` or `data:` file a page may hand over to save.
+const MAX_SCRIPT_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
 use crate::host::{arg, arg_num, arg_str, call_global, dom_exception, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
 
 const PROXY_HELPERS: &str = r#"
@@ -325,6 +328,58 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaSubmitPost", Value::Object(submit_post));
+    let h = handle.clone();
+    // `__nirvanaDownload(href, name)`: a link with a `download` attribute was activated.
+    // A `blob:` or `data:` address is read now (pages revoke the blob straight after the
+    // click); other addresses are left for the embedder to fetch.
+    let download = host_fn(vm, "__nirvanaDownload", 2, move |vm, _this, args, _| {
+        let url = to_str(vm, &arg(args, 0))?;
+        let name_v = arg(args, 1);
+        let name = if name_v.is_nullish() { String::new() } else { to_str(vm, &name_v)? };
+        let lower = url.trim_start().to_ascii_lowercase();
+        let data = if lower.starts_with("blob:") {
+            let f = crate::host::global_get(vm, "__nirvanaBlobFor");
+            if !vm.is_callable(&f) {
+                return Ok(Value::Bool(false));
+            }
+            let blob = vm.call(&f, Value::Undefined, &[js_str(&url)])?;
+            if blob.as_object().is_none() {
+                return Ok(Value::Bool(false));
+            }
+            let u8 = get(vm, &blob, "_u8");
+            let bytes = match priti12::typed_array::bytes_of(vm, &u8) {
+                Some(b) => b,
+                None => {
+                    // A Blob made from strings only keeps its text.
+                    let t = get(vm, &blob, "_text");
+                    if t.is_nullish() {
+                        return Ok(Value::Bool(false));
+                    }
+                    to_str(vm, &t)?.into_bytes()
+                }
+            };
+            let type_v = get(vm, &blob, "type");
+            let mime = if type_v.is_nullish() { String::new() } else { to_str(vm, &type_v)? };
+            Some((bytes, mime))
+        } else if lower.starts_with("data:") {
+            match nirvana_net::handler::process_data_url(&url.trim_start()[5..]) {
+                Ok((bytes, mime)) => Some((bytes, mime)),
+                Err(_) => return Ok(Value::Bool(false)),
+            }
+        } else {
+            None
+        };
+        if data.as_ref().is_some_and(|(b, _)| b.len() > MAX_SCRIPT_DOWNLOAD_BYTES) {
+            return Ok(Value::Bool(false));
+        }
+        let mut pending = h.pending_downloads.borrow_mut();
+        if pending.len() >= 8 {
+            return Ok(Value::Bool(false));
+        }
+        pending.push(crate::dom::ScriptDownload { url, name, data });
+        Ok(Value::Bool(true))
+    });
+    global_set(vm, "__nirvanaDownload", Value::Object(download));
     let h = handle.clone();
     let viewport = host_fn(vm, "__nirvanaViewport", 0, move |vm, _this, _args, _| {
         let (w, hgt) = h.viewport.get();

@@ -1062,3 +1062,32 @@ What was fake or unused, and what it is now:
   download (the download manager then fetches it again); `<a download>` and `blob:`/
   `data:` downloads ("Export CSV" buttons in web apps) are not handled; POST results
   that are files are not downloaded.
+
+## Round 51: `<a download>` links and Export buttons (Jan 1)
+- **Fake:** the prelude's link activation returned early for any link with a `download`
+  attribute ("No download manager to hand the file to"), so a web app's Export CSV /
+  Download button (`a.href = URL.createObjectURL(blob); a.download = 'x.csv'; a.click()`)
+  did nothing, and a tapped `<a download>` opened the file as a page.
+- `nirvana_js`: `__nirvanaDownload(href, name)` host function; a `blob:` or `data:`
+  file's bytes and type are read at once (pages revoke the blob right after the click),
+  at most 64 MB and 8 waiting. `DomHandle::pending_downloads`,
+  `JsRuntime::take_pending_downloads`, exported `ScriptDownload`. The prelude calls it
+  for same-site, `blob:` and `data:` addresses; another site's file is followed like a
+  link, as in browsers (the server's headers then decide, see round 50).
+- Engine: the tap path handles `<a download>` the same way (`link_downloads`) and
+  returns no href, so the app stays on the page; `take_script_download` (JSON
+  `{"url","filename","mime","size","inline"}`, from
+  `document_viewer::link_download_offer`: the page's name made safe, else the
+  address's, else "download", plus an extension for the type) and
+  `take_script_download_bytes`; JNI `nativeTakeScriptDownload(Bytes)`.
+- Kotlin: `NirvanaView.onDownloadListener` (polled with the timer loop, with the
+  page's cookies for an address); `Downloads.save` writes bytes to Downloads with
+  MediaStore on Android 10+ (no permission), the app's Downloads folder before, as
+  "name (1).ext" when the name is taken; `MainActivity` shows "Saved name to
+  Downloads". Same-site addresses go to `Downloads.start` (round 50).
+- Changed `element_click_activation_test`: it asserted that a cross-origin download link
+  is not followed, which was the fake behaviour.
+- Tests: `link_download_test.rs` (4), Kotlin `DownloadsTest` (1). Suite 4077 pass, 1
+  known; Kotlin CI and aarch64 clippy pass (wip/deadcode-round-51).
+- Left: `window.open(blobUrl)` / `location = blobUrl` for binary blobs, and
+  `showSaveFilePicker`, are not saved.

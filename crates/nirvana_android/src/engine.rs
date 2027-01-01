@@ -431,6 +431,11 @@ pub struct NirvanaEngine {
     /// A file the last navigation turned out to be, for the app to download (JSON, see
     /// [`crate::document_viewer::download_offer`]); the current page stays.
     pub pending_download: Option<String>,
+    /// Files the page asked to save with `<a download>` (or `a.click()` on one): the
+    /// offer's JSON and, for a `blob:`/`data:` file, its bytes. Taken by the app.
+    file_saves: std::collections::VecDeque<(String, Option<Vec<u8>>)>,
+    /// The bytes of the script download the app took last, for it to write to a file.
+    script_download_bytes: Option<Vec<u8>>,
     pub scale_factor: f32,
     /// Page zoom from the document's `<meta name="viewport">`: device CSS width divided
     /// by the layout viewport width (1.0 for `width=device-width`, about 0.42 for a page
@@ -737,6 +742,8 @@ impl NirvanaEngine {
             last_budget_report: None,
             last_nav_error: None,
             pending_download: None,
+            file_saves: std::collections::VecDeque::new(),
+            script_download_bytes: None,
             scale_factor: 1.0,
             page_zoom: 1.0,
             content_is_app_html: true,
@@ -2161,6 +2168,44 @@ impl NirvanaEngine {
     /// The file the last navigation turned out to be, once: the app downloads it.
     pub fn take_download_offer(&mut self) -> Option<String> {
         self.pending_download.take()
+    }
+
+    /// Moves the files the page's script asked to save into the engine's queue.
+    fn collect_script_downloads(&mut self) {
+        let Some(js) = self.js_runtime.as_ref() else { return };
+        let asked = js.take_pending_downloads();
+        if asked.is_empty() {
+            return;
+        }
+        let base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok());
+        for d in asked {
+            let Ok(url) = (match &base {
+                Some(b) => b.join(d.url.trim()),
+                None => Url::parse(d.url.trim()),
+            }) else {
+                continue;
+            };
+            let Some(offer) = crate::document_viewer::link_download_offer(&url, &d.name, d.data.as_ref()) else {
+                continue;
+            };
+            self.file_saves.push_back((offer, d.data.map(|(bytes, _)| bytes)));
+        }
+    }
+
+    /// A file the page asked to save (`<a download>`, a web app's Export button), once, as
+    /// JSON (`{"url","filename","mime","size","inline"}`). With `inline` true the file's
+    /// bytes are in [`Self::take_script_download_bytes`]; otherwise the app downloads the
+    /// address.
+    pub fn take_script_download(&mut self) -> Option<String> {
+        self.collect_script_downloads();
+        let (offer, bytes) = self.file_saves.pop_front()?;
+        self.script_download_bytes = bytes;
+        Some(offer)
+    }
+
+    /// The bytes of the `blob:`/`data:` file [`Self::take_script_download`] returned last.
+    pub fn take_script_download_bytes(&mut self) -> Option<Vec<u8>> {
+        self.script_download_bytes.take()
     }
 
     /// Commits a fetched page the way a browser shows one: the parsed HTML and CSS are laid
@@ -4413,7 +4458,24 @@ impl NirvanaEngine {
             if !default_prevented {
                 if let Some(ref raw_href) = result.href {
                     let trimmed = raw_href.trim();
-                    if let Some(js_code) = trimmed
+                    if self.link_downloads(result.node_id, trimmed) {
+                        // `<a download>`: save the file, stay on the page.
+                        handled_href_internally = true;
+                        if let Some(ref mut js) = self.js_runtime {
+                            let name = self
+                                .dom
+                                .as_ref()
+                                .and_then(|d| d.get_attribute(result.node_id, "download"))
+                                .unwrap_or_default();
+                            let mut call = String::from("__nirvanaDownload(");
+                            crate::interaction::push_json_str(&mut call, trimmed);
+                            call.push(',');
+                            crate::interaction::push_json_str(&mut call, name);
+                            call.push(')');
+                            let _ = js.eval(&call);
+                        }
+                        self.collect_script_downloads();
+                    } else if let Some(js_code) = trimmed
                         .strip_prefix("javascript:")
                         .or_else(|| trimmed.strip_prefix("JAVASCRIPT:"))
                     {
@@ -4973,6 +5035,23 @@ impl NirvanaEngine {
     /// Whether a tap on the link `node` opens a new tab, as in browsers: its `target` (or
     /// the document's `<base target>` when it has none) is `_blank` or a name, since no
     /// frame here has one. `_self`, `_parent` and `_top` keep the tab.
+    /// Whether tapping this link saves its file rather than opening it: it has a
+    /// `download` attribute and its address is this page's site, a `blob:` or a
+    /// `data:` address (a link to another site's file is followed, as in browsers).
+    fn link_downloads(&self, node: NodeId, href: &str) -> bool {
+        let Some(dom) = self.dom.as_ref() else { return false };
+        let is_link = dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("a") || t.eq_ignore_ascii_case("area"));
+        if !is_link || dom.get_attribute(node, "download").is_none() {
+            return false;
+        }
+        let lower = href.to_ascii_lowercase();
+        if lower.starts_with("blob:") || lower.starts_with("data:") {
+            return true;
+        }
+        let Some(here) = self.current_url.as_deref().and_then(|u| Url::parse(u).ok()) else { return false };
+        here.join(href).is_ok_and(|u| u.origin() == here.origin() && matches!(u.scheme(), "http" | "https"))
+    }
+
     pub fn link_opens_new_tab(&self, node: NodeId) -> bool {
         let Some(dom) = self.dom.as_ref() else { return false };
         let is_link = dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("a") || t.eq_ignore_ascii_case("area"))

@@ -649,6 +649,24 @@ class NirvanaEngine internal constructor(
         nativeCancelSelectPicker(nativePtr)
     }
 
+    /**
+     * A file the page asked to save (`<a download>`, a web app's Export button), once, as
+     * JSON (`{"url","filename","mime","size","inline"}`). With `inline` true its bytes
+     * come from [takeScriptDownloadBytes]; otherwise the address is downloaded.
+     */
+    @Synchronized
+    fun takeScriptDownload(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeScriptDownload(nativePtr)
+    }
+
+    /** The bytes of the file [takeScriptDownload] returned last, for a `blob:`/`data:` file. */
+    @Synchronized
+    fun takeScriptDownloadBytes(): ByteArray? {
+        if (nativePtr == 0L) return null
+        return nativeTakeScriptDownloadBytes(nativePtr)
+    }
+
     fun takeNewTabRequests(): List<String> {
         if (nativePtr == 0L) return emptyList()
         val raw = nativeTakeNewTabRequests(nativePtr) ?: return emptyList()
@@ -970,6 +988,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
+    private external fun nativeTakeScriptDownload(enginePtr: Long): String?
+    private external fun nativeTakeScriptDownloadBytes(enginePtr: Long): ByteArray?
     private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)
     private external fun nativeClearStorage(enginePtr: Long)
     private external fun nativeClearImageCache(enginePtr: Long)
