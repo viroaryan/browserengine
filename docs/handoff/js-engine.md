@@ -17,6 +17,24 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 48 (Jan 1 2027): cheaper element wrappers
+
+- Wrapping a new DOM node (`element::create_element_object`) called the prelude's
+  `__NirvanaProtoFor` for every node (a JS call that lowercased the tag and searched the
+  SVG tag list with `indexOf`): 27M of the 103M instructions of the dashboard page's
+  script. `extras::assign_prototype` now keeps each (node type, tag) answer in the realm's
+  `__NirvanaProtoCache` (a null-prototype object, which also keeps the prototypes
+  reachable) and reads it first. `tagProtos` is fixed once the prelude has run, so the
+  answer for a pair never changes.
+- Dashboard page script (`examples/eval_file`, app.js building about 4k nodes) 13 -> 9 ms;
+  page-load benchmark cold `script` spa 53.0 -> 49.1 ms, the others within noise.
+- Next: every wrapper still gets about eight own properties (`__nodeId`, `nodeType`,
+  `ownerDocument`, the lazy `style`/`classList`/`dataset` accessors, `nodeValue`): 11M of
+  the 81M left. They could live on the prototypes. Cold loads spend about 60 ms of the
+  first realm compiling the preludes (the app's start-up warm-up hides it).
+
+Tests: `crates/nirvana_js/tests/proto_cache_test.rs`.
+
 ## Round 47 (Jan 1 2027): code cache for classic scripts
 
 - `vm.rs` `compile_script_cached` (used by `Vm::eval`, so every page script the browser

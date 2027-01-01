@@ -795,12 +795,26 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
 /// Gives a fresh node wrapper the constructor prototype matching its node type and tag,
 /// so `el instanceof HTMLElement` holds and page polyfills reach it.
 pub(crate) fn assign_prototype(vm: &mut Vm, element: ObjRef, node_type: i32, tag: Option<&str>) {
+    // __NirvanaProtoFor depends only on the pair, so its answer is kept per realm in
+    // __NirvanaProtoCache: every element after the first of its tag skips the JS call
+    // (which was most of the cost of wrapping a new element).
+    let cache = global_get(vm, "__NirvanaProtoCache");
+    let key = format!("{node_type}:{}", tag.unwrap_or(""));
+    if let Value::Object(c) = cache
+        && let Ok(Value::Object(proto)) = vm.get(&Value::Object(c), &key)
+    {
+        let _ = vm.set_proto_of(element, Some(proto));
+        return;
+    }
     let proto_for = global_get(vm, "__NirvanaProtoFor");
     if !vm.is_callable(&proto_for) {
         return;
     }
     let tag_val = tag.map(js_str).unwrap_or(Value::Undefined);
     if let Ok(Value::Object(proto)) = vm.call(&proto_for, Value::Undefined, &[Value::Number(node_type as f64), tag_val]) {
+        if let Value::Object(c) = cache {
+            vm.define(c, std::rc::Rc::from(key), Value::Object(proto));
+        }
         let _ = vm.set_proto_of(element, Some(proto));
     }
 }

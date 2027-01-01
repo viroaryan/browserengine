@@ -265,6 +265,11 @@
   });
   ctor('HTMLUnknownElement', HTMLElement);
   var svgTags = ['svg', 'path', 'g', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'use', 'defs', 'symbol', 'text', 'tspan', 'clippath', 'mask', 'lineargradient', 'radialgradient', 'stop', 'image', 'foreignobject', 'title', 'desc', 'filter', 'pattern', 'marker'];
+  // The prototype for each (node type, tag) pair, filled in by the bindings' first call to
+  // __NirvanaProtoFor for the pair (tagProtos is fixed once the prelude has run), so a new
+  // wrapper costs one property read instead of a call. It also keeps those prototypes
+  // reachable for the bindings.
+  Object.defineProperty(g, '__NirvanaProtoCache', { value: Object.create(null), enumerable: false });
   Object.defineProperty(g, '__NirvanaProtoFor', {
     value: function (nodeType, tag) {
       if (nodeType === 3) return Text.prototype;
