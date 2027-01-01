@@ -3653,14 +3653,16 @@ impl NirvanaEngine {
                 break;
             }
         }
-        let mut stored = false;
+        // A failed image counts as arrived too: its element gets `error` and draws as
+        // broken on the next frame. Counting only decoded images left a 404 that came in
+        // a tick of its own without its `error` event until something else changed.
+        let arrived = !ready.is_empty();
         let had_in_flight = !self.images_in_flight.is_empty();
         for (src, out) in ready {
             self.images_in_flight.remove(&src);
             match out {
                 Some((canonical, img, anim)) => {
                     self.store_image_arc(&src, &canonical, img, anim);
-                    stored = true;
                 }
                 None => {
                     self.failed_dom_image_urls.insert(src);
@@ -3671,7 +3673,7 @@ impl NirvanaEngine {
             let since = self.first_paint_at.map_or(0, |t| t.elapsed().as_millis());
             Self::log_android(&format!("background images all in, {since} ms after first paint"));
         }
-        stored
+        arrived
     }
 
     /// Registers web fonts that arrived since the last tick; true when any did (the font
@@ -4451,6 +4453,9 @@ impl NirvanaEngine {
                 let mut native_dom_changed = false;
                 let mut changed_control: Option<NodeId> = None;
                 let mut slider_tap: Option<NodeId> = None;
+                // A label's activation clicks its control (HTML §4.10.4), so the control's
+                // own `click` listeners run, as when the control itself is tapped.
+                let mut via_label = false;
                 if let Some(ref shared) = self.shared_dom {
                     let mut dom = shared.borrow_mut();
                     let label_target = crate::interaction::resolve_label_target(&dom, result.node_id);
@@ -4458,6 +4463,7 @@ impl NirvanaEngine {
                     if crate::interaction::toggle_checkable_input(&mut dom, target_id) {
                         native_dom_changed = true;
                         changed_control = Some(target_id);
+                        via_label = label_target.is_some_and(|t| t != result.node_id);
                     } else if crate::interaction::toggle_details_if_summary(&mut dom, result.node_id) {
                         native_dom_changed = true;
                     } else if let Some(sel) = crate::interaction::tapped_select(&dom, target_id) {
@@ -4477,6 +4483,7 @@ impl NirvanaEngine {
                     if crate::interaction::toggle_checkable_input(dom, target_id) {
                         native_dom_changed = true;
                         changed_control = Some(target_id);
+                        via_label = label_target.is_some_and(|t| t != result.node_id);
                     } else if crate::interaction::toggle_details_if_summary(dom, result.node_id) {
                         native_dom_changed = true;
                     } else if let Some(sel) = crate::interaction::tapped_select(dom, target_id) {
@@ -4503,6 +4510,9 @@ impl NirvanaEngine {
                         self.dom = Some(shared.borrow().clone());
                     }
                     if let (Some(ctrl_id), Some(ref mut js)) = (changed_control, self.js_runtime.as_mut()) {
+                        if via_label {
+                            let _ = js.dispatch_event(ctrl_id, "click");
+                        }
                         let _ = js.dispatch_event(ctrl_id, "input");
                         let _ = js.dispatch_event(ctrl_id, "change");
                     }

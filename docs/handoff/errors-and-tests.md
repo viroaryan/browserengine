@@ -488,3 +488,23 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
 - The missing-image `error` event test the languages thread reported does not fail on
   main 53a8fa9: `image_lifecycle_test`, `image_navigation_test` and every image or
   error test in the app, DOM and JS crates pass in debug and release.
+
+## Round 27
+
+- Tapping a `<label>` only worked through `for=`. `interaction::resolve_label_target`
+  now also finds the first labelable element inside the label (HTML §4.10.4), so tapping
+  "Remember me" in `<label><input type=checkbox> Remember me</label>`, or a radio
+  option's text, ticks or selects it. A tap on a link or another control inside the label
+  stays with that element. The control also gets `click` before `input` and `change`
+  (`via_label` in `engine.rs`), as when it is tapped itself.
+  `nirvana_android/tests/label_tap_test.rs` (3, 2 fail without the fix).
+- `images_report_load_error_and_preloads` failed once on CI (b8c1800): the missing
+  image never got `error`. `drain_background_images_capped` reported only decoded
+  images, so a 404 that arrived in a tick of its own did not make the tick run
+  `notify_observers_and_image_loads`; `error` waited until something else changed the
+  page. It now reports any arrival. `a_late_404_alone_still_fires_error` in
+  `image_lifecycle_test.rs` answers the 404 300 ms late on its own thread and fails
+  without the fix with the CI message.
+- Checked with no bugs: `&nbsp;` in table cells, `Home&nbsp;|&nbsp;About` footers,
+  flex rows and inline-blocks; `<details>` accordions; check-box-hack menus; toggle
+  switches; button tabs; `hidden` drop-downs.

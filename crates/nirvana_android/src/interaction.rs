@@ -695,7 +695,10 @@ pub fn toggle_details_if_summary(dom: &mut DomTree, clicked_id: NodeId) -> bool 
     true
 }
 
-/// Finds the control referenced by `<label for="id">` if `clicked_id` is inside a `<label>`.
+/// Finds the control a tap inside a `<label>` activates (HTML §4.10.4): the element named
+/// by `for`, or else the first labelable element inside the label, so tapping the text of
+/// `<label><input type=checkbox> Remember me</label>` ticks the box. A tap on a link,
+/// button or other control inside the label acts on that element instead.
 pub fn resolve_label_target(dom: &DomTree, clicked_id: NodeId) -> Option<NodeId> {
     let label_id = find_ancestor_element(dom, clicked_id, |tag, _| tag.eq_ignore_ascii_case("label"))?;
     if let Some(for_id) = dom.get_attribute(label_id, "for").map(str::trim).filter(|s| !s.is_empty()) {
@@ -703,7 +706,43 @@ pub fn resolve_label_target(dom: &DomTree, clicked_id: NodeId) -> Option<NodeId>
             dom.node_type(n) == Some(NodeType::Element) && dom.get_attribute(n, "id") == Some(for_id)
         });
     }
-    None
+    if dom.get_attribute(label_id, "for").is_some() {
+        // `for=""` names no control (§4.10.4).
+        return None;
+    }
+    let labelable = |n: NodeId| -> bool {
+        let Some(tag) = dom.tag_name(n) else { return false };
+        match tag.to_ascii_lowercase().as_str() {
+            "input" => !dom.get_attribute(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")),
+            "button" | "select" | "textarea" | "meter" | "output" | "progress" => true,
+            _ => false,
+        }
+    };
+    let mut stack: Vec<NodeId> = dom.children(label_id).into_iter().rev().collect();
+    let mut control = None;
+    while let Some(n) = stack.pop() {
+        if dom.node_type(n) == Some(NodeType::Element) && labelable(n) {
+            control = Some(n);
+            break;
+        }
+        stack.extend(dom.children(n).into_iter().rev());
+    }
+    let control = control?;
+    // Interactive content between the tap and the label keeps the tap for itself.
+    let mut cur = Some(clicked_id);
+    while let Some(n) = cur {
+        if n == label_id {
+            break;
+        }
+        if n != control
+            && let Some(tag) = dom.tag_name(n)
+            && (labelable(n) || (tag.eq_ignore_ascii_case("a") && dom.get_attribute(n, "href").is_some()))
+        {
+            return None;
+        }
+        cur = dom.parent(n);
+    }
+    Some(control)
 }
 
 fn form_urlencode(s: &str) -> String {
