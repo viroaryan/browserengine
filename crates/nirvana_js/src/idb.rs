@@ -99,6 +99,18 @@ fn js_to_key_range(vm: &mut Vm, val: &Value) -> Result<IdbKeyRange, StorageError
     Ok(IdbKeyRange::only(js_to_idb_key(vm, val)?))
 }
 
+/// A key path as script sees it: `null`, a string, or an array of strings.
+fn key_path_value(vm: &mut Vm, kp: Option<&KeyPath>) -> Value {
+    match kp {
+        None => Value::Null,
+        Some(KeyPath::Single(s)) => Value::str(s),
+        Some(KeyPath::Multi(v)) => {
+            let items = v.iter().map(|s| Value::str(s)).collect();
+            vm.new_array(items)
+        }
+    }
+}
+
 fn js_to_key_path(vm: &mut Vm, val: &Value) -> Result<Option<KeyPath>, StorageError> {
     if val.is_nullish() {
         return Ok(None);
@@ -290,6 +302,28 @@ pub fn install_storage_apis(vm: &mut Vm, state: StorageHostState) {
         vm.define(g, Rc::from("__nirvanaIdbStoreNames"), Value::Object(f));
     }
 
+    {
+        // __nirvanaIdbStoreSchema(txId, store) -> [keyPath, autoIncrement, [[name, keyPath, unique, multiEntry], ...]]
+        let st = state.clone();
+        let f = vm.new_host_fn("__nirvanaIdbStoreSchema", 2, move |vm, _this, args, _| {
+            let tid = args.first().map(|v| vm.to_number(v)).transpose()?.unwrap_or(0.0);
+            let store = vm.to_string(args.get(1).unwrap_or(&Value::Undefined))?;
+            let Ok((kp, auto, indexes)) = st.hub.idb.tx_store_schema(TxId(tid as u64), store.as_ref()) else {
+                return Ok(Value::Null);
+            };
+            let kp = key_path_value(vm, kp.as_ref());
+            let idx: Vec<Value> = indexes
+                .iter()
+                .map(|(n, k, u, m)| {
+                    let k = key_path_value(vm, Some(k));
+                    vm.new_array(vec![Value::str(n), k, Value::Bool(*u), Value::Bool(*m)])
+                })
+                .collect();
+            let idx = vm.new_array(idx);
+            Ok(vm.new_array(vec![kp, Value::Bool(auto), idx]))
+        });
+        vm.define(g, Rc::from("__nirvanaIdbStoreSchema"), Value::Object(f));
+    }
     {
         let st = state.clone();
         let f = vm.new_host_fn("__nirvanaIdbBeginTx", 3, move |vm, _this, args, _| {
@@ -1153,6 +1187,21 @@ const STORAGE_APIS_JS: &str = r#"
         this.transaction = tx;
         this.name = name;
     }
+    function storeSchema(store) {
+        var s = store.transaction && store.transaction._id ? __nirvanaIdbStoreSchema(store.transaction._id, store.name) : null;
+        return s || [null, false, []];
+    }
+    Object.defineProperty(IDBObjectStore.prototype, 'keyPath', { get: function() { return storeSchema(this)[0]; }, configurable: true });
+    Object.defineProperty(IDBObjectStore.prototype, 'autoIncrement', { get: function() { return storeSchema(this)[1]; }, configurable: true });
+    Object.defineProperty(IDBObjectStore.prototype, 'indexNames', { get: function() { return nameList(storeSchema(this)[2].map(function(i) { return i[0]; })); }, configurable: true });
+    function indexSchema(index) {
+        var all = storeSchema(index.objectStore)[2];
+        for (var i = 0; i < all.length; i++) if (all[i][0] === index.name) return all[i];
+        return [index.name, null, false, false];
+    }
+    Object.defineProperty(IDBIndex.prototype, 'keyPath', { get: function() { return indexSchema(this)[1]; }, configurable: true });
+    Object.defineProperty(IDBIndex.prototype, 'unique', { get: function() { return indexSchema(this)[2]; }, configurable: true });
+    Object.defineProperty(IDBIndex.prototype, 'multiEntry', { get: function() { return indexSchema(this)[3]; }, configurable: true });
     IDBObjectStore.prototype.put = function(val, key) {
         var s = this;
         return scheduleReq(s.transaction, function() { return __nirvanaIdbPut(s.transaction._id, s.name, val, key, false); });
@@ -1239,12 +1288,19 @@ const STORAGE_APIS_JS: &str = r#"
     };
     g.IDBObjectStore = IDBObjectStore;
 
+    // A DOMStringList: a frozen-order list of names with item() and contains().
+    function nameList(arr) {
+        var list = Array.prototype.slice.call(arr || []).map(String).sort();
+        Object.defineProperty(list, 'item', { value: function(i) { return i >= 0 && i < list.length ? list[i] : null; } });
+        Object.defineProperty(list, 'contains', { value: function(s) { return list.indexOf(String(s)) !== -1; } });
+        return list;
+    }
     function IDBTransaction(db, id, mode, storeNames) {
         makeEventTarget(this);
         this.db = db;
         this._id = id;
         this.mode = mode;
-        this.objectStoreNames = storeNames;
+        this._storeNames = storeNames;
         this._pending = 0;
         this._finished = false;
         this.oncomplete = null;
@@ -1279,6 +1335,12 @@ const STORAGE_APIS_JS: &str = r#"
             }
         });
     };
+    // The stores in scope; a versionchange transaction sees the database's stores as the
+    // upgrade creates and deletes them.
+    Object.defineProperty(IDBTransaction.prototype, 'objectStoreNames', {
+        get: function() { return this.mode === 'versionchange' && this.db ? this.db.objectStoreNames : nameList(this._storeNames); },
+        configurable: true
+    });
     g.IDBTransaction = IDBTransaction;
 
     function IDBDatabase(name, version, upgradeTxId) {
@@ -1289,9 +1351,7 @@ const STORAGE_APIS_JS: &str = r#"
     }
     Object.defineProperty(IDBDatabase.prototype, 'objectStoreNames', {
         get: function() {
-            var arr = __nirvanaIdbStoreNames(this.name, this._upgradeTxId);
-            arr.contains = function(s) { return arr.indexOf(s) !== -1; };
-            return arr;
+            return nameList(__nirvanaIdbStoreNames(this.name, this._upgradeTxId));
         }
     });
     IDBDatabase.prototype.createObjectStore = function(name, opts) {

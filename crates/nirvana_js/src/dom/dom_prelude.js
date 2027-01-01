@@ -275,6 +275,25 @@
   });
   ctor('HTMLUnknownElement', HTMLElement);
   var svgTags = ['svg', 'path', 'g', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'use', 'defs', 'symbol', 'text', 'tspan', 'clippath', 'mask', 'lineargradient', 'radialgradient', 'stop', 'image', 'foreignobject', 'title', 'desc', 'filter', 'pattern', 'marker'];
+  // The SVG element interfaces (SVG 2), so `el instanceof SVGPathElement` holds and the SVG
+  // prelude can put geometry methods (getBBox, getTotalLength) where they belong.
+  var SVGGeometryElement = ctor('SVGGeometryElement', g.SVGGraphicsElement);
+  var SVGTextContentElement = ctor('SVGTextContentElement', g.SVGGraphicsElement);
+  var SVGTextPositioningElement = ctor('SVGTextPositioningElement', SVGTextContentElement);
+  var SVGGradientElement = ctor('SVGGradientElement', g.SVGElement);
+  var svgProtos = Object.create(null);
+  [['path', 'SVGPathElement', SVGGeometryElement], ['rect', 'SVGRectElement', SVGGeometryElement],
+   ['circle', 'SVGCircleElement', SVGGeometryElement], ['ellipse', 'SVGEllipseElement', SVGGeometryElement],
+   ['line', 'SVGLineElement', SVGGeometryElement], ['polyline', 'SVGPolylineElement', SVGGeometryElement],
+   ['polygon', 'SVGPolygonElement', SVGGeometryElement], ['g', 'SVGGElement', g.SVGGraphicsElement],
+   ['use', 'SVGUseElement', g.SVGGraphicsElement], ['defs', 'SVGDefsElement', g.SVGGraphicsElement],
+   ['symbol', 'SVGSymbolElement', g.SVGElement], ['text', 'SVGTextElement', SVGTextPositioningElement],
+   ['tspan', 'SVGTSpanElement', SVGTextPositioningElement], ['clippath', 'SVGClipPathElement', g.SVGElement],
+   ['mask', 'SVGMaskElement', g.SVGElement], ['lineargradient', 'SVGLinearGradientElement', SVGGradientElement],
+   ['radialgradient', 'SVGRadialGradientElement', SVGGradientElement], ['stop', 'SVGStopElement', g.SVGElement],
+   ['foreignobject', 'SVGForeignObjectElement', g.SVGGraphicsElement], ['desc', 'SVGDescElement', g.SVGElement],
+   ['filter', 'SVGFilterElement', g.SVGElement], ['pattern', 'SVGPatternElement', g.SVGElement],
+   ['marker', 'SVGMarkerElement', g.SVGElement]].forEach(function (d) { svgProtos[d[0]] = ctor(d[1], d[2]).prototype; });
   // The prototype for each (node type, tag) pair, filled in by the bindings' first call to
   // __NirvanaProtoFor for the pair (tagProtos is fixed once the prelude has run), so a new
   // wrapper costs one property read instead of a call. It also keeps those prototypes
@@ -291,7 +310,7 @@
       if (tag === '__fragment__' || tag === '#document-fragment') return DocumentFragment.prototype;
       var t = String(tag || '').toLowerCase();
       if (t === 'svg') return g.SVGSVGElement.prototype;
-      if (svgTags.indexOf(t) >= 0 && t !== 'title' && t !== 'image') return g.SVGGraphicsElement.prototype;
+      if (svgTags.indexOf(t) >= 0 && t !== 'title' && t !== 'image') return svgProtos[t] || g.SVGGraphicsElement.prototype;
       return tagProtos[t] || HTMLElement.prototype;
     },
     enumerable: false
@@ -394,9 +413,11 @@
         for (var o = 0; o < own.length; o++) {
           if (nativeNames[own[o]] !== true) continue;
           // A deliberate subclass override (e.g. HTMLMediaElement's `src`, which attaches a
-          // MediaSource) marks its getter and stays.
+          // MediaSource, or SVG shapes' getBoundingClientRect) marks its getter or method
+          // and stays.
           var od = Object.getOwnPropertyDescriptor(protos[j], own[o]);
-          if (od && od.get && od.get.__nirvanaKeep) continue;
+          var kept = od && (od.get || od.value);
+          if (kept && kept.__nirvanaKeep) continue;
           try { delete protos[j][own[o]]; } catch (e) {}
         }
       }

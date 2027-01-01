@@ -880,6 +880,29 @@ impl IdbEngine {
         Ok(store.indexes.keys().cloned().collect())
     }
 
+    /// An object store's key path, auto-increment flag and indexes (name, key path, unique,
+    /// multiEntry) inside an active transaction: `IDBObjectStore.keyPath`, `autoIncrement`,
+    /// `indexNames` and the `IDBIndex` attributes.
+    #[allow(clippy::type_complexity)]
+    pub fn tx_store_schema(
+        &self,
+        tx_id: TxId,
+        store_name: &str,
+    ) -> Result<(Option<KeyPath>, bool, Vec<(String, KeyPath, bool, bool)>), StorageError> {
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = st
+            .txs
+            .get(&tx_id)
+            .ok_or_else(|| StorageError::TransactionInactiveError("transaction is not active".into()))?;
+        let store = Self::get_store_ref(tx, store_name)?;
+        let indexes = store
+            .indexes
+            .values()
+            .map(|i| (i.name.clone(), i.key_path.clone(), i.unique, i.multi_entry))
+            .collect();
+        Ok((store.key_path.clone(), store.auto_increment, indexes))
+    }
+
     // ---- Schema operations (VersionChange only) ----
 
     pub fn create_object_store(

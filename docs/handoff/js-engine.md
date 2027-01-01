@@ -17,6 +17,35 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 56 (Jan 1 2027): SVG geometry, IndexedDB schema, XHR on blob: URLs
+
+- New `nirvana_js/src/dom/svg_prelude.js` (after the XPath prelude): getBBox,
+  getCTM/getScreenCTM, getBoundingClientRect/getClientRects for shapes inside an <svg>
+  (marked `__nirvanaKeep` so `__nirvanaAdoptNatives` leaves them; that check now looks at
+  methods as well as getters), getTotalLength/getPointAtLength/isPointInFill/
+  isPointInStroke, getComputedTextLength, createSVGPoint/Matrix/Rect/Number/Length/
+  Transform, viewBox, animated lengths (`el.width.baseVal.value`), `transform.baseVal`
+  with consolidate(), ownerSVGElement/viewportElement. Geometry comes from attributes:
+  paths (all commands, arcs by center conversion) and rounded rects are flattened; text
+  uses `__nirvanaMeasureText`. dom_prelude.js now has the SVG element interfaces
+  (SVGPathElement, SVGRectElement, ..., SVGGeometryElement) and maps tags to them.
+  Leaflet found no `createSVGRect`, so `getRenderer` got null and `L.circle(...)`
+  threw; it now draws.
+- idb.rs: `objectStoreNames` is a DOMStringList (sorted, `item`, `contains`) on
+  databases and transactions (a versionchange transaction reads the database's live
+  list); IDBObjectStore `keyPath`, `autoIncrement`, `indexNames`; IDBIndex `keyPath`,
+  `unique`, `multiEntry`, from the new `IdbEngine::tx_store_schema` in nirvana_storage
+  (read-only). Dexie failed to open any database before.
+- net_prelude.js: XMLHttpRequest GET/HEAD on blob: URLs answers from the blob (axios on
+  object URLs gave "Network Error").
+- New library pages, all pass: Swiper, GSAP, Quill, CodeMirror 6, KaTeX, highlight.js,
+  date-fns, jsPDF, PapaParse, qrcode, Fuse, i18next, Leaflet, Dexie, axios.
+- Seen in screenshots, for the rendering side: KaTeX's fraction and square-root layout
+  is jumbled (inline-block / vertical-align stacking), Leaflet's popup box is laid out
+  wrongly, and Devanagari in bold text (the OK line on pdf-csv-qr.html) draws as boxes.
+
+Tests: `nirvana_js/tests/svg_geometry_test.rs`, `nirvana_js/tests/idb_schema_xhr_blob_test.rs`.
+
 ## Round 55 (Jan 1 2027): XPath; more framework and network pages
 
 - New `nirvana_js/src/dom/xpath_prelude.js` (evaluated after the range prelude): XPath

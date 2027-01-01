@@ -526,6 +526,19 @@
         self._fire('load', { lengthComputable: true, loaded: size, total: size });
         self._fire('loadend', { lengthComputable: true, loaded: size, total: size });
       };
+      // blob: URLs (URL.createObjectURL) answer from the blob itself, as fetch() does.
+      if (this._url && String(this._url).indexOf('blob:') === 0) {
+        var blob = typeof g.__nirvanaBlobFor === 'function' ? g.__nirvanaBlobFor(String(this._url)) : null;
+        var blobResp = null;
+        if (blob && (this._method === 'GET' || this._method === 'HEAD')) {
+          var u8 = blobBytes(blob);
+          blobResp = { status: 200, url: String(this._url), headers: [['content-type', blob.type || 'application/octet-stream'], ['content-length', String(u8.length)]],
+            body: this._method === 'HEAD' ? '' : new TextDecoder().decode(u8), bin: this._method === 'HEAD' ? null : u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) };
+        }
+        if (this._sync) { settle(blobResp, blobResp ? null : 'blob URL not found'); if (!blobResp) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': blob URL not found", 'NetworkError'); return; }
+        setTimeout(function () { settle(blobResp, blobResp ? null : 'blob URL not found'); }, 0);
+        return;
+      }
       if (this._sync && typeof g.__nirvanaHttpSync === 'function') {
         // A synchronous request: send() returns only once the response is in.
         var resp = null, failure = null;
