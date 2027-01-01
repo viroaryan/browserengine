@@ -23,6 +23,9 @@ pub struct FormState {
     /// Scroll offset `(x, y)` of each scrolled scroll container (`overflow: auto`,
     /// `scroll` or `hidden`), in CSS px. Containers not listed are at `(0, 0)`.
     pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
+    /// The word the keyboard is still composing: the field, and the word's start and
+    /// length in characters. It is underlined, as browsers show it.
+    pub composition: Option<(NodeId, usize, usize)>,
 }
 
 /// Builds a `DisplayList` by traversing the layout tree in CSS 2.1 Appendix E painting order.
@@ -1964,6 +1967,21 @@ fn paint_box_self(
                         letter_spacing,
                         underline: false,
                         rtl: false,
+                    });
+                }
+                // The keyboard's word in progress is underlined in the text colour.
+                if let Some((_, start, len)) = form_state.composition.filter(|c| c.0 == id && is_focused && !is_password)
+                    && len > 0
+                {
+                    let before: String = display_text.chars().take(start).collect();
+                    let word: String = display_text.chars().skip(start).take(len).collect();
+                    let x = text_x + nirvana_font::measure_run(&font, &before, font_size, letter_spacing);
+                    let w = nirvana_font::measure_run(&font, &word, font_size, letter_spacing);
+                    let thickness = (font_size / 14.0).clamp(1.0, 3.0);
+                    let y = v_center_y + face.rounded_ascent(font_size) + thickness;
+                    list.push(DisplayCommand::SolidColor {
+                        rect: Rect::new(x, y, w, thickness),
+                        color: text_color,
                     });
                 }
             } else if let Some(placeholder) = dom.get_attribute(id, "placeholder") && !placeholder.is_empty() {

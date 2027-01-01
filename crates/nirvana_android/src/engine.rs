@@ -268,6 +268,9 @@ pub struct NirvanaEngine {
     /// A date, time or colour input the user tapped (or a tap's `showPicker()`), waiting
     /// for the app's picker; then the one whose picker is open, with its kind.
     pending_value_picker: Option<NodeId>,
+    /// The word the keyboard is still composing (a predictive keyboard's underlined
+    /// word): the field, and its start and length in characters.
+    composition: Option<(NodeId, usize, usize)>,
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
@@ -611,6 +614,7 @@ impl NirvanaEngine {
             drag: None,
             pending_file_chooser: None,
             pending_value_picker: None,
+            composition: None,
             open_value_picker: None,
             slider_drag: None,
             wake_lock_on: false,
@@ -1872,6 +1876,7 @@ impl NirvanaEngine {
         self.canvas_paint_params = None;
         self.csp_policy = None;
         self.focused_element = None;
+        self.composition = None;
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
@@ -2274,6 +2279,7 @@ impl NirvanaEngine {
         let origin_str = doc_origin.storage_key();
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
+        self.composition = None;
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
@@ -2956,6 +2962,7 @@ impl NirvanaEngine {
             focused_node: self.focused_element,
             inputs: self.input_buffers.clone(),
             scroll_offsets: self.element_scroll.clone(),
+            composition: self.composition,
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
@@ -4677,6 +4684,9 @@ impl NirvanaEngine {
         let clamped_cursor = cursor_index.min(text.chars().count());
         self.input_buffers.insert(node_id, (text, clamped_cursor, sel));
         let moved = self.focused_element != Some(node_id);
+        if moved {
+            self.finish_composing_text();
+        }
         self.focused_element = Some(node_id);
         if moved {
             self.user_focus_to_script(Some(node_id));
@@ -4705,15 +4715,124 @@ impl NirvanaEngine {
     /// Runs the page's `keydown` and `beforeinput` for an edit the user is about to make
     /// in `node`. `false` when a listener cancelled it.
     fn user_edit_begins(&mut self, node: NodeId, input_type: &str, data: Option<&str>) -> bool {
+        self.user_edit_begins_composing(node, input_type, data, false)
+    }
+
+    fn user_edit_begins_composing(&mut self, node: NodeId, input_type: &str, data: Option<&str>, composing: bool) -> bool {
         let Some(js) = self.js_runtime.as_mut() else { return true };
-        js.call_global_with_node_and_strings("__nirvanaBeforeUserEdit", node, &[Some(input_type), data])
+        let flag = composing.then_some("1");
+        js.call_global_with_node_and_strings("__nirvanaBeforeUserEdit", node, &[Some(input_type), data, flag])
             .is_none_or(|r| r != "false")
+    }
+
+    fn user_composition_event(&mut self, node: NodeId, kind: &str, data: &str) {
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.call_global_with_node_and_strings("__nirvanaUserComposition", node, &[Some(kind), Some(data)]);
+        }
+    }
+
+    /// Writes `value` into the control and puts the caret at `cursor`.
+    fn set_edited_value(&mut self, node: NodeId, value: String, cursor: usize) {
+        if let Some(ref s_dom) = self.shared_dom {
+            s_dom.borrow_mut().set_control_value(node, &value);
+        }
+        if let Some(ref mut dom) = self.dom {
+            dom.set_control_value(node, &value);
+        }
+        self.input_buffers.insert(node, (value, cursor, None));
+    }
+
+    /// The keyboard's word in progress: `text` replaces the word composed so far (or
+    /// the selection, when a new word starts) and the caret follows it. The page gets
+    /// `compositionstart` for a new word, then `beforeinput`, `compositionupdate` and
+    /// `input` with `inputType` "insertCompositionText" and `isComposing`.
+    pub fn set_composing_text(&mut self, text: &str) {
+        let Some(node) = self.focused_element else { return };
+        let (value, cursor, sel) = self.get_input_state(node);
+        let len = value.chars().count();
+        let (start, old_len) = match self.composition {
+            Some((n, s, l)) if n == node && s + l <= len => (s, l),
+            _ => {
+                if text.is_empty() {
+                    return;
+                }
+                let (a, b) = sel
+                    .map(|(a, b)| (a.min(b).min(len), a.max(b).min(len)))
+                    .filter(|(a, b)| a < b)
+                    .unwrap_or((cursor.min(len), cursor.min(len)));
+                self.user_composition_event(node, "compositionstart", "");
+                (a, b - a)
+            }
+        };
+        if !self.user_edit_begins_composing(node, "insertCompositionText", Some(text), true) {
+            self.render_guarded();
+            return;
+        }
+        let chars: Vec<char> = value.chars().collect();
+        let end = (start + old_len).min(chars.len());
+        let start = start.min(end);
+        let mut next: String = chars[..start].iter().collect();
+        next.push_str(text);
+        next.extend(&chars[end..]);
+        let new_len = text.chars().count();
+        self.set_edited_value(node, next, start + new_len);
+        self.composition = (new_len > 0).then_some((node, start, new_len));
+        self.user_composition_event(node, "compositionupdate", text);
+        if let Some(js) = self.js_runtime.as_mut() {
+            let _ = js.call_global_with_node_and_strings(
+                "__nirvanaAfterUserEdit",
+                node,
+                &[Some("insertCompositionText"), Some(text), Some("1")],
+            );
+        }
+        if new_len == 0 {
+            self.user_composition_event(node, "compositionend", "");
+        }
+        self.render_guarded();
+    }
+
+    /// Ends the word in progress where it stands (`compositionend`).
+    pub fn finish_composing_text(&mut self) {
+        let Some((node, start, len)) = self.composition.take() else { return };
+        let (value, _, _) = self.get_input_state(node);
+        let word: String = value.chars().skip(start).take(len).collect();
+        self.user_composition_event(node, "compositionend", &word);
+        self.render_guarded();
+    }
+
+    /// Text the keyboard commits: it replaces the word in progress, if there is one, and
+    /// ends it; otherwise it is typed at the caret.
+    pub fn commit_text(&mut self, text: &str) {
+        let composing = self.composition.is_some_and(|(n, _, _)| Some(n) == self.focused_element);
+        if !composing {
+            self.composition = None;
+            if !text.is_empty() {
+                self.insert_text(text);
+            }
+            return;
+        }
+        let current = {
+            let (node, start, len) = self.composition.unwrap_or((NodeId::from_raw(0), 0, 0));
+            let (value, _, _) = self.get_input_state(node);
+            value.chars().skip(start).take(len).collect::<String>()
+        };
+        if current != text {
+            self.set_composing_text(text);
+        }
+        self.finish_composing_text();
+    }
+
+    /// Where the caret is in the focused field, in characters.
+    pub fn focused_caret(&self) -> Option<usize> {
+        let node = self.focused_element?;
+        let (value, cursor, _) = self.get_input_state(node);
+        Some(cursor.min(value.chars().count()))
     }
 
     /// Runs the page's `input` and `keyup` after an edit the user made in `node`.
     fn user_edit_done(&mut self, node: NodeId, input_type: &str, data: Option<&str>) {
         if let Some(js) = self.js_runtime.as_mut() {
-            let _ = js.call_global_with_node_and_strings("__nirvanaAfterUserEdit", node, &[Some(input_type), data]);
+            let _ = js.call_global_with_node_and_strings("__nirvanaAfterUserEdit", node, &[Some(input_type), data, None]);
         }
     }
 
@@ -4733,6 +4852,7 @@ impl NirvanaEngine {
     /// key submitted a form (the caller can close the keyboard).
     pub fn press_enter(&mut self) -> bool {
         let Some(node) = self.focused_element else { return false };
+        self.finish_composing_text();
         let outcome = self
             .js_runtime
             .as_mut()
@@ -4801,6 +4921,7 @@ impl NirvanaEngine {
     /// Removes focus from currently focused element.
     pub fn blur(&mut self) {
         if self.focused_element.is_some() {
+            self.finish_composing_text();
             self.focused_element = None;
             self.user_focus_to_script(None);
             self.render_guarded();
@@ -4851,6 +4972,7 @@ impl NirvanaEngine {
         let Some(node_id) = self.focused_element else {
             return;
         };
+        self.finish_composing_text();
         self.edit_insert(node_id, text, "insertText", Some(text));
     }
 
@@ -4905,6 +5027,7 @@ impl NirvanaEngine {
         let Some(node_id) = self.focused_element else {
             return;
         };
+        self.finish_composing_text();
 
         let (curr_text, cursor_idx, _sel) = self.get_input_state(node_id);
         if cursor_idx == 0 || curr_text.is_empty() {
@@ -6908,6 +7031,7 @@ impl NirvanaEngine {
                     focused_node: None,
                     inputs: self.input_buffers.clone(),
                     scroll_offsets: HashMap::new(),
+                    composition: None,
                 };
                 let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images.borrow(), &form_state, Size::new(css_w, doc_h));
                 strip_viewport_clips(&mut list, css_h, doc_h);

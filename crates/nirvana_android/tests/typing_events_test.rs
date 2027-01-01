@@ -137,3 +137,67 @@ fn the_keyboard_is_told_what_the_field_wants() {
     let info = e.focused_input_info().unwrap();
     assert!(info.contains(r#""tag":"textarea""#) && info.contains(r#""multiline":true,"in_form":false"#), "{info}");
 }
+
+#[test]
+fn a_predictive_keyboards_word_shows_as_it_is_typed() {
+    let mut e = page(&format!(
+        "<input id=a value='I ' style='width:200px;height:30px'>{LOG}<script>
+['compositionstart','compositionupdate','compositionend'].forEach(function (t) {{
+  document.addEventListener(t, function (ev) {{ log.push(t + ':' + ev.data); }}, true);
+}});
+document.addEventListener('input', function (ev) {{ log.push('value=' + ev.target.value + (ev.isComposing ? ' composing' : '')); }});
+</script>"
+    ));
+    tap(&mut e, "a");
+    e.set_composing_text("h");
+    assert_eq!(e.focused_text().as_deref(), Some("I h"), "the word shows while it is composed");
+    e.set_composing_text("he");
+    e.set_composing_text("hel");
+    // The keyboard commits its correction of the word, then a space.
+    e.commit_text("help");
+    e.commit_text(" ");
+    assert_eq!(e.focused_text().as_deref(), Some("I help "));
+    assert_eq!(e.focused_caret(), Some(7));
+    let log = js(&mut e, "log.filter(function (l) { return /^(composition|value=)/.test(l); }).join(' | ')");
+    assert_eq!(
+        log,
+        "compositionstart: | compositionupdate:h | value=I h composing | compositionupdate:he | value=I he composing | \
+compositionupdate:hel | value=I hel composing | compositionupdate:help | value=I help composing | compositionend:help | value=I help "
+    );
+}
+
+#[test]
+fn leaving_a_field_keeps_the_word_in_progress() {
+    let mut e = page("<input id=a style='width:200px;height:30px'><input id=b style='width:200px;height:30px'>");
+    tap(&mut e, "a");
+    e.set_composing_text("hello");
+    tap(&mut e, "b");
+    e.set_composing_text("x");
+    assert_eq!(js(&mut e, "document.getElementById('a').value + '|' + document.getElementById('b').value"), "hello|x");
+    // Deleting the whole word in progress leaves nothing behind.
+    e.set_composing_text("");
+    assert_eq!(js(&mut e, "document.getElementById('b').value"), "");
+}
+
+#[test]
+fn the_word_in_progress_is_underlined_until_it_is_committed() {
+    let mut e = page("<input id=a style='width:300px;height:40px;font:20px sans-serif;border:0;padding:0;outline:none;caret-color:transparent'>");
+    tap(&mut e, "a");
+    let dark_rows = |e: &NirvanaEngine| -> Vec<u32> {
+        let (w, h) = e.dimensions();
+        let px = e.pixels();
+        (0..h.min(60))
+            .filter(|&y| (0..w.min(300)).filter(|&x| px[((y * w + x) * 4) as usize] < 100).count() > 30)
+            .collect()
+    };
+    e.set_composing_text("mmmm");
+    e.render();
+    let composing = dark_rows(&e);
+    e.commit_text("mmmm");
+    e.render();
+    let committed = dark_rows(&e);
+    // Underlined: one or more rows below the letters are dark across the word.
+    let extra: Vec<u32> = composing.iter().copied().filter(|y| !committed.contains(y)).collect();
+    assert!(!extra.is_empty(), "an underline row: composing {composing:?} vs committed {committed:?}");
+    assert!(extra.iter().all(|y| committed.iter().all(|c| y > c)), "the underline is below the letters: {extra:?}");
+}

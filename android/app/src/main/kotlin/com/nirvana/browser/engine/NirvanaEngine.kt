@@ -333,6 +333,34 @@ class NirvanaEngine internal constructor(
         nativeInsertText(nativePtr, text)
     }
 
+    /** The keyboard's word in progress (a predictive keyboard's underlined word). */
+    @Synchronized
+    fun setComposingText(text: String) {
+        checkOpen()
+        nativeSetComposingText(nativePtr, text)
+    }
+
+    /** Text the keyboard commits: replaces and ends the word in progress, or is typed. */
+    @Synchronized
+    fun commitText(text: String) {
+        checkOpen()
+        nativeCommitText(nativePtr, text)
+    }
+
+    /** Ends the keyboard's word in progress where it stands. */
+    @Synchronized
+    fun finishComposingText() {
+        checkOpen()
+        nativeFinishComposingText(nativePtr)
+    }
+
+    /** The caret's position in the focused field in characters, or -1 when none has focus. */
+    val focusedCaret: Int
+        @Synchronized get() {
+            checkOpen()
+            return nativeFocusedCaret(nativePtr)
+        }
+
     /** Deletes the character before the caret in the focused form control. */
     @Synchronized
     fun deleteBackward() {
@@ -841,6 +869,10 @@ class NirvanaEngine internal constructor(
     private external fun nativeIsInputFocused(enginePtr: Long): Boolean
     private external fun nativeInsertText(enginePtr: Long, text: String)
     private external fun nativeDeleteBackward(enginePtr: Long)
+    private external fun nativeSetComposingText(enginePtr: Long, text: String)
+    private external fun nativeCommitText(enginePtr: Long, text: String)
+    private external fun nativeFinishComposingText(enginePtr: Long)
+    private external fun nativeFocusedCaret(enginePtr: Long): Int
     private external fun nativeGetFocusedText(enginePtr: Long): String?
     private external fun nativeGetFocusedBounds(enginePtr: Long): FloatArray?
     private external fun nativeFocusedInputInfo(enginePtr: Long): String?

@@ -985,14 +985,52 @@ class NirvanaView @JvmOverloads constructor(
                     pressEnterKey(android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED, multiline)
                     return true
                 }
-                if (!text.isNullOrEmpty()) {
-                    synchronized(engineLock) {
-                        val eng = _engine ?: return false
-                        eng.insertText(text.toString())
-                        drawFrameLocked(eng)
-                    }
+                // The committed text replaces the word the keyboard was composing.
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    eng.commitText(text?.toString().orEmpty())
+                    drawFrameLocked(eng)
                 }
                 return true
+            }
+
+            // A predictive keyboard's word in progress shows in the field as it is typed.
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    eng.setComposingText(text?.toString().orEmpty())
+                    drawFrameLocked(eng)
+                }
+                return true
+            }
+
+            override fun finishComposingText(): Boolean {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return false
+                    eng.finishComposingText()
+                    drawFrameLocked(eng)
+                }
+                return true
+            }
+
+            // The keyboard reads the words around the caret for its suggestions and for
+            // capitalising a new sentence.
+            override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
+                val (text, caret) = synchronized(engineLock) {
+                    val eng = _engine ?: return ""
+                    Pair(eng.focusedText.orEmpty(), eng.focusedCaret)
+                }
+                val end = caretOffset(text, caret)
+                return text.substring(maxOf(0, end - n.coerceAtLeast(0)), end)
+            }
+
+            override fun getTextAfterCursor(n: Int, flags: Int): CharSequence {
+                val (text, caret) = synchronized(engineLock) {
+                    val eng = _engine ?: return ""
+                    Pair(eng.focusedText.orEmpty(), eng.focusedCaret)
+                }
+                val start = caretOffset(text, caret)
+                return text.substring(start, minOf(text.length, start + n.coerceAtLeast(0)))
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
@@ -1041,6 +1079,13 @@ class NirvanaView @JvmOverloads constructor(
                 return super.sendKeyEvent(event)
             }
         }
+    }
+
+    /** The UTF-16 offset in [text] of the caret, which the engine counts in characters. */
+    private fun caretOffset(text: String, caret: Int): Int {
+        if (caret <= 0) return 0
+        val cps = text.codePointCount(0, text.length)
+        return text.offsetByCodePoints(0, minOf(caret, cps))
     }
 
     private fun keyboardFor(info: String?): KeyboardSpec.Keyboard {
