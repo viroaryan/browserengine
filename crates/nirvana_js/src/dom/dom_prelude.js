@@ -1418,10 +1418,11 @@
     }
     NAMES.forEach(function (ev) {
       var name = 'on' + ev;
-      [HP, g.SVGElement && g.SVGElement.prototype].forEach(function (proto) {
+      [HP, g.SVGElement && g.SVGElement.prototype, Document.prototype].forEach(function (proto) {
         if (!proto) return;
         getter(proto, name, function () {
-          var code = this.getAttribute(name), h = slot(this)[name];
+          // Document has the handlers (GlobalEventHandlers) but no content attributes.
+          var code = typeof this.getAttribute === 'function' ? this.getAttribute(name) : null, h = slot(this)[name];
           // A property set after the attribute wins until the attribute changes.
           if (h && h.attr === code) return h.fn;
           if (code == null) return h ? h.fn : null;
@@ -1429,7 +1430,7 @@
           slot(this)[name] = { fn: fn, attr: code, compiledFrom: code };
           return fn;
         }, function (fn) {
-          slot(this)[name] = { fn: typeof fn === 'function' ? fn : null, attr: this.getAttribute(name) };
+          slot(this)[name] = { fn: typeof fn === 'function' ? fn : null, attr: typeof this.getAttribute === 'function' ? this.getAttribute(name) : null };
         });
       });
     });

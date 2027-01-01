@@ -17,6 +17,36 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 46 (Jan 1 2027): faster page script set-up, framework pages, event names
+
+Real sites cannot be fetched from the build machines (the network allows almost no
+hosts), so framework apps were built from the real npm builds of React 18, Vue 3,
+Preact 10, jQuery 3 and d3 7 and loaded with `examples/js_errors_probe.rs`: all five
+render, update on timers and respond to clicks (screenshot in the project files,
+`screenshots/js-engine/round46-frameworks.png`). d3's axis tick labels (SVG `<text>`) do
+not paint: that is rendering, not JS.
+
+- **Shape key index handed on, not copied** (heap.rs): every property added to an object
+  cloned its shape's whole key -> slot map, so building a prototype with n methods cost
+  O(n^2). The index is now built on first lookup and moved to the new shape at a
+  transition (the old shape rebuilds its own only if looked up again). Script realm
+  set-up (`examples/realm_bench.rs`) 27.3 -> 19.1 ms; page-load benchmark (warm, median
+  of 5) realm 24.0 -> 19.9 ms on every page, peak RSS about 155 -> 131 MB.
+- **Event types are case-sensitive** (nirvana_js events.rs, runtime.rs): listeners were
+  keyed by the lowercased type, so a "Click" listener ran for "click".
+- **Document has the GlobalEventHandlers** (`document.onclick` and the rest) in the DOM
+  prelude's handler block.
+- Tried and dropped: copying a prelude's nested functions per realm only when first used
+  (`fresh_copy` is 25M instructions per realm); no gain, since realm set-up creates a
+  closure over nearly every function anyway.
+
+Next candidates: the shape `entries` Vec is still cloned per transition (about 18M
+instructions per realm); page script parse+compile runs at 20 to 27 MB/s (about half of
+the "script" column on the bundle pages), malloc is a fifth of it.
+
+Tests: `tests/round46_shape_index_test.rs` (priti12), `tests/event_names_test.rs`
+(nirvana_js).
+
 ## Round 45 (Dec 31 2026 - Jan 1 2027): sparse arrays and spec fixes
 
 test262 built-ins 23,840 -> 23,871 (37 failures left); language 23,966, annexB 1,060,

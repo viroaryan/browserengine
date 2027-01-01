@@ -58,7 +58,7 @@ impl EventRegistry {
         once: bool,
     ) {
         let mut map = self.listeners.borrow_mut();
-        let key = (target, event_type.to_ascii_lowercase());
+        let key = (target, event_type.to_string());
         let list = map.entry(key).or_default();
         // Per DOM spec §2.7: ignore duplicate (callback, capture) pairs on the same target/type.
         if list
@@ -83,7 +83,7 @@ impl EventRegistry {
         capture: bool,
     ) {
         let mut map = self.listeners.borrow_mut();
-        let key = (target, event_type.to_ascii_lowercase());
+        let key = (target, event_type.to_string());
         if let Some(list) = map.get_mut(&key) {
             list.retain(|e| !(e.capture == capture && e.callback == callback));
             if list.is_empty() {
@@ -96,7 +96,7 @@ impl EventRegistry {
     pub fn get_listeners(&self, node_id: NodeId, event_type: &str) -> Vec<ObjRef> {
         self.listeners
             .borrow()
-            .get(&(EventTargetId::Node(node_id), event_type.to_ascii_lowercase()))
+            .get(&(EventTargetId::Node(node_id), event_type.to_string()))
             .map(|list| list.iter().map(|e| e.callback).collect())
             .unwrap_or_default()
     }
@@ -109,7 +109,7 @@ impl EventRegistry {
         capture: Option<bool>,
     ) -> Vec<ObjRef> {
         let mut map = self.listeners.borrow_mut();
-        let key = (target, event_type.to_ascii_lowercase());
+        let key = (target, event_type.to_string());
         let Some(list) = map.get_mut(&key) else {
             return Vec::new();
         };

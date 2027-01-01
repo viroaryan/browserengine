@@ -159,7 +159,10 @@ impl PropAttrs {
 #[derive(Clone, Debug, Default)]
 pub struct Shape {
     pub entries: Vec<(Rc<str>, PropAttrs)>,
-    pub index: FxHashMap<Rc<str>, u32>,
+    /// Key -> slot for shapes with more than 8 entries, built on the first lookup and
+    /// handed on to the next shape at a transition: cloning a growing map at every step
+    /// made building a big prototype quadratic (about 10% of a page's script realm set-up).
+    index: std::cell::OnceCell<FxHashMap<Rc<str>, u32>>,
     pub transitions: FxHashMap<(Rc<str>, PropAttrs), ShapeId>,
     /// Some key starts with a digit (an array-index-like key): cached so the array fast
     /// paths can ask "does this prototype carry indexed properties?" in O(1).
@@ -177,7 +180,10 @@ impl Shape {
                 .find(|(_, (k, _))| &**k == key)
                 .map(|(i, (_, a))| (i as u32, *a));
         }
-        let i = *self.index.get(key)?;
+        let index = self
+            .index
+            .get_or_init(|| self.entries.iter().enumerate().map(|(i, (k, _))| (Rc::clone(k), i as u32)).collect());
+        let i = *index.get(key)?;
         Some((i, self.entries[i as usize].1))
     }
 }
@@ -1205,11 +1211,17 @@ impl Heap {
         }
         let s = &self.shapes[from.0 as usize];
         let has_index = s.has_index || key.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
-        let mut entries = s.entries.clone();
-        let mut index = s.index.clone();
-        let slot = entries.len() as u32;
-        index.insert(key.clone(), slot);
+        let mut entries = Vec::with_capacity(n + 1);
+        entries.extend_from_slice(&s.entries);
         entries.push((key.clone(), attrs));
+        // The new shape takes over the old one's key index (the old shape rebuilds its own
+        // if it is looked up again), so an object gaining property after property moves one
+        // map along instead of copying it at every step.
+        let index = std::cell::OnceCell::new();
+        if let Some(mut map) = self.shapes[from.0 as usize].index.take() {
+            map.insert(key.clone(), n as u32);
+            let _ = index.set(map);
+        }
         let next = ShapeId(self.shapes.len() as u32);
         self.shapes.push(Shape { entries, index, transitions: FxHashMap::default(), has_index });
         self.shapes[from.0 as usize].transitions.insert((key, attrs), next);

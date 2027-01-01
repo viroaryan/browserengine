@@ -1346,7 +1346,7 @@ impl JsRuntime {
             });
         }
         let _pin_event = self.roots.pin([ev]);
-        let inline_attr = format!("on{}", event_type.to_ascii_lowercase());
+        let inline_attr = format!("on{event_type}");
 
         let fire = |rt: &mut Self, target: EventTargetId, phase: i32, capture: Option<bool>, run_inline: bool| -> Result<(), String> {
             let listeners = handle.events.take_phase_listeners(target, event_type, capture);
