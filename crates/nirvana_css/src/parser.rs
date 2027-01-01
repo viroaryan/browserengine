@@ -1125,9 +1125,11 @@ impl CssParser {
             }
             return;
         }
-        // `font-family: var(--x)` is resolved during the cascade.
-        if prop_lower == "font-family" && tokens_have_var(clean_tokens) {
-            push("font-family", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+        // `font-family: var(--x)` is resolved during the cascade, and so is a `font`
+        // shorthand holding a `var()` (Primer's `font: var(--text-title-shorthand-small)`):
+        // the whole value is substituted first, then split into the longhands.
+        if (prop_lower == "font-family" || prop_lower == "font") && tokens_have_var(clean_tokens) {
+            push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             return;
         }
 
@@ -1467,6 +1469,12 @@ impl CssParser {
 
         // 1. Margin and Padding shorthands (1..4 values)
         if prop_lower == "margin" || prop_lower == "padding" {
+            // One `var()` can hold several sides (`padding: var(--pad)` with `--pad: 0 12px`):
+            // the cascade substitutes it first, then splits the shorthand.
+            if values.len() == 1 && tokens_have_var(clean_tokens) {
+                push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+                return;
+            }
             let prefix = prop_lower.as_str();
             let valid_vals: Vec<&PropertyValue> = values
                 .iter()
@@ -3473,11 +3481,23 @@ fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
             let mut min_px = 0.0f32;
             let mut max_fr = 1.0f32;
             let mut max_px: Option<f32> = None;
+            // A keyword maximum sizes the track by its content, not as a flexible `fr`
+            // track: GitHub's list rows use `minmax(0, max-content)` for an actions column
+            // that is often empty, and as `1fr` it took half the row from the titles.
+            let mut max_kw: Option<GridTrackDef> = None;
             let mut saw_comma = false;
             for tok in &tokens[1..] {
                 match tok {
                     Token::Comma => saw_comma = true,
                     Token::CloseParen => break,
+                    Token::Ident(k) if saw_comma => {
+                        max_kw = match k.to_ascii_lowercase().as_str() {
+                            "max-content" => Some(GridTrackDef::MaxContent),
+                            "min-content" => Some(GridTrackDef::MinContent),
+                            "auto" => Some(GridTrackDef::Auto),
+                            _ => max_kw,
+                        };
+                    }
                     Token::Number(v) if !saw_comma && *v == 0.0 => min_px = 0.0,
                     Token::Dimension(v, DimensionUnit::Px) if !saw_comma => min_px = v.max(0.0),
                     Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) if !saw_comma => {
@@ -3490,6 +3510,11 @@ fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
                     }
                     _ => {}
                 }
+            }
+            if max_kw.is_some() {
+                // The track model has no length floor for a content maximum; the minimum
+                // is dropped, which only matters when the content is narrower than it.
+                return max_kw;
             }
             Some(match max_px {
                 Some(mx) => GridTrackDef::MinMaxPx(min_px, mx),
@@ -3554,10 +3579,22 @@ fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
                     if let Some(Token::Ident(kw)) = count_tok
                         && (kw.eq_ignore_ascii_case("auto-fit") || kw.eq_ignore_ascii_case("auto-fill"))
                     {
+                        // The column minimum: `Npx`, or the first argument of `minmax()`
+                        // whatever its maximum (`1fr`, `auto`, `max-content`).
+                        let minmax_floor = || -> Option<f32> {
+                            if !matches!(body.first(), Some(Token::Function(f)) if f.eq_ignore_ascii_case("minmax")) {
+                                return None;
+                            }
+                            body[1..].iter().take_while(|t| !matches!(t, Token::Comma)).find_map(|t| match t {
+                                Token::Dimension(v, DimensionUnit::Px) => Some(*v),
+                                Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) => Some(v * 16.0),
+                                _ => None,
+                            })
+                        };
                         let min_px = match parse_single_grid_track(body) {
                             Some(GridTrackDef::MinMax(m, _)) => m.max(40.0),
                             Some(GridTrackDef::Px(p)) => p.max(40.0),
-                            _ => 200.0,
+                            _ => minmax_floor().map_or(200.0, |m| m.max(40.0)),
                         };
                         return PropertyValue::GridAutoFit(min_px);
                     }

@@ -169,13 +169,19 @@ fn light_dark_preserves_both_light_and_dark_values() {
     );
 }
 
+/// A `font` shorthand holding a `var()` is kept whole: the cascade substitutes the
+/// variable and then splits it, so the style reset, size and line height still apply
+/// (checked after the cascade in `nirvana_style/tests/var_shorthand_test.rs`).
 #[test]
-fn font_shorthand_with_var_family_still_resets_style() {
+fn font_shorthand_with_var_family_stays_whole_for_the_cascade() {
     let sheet = parse_css("cite{font:400 .6rem/.9rem var(--main-font)}");
     let rule = &sheet.rules[0];
-    assert_eq!(rule.get_property("font-style"), Some(&PropertyValue::Keyword("normal".into())));
-    assert_eq!(rule.get_property("font-size"), Some(&PropertyValue::Rem(0.6)));
-    assert_eq!(rule.get_property("line-height"), Some(&PropertyValue::Rem(0.9)));
+    assert!(
+        matches!(rule.get_property("font"), Some(PropertyValue::Keyword(k)) if k.contains("var(--main-font)")),
+        "{:?}",
+        rule.get_property("font")
+    );
+    assert_eq!(rule.get_property("font-size"), None, "split only after substitution");
 }
 
 #[test]

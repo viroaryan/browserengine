@@ -508,3 +508,36 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
 - Checked with no bugs: `&nbsp;` in table cells, `Home&nbsp;|&nbsp;About` footers,
   flex rows and inline-blocks; `<details>` accordions; check-box-hack menus; toggle
   switches; button tabs; `hidden` drop-downs.
+
+## Round 28 (live GitHub against Chrome)
+
+Live pages load here through the proxy support from 9f741d8 (set `SSL_CERT_FILE` to this
+machine's CA bundle for the harness). Chrome references come from the cloud browser at
+500px. Google answers 429 and Amazon.in 503 to this cloud machine; camo.githubusercontent.com,
+collector.github.com, GitHub's `latest-commit` endpoint and thumb.wikimedia.org are refused
+by its network, so "Cannot retrieve latest commit" and missing Wikipedia images there are
+not engine bugs.
+
+- `font: var(--x)` (Primer's `font: var(--text-title-shorthand-small, …)` on every
+  heading) was split at parse time, so the variable's name became the family and the size
+  stayed 2rem. `nirvana_css::parser` keeps a `font` holding `var()` whole, as for
+  `font-family`; the cascade substitutes and then splits it.
+- A shorthand fallback (`var(--x, italic 700 20px/2 serif)`, `var(--m, 1px 2px)`) kept
+  only its first longhand: `resolve_var_value` now hands multi-longhand fallbacks back as
+  text. One `var()` in `margin`/`padding` was copied to all four sides before it was
+  resolved (`--pad: 0 12px` gave 0 everywhere); the parser keeps it whole and the cascade
+  splits it after substitution.
+- `width: 100%` on a box nested in the one being measured resolved against the available
+  width in `estimate_flex_item_natural_width` (the branch button filled the row and
+  pushed "..." off screen). Nested percentages now act as `auto` (CSS Sizing 3 §5.2.1,
+  `NATURAL_WIDTH_DEPTH`); the measured item itself still resolves against its container.
+- `minmax(x, max-content|min-content|auto)` became `minmax(x, 1fr)`: GitHub's empty
+  `minmax(0, max-content)` actions column took half of every commit row. It maps to the
+  keyword track now (the minimum is dropped, noted in the parser); `repeat(auto-fill,
+  minmax(Npx, auto))` still reads N.
+- Tests: `nirvana_style/tests/var_shorthand_test.rs` (2), `nirvana_layout/tests/
+  github_layout_test.rs` (4; 4 of the 6 fail without the fixes). `parser_test`'s
+  `font_shorthand_with_var_family…` now checks the shorthand stays whole.
+- Seen, not fixed: Wikipedia's India article (33,000 elements) takes about 14s in the
+  harness, GitHub's repo page 8–9s (page-load thread); GitHub's "Verified" badges and
+  commit times are filled by scripts that use endpoints this machine blocks.

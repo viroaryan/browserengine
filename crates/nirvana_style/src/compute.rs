@@ -2119,7 +2119,12 @@ fn resolve_var_value(
             }
             let parse_prop = if prop_name.is_empty() { "color" } else { prop_name };
             let parsed = nirvana_css::parse_inline_declarations(&format!("{parse_prop}: {fb}"));
-            if let Some(decl) = parsed.into_iter().next() {
+            // A shorthand fallback (`font: var(--x, italic 700 20px/2 serif)`, `margin:
+            // var(--m, 1px 2px)`) parses into several longhands: hand back the text so the
+            // caller parses and applies all of them, not only the first.
+            if parsed.len() == 1
+                && let Some(decl) = parsed.into_iter().next()
+            {
                 cur = decl.value;
                 continue;
             }
@@ -2433,6 +2438,16 @@ fn apply_decl_with_vars_inner(
                     depth + 1,
                 );
             }
+            // A shorthand the parser splits (`margin`, `padding`, `font`) whose variable
+            // held one parsed value is parsed again as text, so it reaches the longhands.
+            let resolved = if matches!(target_name.as_str(), "margin" | "padding" | "font")
+                && !matches!(resolved, PropertyValue::Keyword(_))
+                && let Some(css) = value_to_css(&resolved)
+            {
+                PropertyValue::Keyword(css)
+            } else {
+                resolved
+            };
             if let PropertyValue::Keyword(ref rk) = resolved
                 && decl.name != "content"
             {

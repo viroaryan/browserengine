@@ -1305,12 +1305,44 @@ thread_local! {
     pub(crate) static EXACT_TEXT_ESTIMATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// How deep `estimate_flex_item_natural_width` is in its own recursion.
+    static NATURAL_WIDTH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a length depends on its containing block's width (a percentage, or a `calc()`
+/// with one).
+fn percent_dependent(len: &Length) -> bool {
+    match len {
+        Length::Percent(_) => true,
+        Length::Calc(c) => (c.resolve(0.0) - c.resolve(1000.0)).abs() > 0.01,
+        _ => false,
+    }
+}
+
 pub(crate) fn estimate_flex_item_natural_width(
     lbox: &LayoutBox,
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
     max_w: f32,
 ) -> f32 {
+    // A box nested inside the one being measured has a percentage width that resolves
+    // against the size being found, so for this measure it acts as `auto` (CSS Sizing 3
+    // §5.2.1): GitHub's `width: 100%` branch button inside a content-sized flex row is as
+    // wide as its label, not the whole row. The item measured itself resolves its
+    // percentage against its definite container, as before.
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            NATURAL_WIDTH_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    let nested = NATURAL_WIDTH_DEPTH.with(|d| {
+        let v = d.get();
+        d.set(v + 1);
+        v > 0
+    });
+    let _depth = Depth;
     let style_opt = lbox
         .pseudo_style()
         .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id)));
@@ -1336,11 +1368,17 @@ pub(crate) fn estimate_flex_item_natural_width(
         } else {
             0.0
         };
-        if let Some(bw) = resolve_optional_length(&style.flex_basis, max_w).filter(|&v| v > 0.5) {
+        if let Some(bw) = resolve_optional_length(&style.flex_basis, max_w)
+            .filter(|&v| v > 0.5)
+            .filter(|_| !(nested && percent_dependent(&style.flex_basis)))
+        {
             let total = if style.box_sizing_border_box { bw + ml + mr } else { bw + h_chrome };
             return total.max(auto_min_content).min(max_w);
         }
-        if let Some(ew) = resolve_optional_length(&style.width, max_w).filter(|&v| v > 0.5) {
+        if let Some(ew) = resolve_optional_length(&style.width, max_w)
+            .filter(|&v| v > 0.5)
+            .filter(|_| !(nested && percent_dependent(&style.width)))
+        {
             let total = if style.box_sizing_border_box { ew + ml + mr } else { ew + h_chrome };
             return total.max(auto_min_content).min(max_w);
         }
