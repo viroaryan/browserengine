@@ -1749,6 +1749,20 @@ fn compute_single_element_style<'r, 'a>(
         ordered = rebuilt;
     }
     apply_cascaded(&mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
+    // CSS UI 4 §5.2.2: an author's background or border on a widget that can fall back
+    // to a primitive look makes it draw that way, as `appearance: none` does.
+    if !computed.appearance_none
+        && devolvable_widget(dom, node_id)
+        && normal[ua_end..]
+            .iter()
+            .map(|m| m.decl)
+            .chain(inline_normal.iter())
+            .chain(important.iter().filter(|m| m.origin != 0).map(|m| m.decl))
+            .chain(inline_important.iter())
+            .any(|d| disables_appearance(&d.name) && rollback_keyword(d).is_none())
+    {
+        computed.appearance_none = true;
+    }
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
@@ -4700,6 +4714,33 @@ fn unitless_number(val: &PropertyValue) -> Option<f32> {
 
 fn is_normal_keyword(val: &PropertyValue) -> bool {
     matches!(val, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal"))
+}
+
+/// Whether `name` is one of CSS UI 4's appearance-disabling properties: the backgrounds
+/// and borders (not `border-collapse` or `border-spacing`, which are table layout).
+fn disables_appearance(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("background") || (n.starts_with("border") && n != "border-collapse" && n != "border-spacing")
+}
+
+/// A control whose native look gives way to a primitive one when an author styles its
+/// background or border (HTML §15.5): buttons, text fields, colour wells, list boxes,
+/// text areas, meters and progress bars. Check boxes, radios, sliders and drop-down
+/// selects keep their native look.
+fn devolvable_widget(dom: &DomTree, id: Id<Node>) -> bool {
+    let Some(tag) = dom.tag_name(id) else { return false };
+    match tag.to_ascii_lowercase().as_str() {
+        "button" | "textarea" | "meter" | "progress" => true,
+        "select" => {
+            dom.get_attribute(id, "multiple").is_some()
+                || dom.get_attribute(id, "size").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|n| n > 1)
+        }
+        "input" => !matches!(
+            dom.get_attribute(id, "type").unwrap_or("").trim().to_ascii_lowercase().as_str(),
+            "checkbox" | "radio" | "range" | "hidden" | "file" | "image"
+        ),
+        _ => false,
+    }
 }
 
 /// The line height that `lh` refers to: `normal` counts as 1.2 times the font size.

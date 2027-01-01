@@ -1801,6 +1801,16 @@ fn paint_box_self(
         crate::native_controls::paint_native(list, dom, id, s, &widget, layout_box.dimensions.border_box());
         return false;
     }
+    // A meter or progress bar in its primitive look still shows how full it is.
+    if layout_box.pseudo_style().is_none()
+        && let Some(id) = layout_box.node_id()
+        && let Some(s) = style
+        && s.appearance_none
+        && let Some((rect, color)) = crate::native_controls::primitive_value_bar(dom, id, s, layout_box.dimensions.content)
+    {
+        list.push(DisplayCommand::SolidColor { rect, color: s.fade(color) });
+        return false;
+    }
 
     // 4. Paint Form Controls: <input>, <textarea>, <button>, <select>
     if let Some(id) = layout_box.node_id()

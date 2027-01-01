@@ -16,7 +16,7 @@ use nirvana_style::values::ComputedValues as ComputedStyle;
 use crate::display_list::{DisplayCommand, DisplayList};
 use crate::image::DecodedImage;
 use crate::paint_controls_svg::{
-    AccentColor, CheckboxValue, ControlKind, ControlState, ControlTheme, MeterSpec, NativeControlPainter, PaintSurface,
+    AccentColor, CheckboxValue, ControlKind, ControlState, ControlTheme, MeterRegion, MeterSpec, NativeControlPainter, PaintSurface,
     ProgressSpec, Radii2D, RangeSpec, Rect2D, Rgba8,
 };
 
@@ -210,4 +210,33 @@ pub fn paint_native(list: &mut DisplayList, dom: &DomTree, id: NodeId, style: &C
     };
     list.push(DisplayCommand::DrawImage { rect, image });
     true
+}
+
+/// The value fill a `<progress>` or `<meter>` keeps when it draws its primitive look
+/// (`appearance: none`, or a background or border its author set): a bar across the start
+/// of its content box, as the controls' inner parts draw in browsers. None for other
+/// elements and for an indeterminate progress bar.
+pub fn primitive_value_bar(dom: &DomTree, id: NodeId, style: &ComputedStyle, content: Rect) -> Option<(Rect, nirvana_core::color::Rgba)> {
+    use nirvana_core::color::Rgba;
+    let tag = dom.tag_name(id)?.to_ascii_lowercase();
+    let mut plain = style.clone();
+    plain.appearance_none = false;
+    let (fraction, color) = match native_widget(dom, id, &plain)? {
+        NativeWidget::Control(ControlKind::Progress(spec)) if tag == "progress" => {
+            (spec.value? / spec.max, style.accent_color.unwrap_or(Rgba::new(0, 117, 255, 255)))
+        }
+        NativeWidget::Control(ControlKind::Meter(spec)) if tag == "meter" => {
+            let color = match spec.region() {
+                MeterRegion::Optimum => Rgba::new(16, 124, 16, 255),
+                MeterRegion::Suboptimum => Rgba::new(255, 185, 0, 255),
+                MeterRegion::EvenLessGood => Rgba::new(196, 43, 28, 255),
+            };
+            (spec.fraction(), color)
+        }
+        _ => return None,
+    };
+    let w = content.width() * fraction.clamp(0.0, 1.0);
+    let rtl = style.direction == nirvana_style::values::Direction::Rtl;
+    let x = if rtl { content.x() + content.width() - w } else { content.x() };
+    (w > 0.0 && content.height() > 0.0).then(|| (Rect::new(x, content.y(), w, content.height()), color))
 }
