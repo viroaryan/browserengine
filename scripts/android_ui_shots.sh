@@ -63,9 +63,32 @@ sys.exit(1)
 ' "$1" "$2"
 }
 
+# A cold-booted emulator sometimes puts a system "isn't responding" dialog over everything;
+# press Wait on it so it doesn't hide the app. Prints which app the screen shows otherwise.
+clear_system_dialog() {
+    local xml xy
+    xml=$(dump) || return 1
+    if xy=$(echo "$xml" | find_node text "Wait"); then
+        adb shell input tap $xy
+        log "dismissed a system dialog (Wait)"
+        sleep 2
+        return 0
+    fi
+    echo "$xml" | python3 -c '
+import sys, re, collections
+pk = collections.Counter(re.findall(r"package=\"([^\"]+)\"", sys.stdin.read()))
+print("screen shows: " + ", ".join(p for p, _ in pk.most_common(3)))' | while read -r l; do log "$l"; done
+    return 1
+}
+
 tap() {
     local xy
     if xy=$(dump | find_node "$1" "$2"); then
+        adb shell input tap $xy
+        log "tap $1=$2 at $xy"
+        return 0
+    fi
+    if clear_system_dialog && xy=$(dump | find_node "$1" "$2"); then
         adb shell input tap $xy
         log "tap $1=$2 at $xy"
         return 0
@@ -100,6 +123,7 @@ adb logcat -c
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 shot 01_home_light 8
 adb shell pidof "$PKG" >/dev/null 2>&1 || log "MISSING app process after start (crashed?)"
+clear_system_dialog && shot 01_home_light 2
 # The one-time "What's new" sheet comes up on a fresh install: keep a picture, then close it.
 if dump | find_node text "What's new in Nirvana" >/dev/null; then
     shot 00_whats_new 1
