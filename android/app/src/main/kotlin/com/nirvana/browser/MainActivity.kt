@@ -24,7 +24,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -173,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         val saved = runCatching {
             contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
         }.getOrDefault(false)
-        Toast.makeText(this, if (saved) "PDF saved" else "Couldn't save the PDF", Toast.LENGTH_SHORT).show()
+        notice(if (saved) "PDF saved" else "Couldn't save the PDF")
     }
 
     private companion object {
@@ -896,7 +895,7 @@ class MainActivity : AppCompatActivity() {
         btnRefresh.setOnClickListener {
             if (isLoading) {
                 stopLoading()
-                Toast.makeText(this, "Stopped loading", Toast.LENGTH_SHORT).show()
+                notice("Stopped loading")
             } else {
                 reloadCurrentTab()
             }
@@ -1322,7 +1321,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         nirvanaView.markContentLoaded()
                     nirvanaView.requestRender()
-                    Toast.makeText(this, "Search failed: ${err ?: "Network error"}", Toast.LENGTH_LONG).show()
+                    notice("Search failed: ${err ?: "Network error"}", long = true)
                     }
                     updateTabUiState()
                 }
@@ -1402,7 +1401,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     nirvanaView.markContentLoaded()
                     nirvanaView.requestRender()
-                    Toast.makeText(this, "Unable to load: ${navError ?: "Network error"}", Toast.LENGTH_SHORT).show()
+                    notice("Unable to load: ${navError ?: "Network error"}")
                 }
                 updateTabUiState()
             }
@@ -1603,7 +1602,7 @@ class MainActivity : AppCompatActivity() {
         updateEnginePillsUi()
         updateSearchHints()
         updateTabUiState()
-        Toast.makeText(this, "Searching with ${engine.displayName}", Toast.LENGTH_SHORT).show()
+        notice("Searching with ${engine.displayName}")
     }
 
     private fun updateEnginePillsUi() {
@@ -1666,7 +1665,7 @@ class MainActivity : AppCompatActivity() {
             list.add(0, ShortcutItem(title, finalUrl, key, colorHex))
             storage.saveShortcuts(list)
             rebuildHomeShortcutsGrid()
-            Toast.makeText(this, "Added to start page", Toast.LENGTH_SHORT).show()
+            notice("Added to start page")
         }
     }
 
@@ -1844,11 +1843,7 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.engineForTab(nativeId).use { configureTabEngine(it, tab) }
         showHomeScreen()
         updateTabUiState()
-        Toast.makeText(
-            this,
-            if (isIncognito) "Private tab opened" else "New tab opened",
-            Toast.LENGTH_SHORT
-        ).show()
+        notice(if (isIncognito) "Private tab opened" else "New tab opened")
     }
 
     private fun switchToTab(index: Int) {
@@ -2005,21 +2000,13 @@ class MainActivity : AppCompatActivity() {
                 override fun onSaveAsPdf() = saveCurrentPageAsPdf()
                 override fun onToggleDesktopMode() {
                     tab.desktopMode = !tab.desktopMode
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (tab.desktopMode) "Showing desktop site" else "Showing mobile site",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    notice(if (tab.desktopMode) "Showing desktop site" else "Showing mobile site")
                     reloadCurrentTab()
                 }
                 override fun onToggleDarkWeb() {
                     prefs.forceDarkWeb = !prefs.forceDarkWeb
                     applyPrefsToUiAndEngine()
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (prefs.forceDarkWeb) "Dark web pages on" else "Dark web pages off",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    notice(if (prefs.forceDarkWeb) "Dark web pages on" else "Dark web pages off")
                 }
                 override fun onToggleReaderMode() = toggleReaderMode()
                 override fun onClearBrowsingData() {
@@ -2031,7 +2018,7 @@ class MainActivity : AppCompatActivity() {
                             eng.clearImageCache()
                         }
                         TabThumbnailStore.clear()
-                        Toast.makeText(this@MainActivity, "Browsing data cleared", Toast.LENGTH_SHORT).show()
+                        notice("Browsing data cleared")
                     }
                 }
                 override fun onOpenSettings(anchor: View) {
@@ -2053,7 +2040,7 @@ class MainActivity : AppCompatActivity() {
         }
         val added = storage.toggleBookmark(tab.title, tab.url)
         updateTabUiState()
-        Toast.makeText(this, if (added) "Bookmark saved" else "Bookmark removed", Toast.LENGTH_SHORT).show()
+        notice(if (added) "Bookmark saved" else "Bookmark removed")
     }
 
     private fun showBookmarksSheet() {
@@ -2067,7 +2054,7 @@ class MainActivity : AppCompatActivity() {
             onAddBookmark = {
                 storage.toggleBookmark(tab.title, tab.url)
                 updateTabUiState()
-                Toast.makeText(this, "Bookmark saved", Toast.LENGTH_SHORT).show()
+                notice("Bookmark saved")
             },
             onDeleteBookmark = { item ->
                 val updated = storage.getBookmarks().filterNot { it.url == item.url }
@@ -2086,7 +2073,7 @@ class MainActivity : AppCompatActivity() {
             onOpenUrl = { url -> navigateTo(url) },
             onClearAll = {
                 storage.clearHistory()
-                Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show()
+                notice("History cleared")
             },
             onDeleteItem = { item ->
                 val updated = storage.getHistory().filterNot { it.url == item.url && it.visitedAt == item.visitedAt }
@@ -2107,12 +2094,12 @@ class MainActivity : AppCompatActivity() {
     private fun saveCurrentPageAsPdf() {
         val tab = currentTab()
         if (tab.isOnHome) {
-            Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show()
+            notice("Open a web page first")
             return
         }
         val bytes = runCatching { nirvanaView.engine.exportPdf() }.getOrNull()
         if (bytes == null || bytes.isEmpty()) {
-            Toast.makeText(this, "Wait for the page to load, then try again", Toast.LENGTH_SHORT).show()
+            notice("Wait for the page to load, then try again")
             return
         }
         pendingPdf = bytes
@@ -2123,7 +2110,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFindInPageBar() {
         if (currentTab().isOnHome) {
-            Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show()
+            notice("Open a web page first")
             return
         }
         findInPageBar.visibility = View.VISIBLE
@@ -2154,7 +2141,7 @@ class MainActivity : AppCompatActivity() {
     private fun toggleReaderMode() {
         val tab = currentTab()
         if (tab.isOnHome) {
-            Toast.makeText(this, "Open an article first", Toast.LENGTH_SHORT).show()
+            notice("Open an article first")
             return
         }
         if (tab.readerModeActive) {
@@ -2163,16 +2150,29 @@ class MainActivity : AppCompatActivity() {
         } else {
             val readerHtml = nirvanaView.engine.extractReaderHtml()
             if (readerHtml == null) {
-                Toast.makeText(this, "Reader view unavailable for this page", Toast.LENGTH_SHORT).show()
+                notice("Reader view unavailable for this page")
             } else {
                 tab.readerModeActive = true
                 nirvanaView.loadHtml(
                     com.nirvana.browser.ui.pages.ReaderStyle.apply(readerHtml, currentPalette(), SiteIcons.hostOf(tab.url)),
                     ""
                 )
-                Toast.makeText(this, "Reader view enabled", Toast.LENGTH_SHORT).show()
+                notice("Reader view enabled")
             }
         }
+    }
+
+    private val notices by lazy {
+        com.nirvana.browser.ui.chrome.NoticePill(this, nirvanaView.parent as FrameLayout)
+    }
+
+    /** A short confirmation in a pill above the bottom bar (instead of a system toast). */
+    private fun notice(text: CharSequence, long: Boolean = false) {
+        // Something that didn't happen gets an info mark instead of a tick.
+        val t = text.toString()
+        val problem = listOf("Couldn't", "Unable", "failed", "unavailable", "first", "Wait", "Stopped")
+            .any { t.contains(it, ignoreCase = false) }
+        notices.show(text, currentPalette(), long, if (problem) R.drawable.ic_info else R.drawable.ic_check)
     }
 
     /** The sheet for a long-pressed link. */
@@ -2209,13 +2209,13 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(label, value))
         // Android 13+ shows its own confirmation when something is copied.
-        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this, toast, Toast.LENGTH_SHORT).show()
+        if (android.os.Build.VERSION.SDK_INT < 33) notice(toast)
     }
 
     private fun shareCurrentUrl() {
         val tab = currentTab()
         if (tab.isOnHome || tab.url.isEmpty()) {
-            Toast.makeText(this, "Open a webpage to share", Toast.LENGTH_SHORT).show()
+            notice("Open a webpage to share")
             return
         }
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
