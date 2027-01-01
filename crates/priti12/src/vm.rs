@@ -12779,6 +12779,21 @@ impl Vm {
         r.map(|()| !self.jobs.is_empty())
     }
 
+    /// [`Vm::run_jobs_toplevel`] that stops between jobs once `slice` has passed, leaving
+    /// the rest queued, and says whether any remain. A job that has started is never cut
+    /// short by the slice: only the budget or deadline armed for the run can stop it.
+    pub fn run_jobs_toplevel_for(&mut self, slice: std::time::Duration) -> Result<bool, Value> {
+        let saved = self.jobs_slice_end.replace(Instant::now() + slice);
+        let r = self.run_jobs_toplevel();
+        self.jobs_slice_end = saved;
+        r.map(|()| !self.jobs.is_empty())
+    }
+
+    /// Whether Promise reactions or other jobs are waiting to run.
+    pub fn has_pending_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     pub fn run_jobs(&mut self) -> Result<(), Value> {
         let r = self.run_jobs_v().map_err(Val::into_value);
         if self.jobs.is_empty() {

@@ -40,6 +40,12 @@ const MAX_TIMER_FIRES_PER_STEP: usize = 2048;
 const MICROTASK_DRAIN_MS: u64 = 5000;
 /// Wall-clock cap for one host-initiated call (an event listener, an observer callback).
 const HOST_CALL_MS: u64 = 1000;
+/// Wall time a script that has started may always use before a wall-clock limit stops it.
+/// The shorter limits above decide whether work starts and how long a drain goes on, but
+/// stopping a finite script half way (a framework's commit on a slow phone) leaves the page
+/// stuck for good: React then never renders again. Runaway loops are still stopped early by
+/// the tick allowance, which counts work rather than time.
+const MIN_SCRIPT_RUN_MS: u64 = 10_000;
 /// Live-object ceiling for one realm (the engine collects garbage before refusing).
 const MAX_LIVE_OBJECTS: usize = 4_000_000;
 /// Rust stack page scripts may use for re-entrant calls (callbacks, getters, `yield*`).
@@ -668,7 +674,8 @@ impl JsRuntime {
     /// Sets the work allowance for the next run: `ticks`, and an optional wall-clock limit.
     fn arm(&mut self, ticks: u64, deadline: Option<Instant>) {
         self.vm.budget = ticks.max(1);
-        self.vm.deadline = deadline;
+        let floor = Instant::now() + Duration::from_millis(MIN_SCRIPT_RUN_MS);
+        self.vm.deadline = deadline.map(|d| d.max(floor));
         // Every entry into page script passes here, so `window.someId` always reflects
         // the DOM the script is about to see.
         if let Some(handle) = self.dom_handle.clone() {
@@ -702,10 +709,12 @@ impl JsRuntime {
     }
 
     /// Drains the Promise / `queueMicrotask` job queue.
+    /// A promise chain that keeps scheduling itself ends the drain between two jobs once
+    /// [`MICROTASK_DRAIN_MS`] has passed; the rest stay queued for the next drain.
     pub fn flush_microtasks(&mut self) {
         self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.vm.run_jobs_toplevel();
+            let _ = self.vm.run_jobs_toplevel_for(Duration::from_millis(MICROTASK_DRAIN_MS));
         }));
         self.disarm();
     }
@@ -1058,6 +1067,10 @@ impl JsRuntime {
     }
 
     fn step_timers_budgeted(&mut self, delta_ms: u64, mut budget: Option<&mut ScriptBudget>) -> usize {
+        // Jobs a drain left queued when its slice ran out run before the next tasks.
+        if self.vm.has_pending_jobs() {
+            self.flush_microtasks();
+        }
         let settled = self.pump_network();
         // The step advances a virtual clock by `delta_ms`, firing timers in due order. A
         // timer a callback schedules inside the step (a `setTimeout(0)` chain, React's

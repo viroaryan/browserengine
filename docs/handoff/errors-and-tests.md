@@ -541,3 +541,35 @@ not engine bugs.
 - Seen, not fixed: Wikipedia's India article (33,000 elements) takes about 14s in the
   harness, GitHub's repo page 8–9s (page-load thread); GitHub's "Verified" badges and
   commit times are filled by scripts that use endpoints this machine blocks.
+
+## Round 29: github.com home blank on a phone (Jan 1)
+
+Aryan's phone showed only GitHub's header bar; the rest of the home page stayed white.
+
+- The DOM was complete (the landing page's `main` is about 9,800px tall). Its opening
+  sections sit at `opacity: 0` until GitHub's React components run their fade-in
+  (`Intro__content`, `Product__media data-can-animate-in`). No script threw.
+- React had stopped for good: a state update made `root.pendingLanes` 2 with no
+  callback scheduled, and nothing ever committed it. `NIRVANA_DEBUG_JS=1` showed why:
+  priti12 stopped React's commit half way (`script terminated ... out_of_time=true` inside
+  `react-dom-client` passive effects) because a wall-clock limit ran out: 500ms per
+  microtask drain, 1s per host call, 1.2s per timer. React's module flags stayed set,
+  so no later update ran.
+- Round 59 (rendering thread) raised the drain limit to 5s and moved a timer's
+  microtask checkpoint out of its small slice, which made the page work here; on a phone
+  3-5x slower the same commit still crosses 1-1.2s.
+- Fix (`nirvana_js/src/runtime.rs`): `arm` never sets a wall-clock deadline sooner than
+  `MIN_SCRIPT_RUN_MS` (10s) after a script starts. The shorter limits still decide
+  whether work starts. Endless loops are still stopped by the tick allowance, which
+  counts work, not time. `flush_microtasks` now ends a long drain between two jobs at
+  `MICROTASK_DRAIN_MS` (`priti12::Vm::run_jobs_toplevel_for`) and leaves the rest
+  queued; `step_timers` runs jobs left queued before the next timers
+  (`Vm::has_pending_jobs`).
+- Tests: `nirvana_js/tests/slow_script_test.rs` (3; the 1.6s timer callback and the 5.6s
+  job after a timer fail without the fix).
+- Seen, not fixed: on this machine the home page takes about 6s of wall time before
+  the headline fades in (page-load thread); Mona's head artwork above the product video
+  doesn't show (the decorative squares do); GitHub's cookie banner's close icon overlaps
+  its first line. Side findings: an error thrown in a timer, MessageChannel or promise
+  callback never reaches the page's `error` / `unhandledrejection` listeners, and
+  `reportError` is missing (JS engine thread).
