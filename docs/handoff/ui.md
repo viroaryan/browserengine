@@ -85,6 +85,14 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
     `withAccent` (the default `indigo` returns the palette untouched; private tabs unchanged).
     `resolveForContext` applies it, so every screen built from it follows; `Ui.accentEnd`,
     `NoticePill` and `AuroraBackdropView.glowColors` read `palette.accentKey`.
+28. Accent in AppCompat widgets: `values/themes_accent.xml` overlays (`BrowserTheme.accentOverlay`,
+    `applyAccentTheme` in MainActivity/SettingsActivity onCreate and MainActivity onResume),
+    `?attr/nirvanaAccent` in `Nirvana.Dialog`; colours in `colors_accent.xml` (day and night) must
+    match `BrowserTheme.ACCENTS`. Video player spinner and seek bar use the accent.
+29. Downloads sheet (`ui/downloads/DownloadsSheet.kt`) from the menu; `data/DownloadLog.kt` keeps
+    the list (download manager id, or content uri for page-made files); `Downloads.start/save`
+    take optional callbacks. Private tabs record nothing. Menu's Clear data became a red row.
+30. What's new `EDITION = 2`; emulator script shoots Downloads and the teal accent.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
