@@ -100,6 +100,11 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 33. Download pills get a View action that opens the Downloads sheet.
 34. Long-press Back: `BrowserListsSheet.showBackHistory` + `MainActivity.jumpBack` (passed-over
     pages go to the forward stack in order).
+35. Focused address bar with nothing typed (or the page's own address): `renderOmniboxZeroState`
+    (current page card with Copy/Share, Paste and go that reads the clip only on tap, 4 recent
+    sites, none in private tabs).
+36. What's new trimmed to six items (long lists hid Got it); emulator script reports failed UI
+    dumps and finds the sheet by its title.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
