@@ -354,6 +354,23 @@ class NirvanaEngine internal constructor(
         nativeFinishComposingText(nativePtr)
     }
 
+    /**
+     * The focused field's `<datalist>` suggestions for what is typed so far, as JSON
+     * (`[{"value","label"?}]`, best first), or null when it has none to offer.
+     */
+    val datalistSuggestions: String?
+        @Synchronized get() {
+            checkOpen()
+            return nativeDatalistSuggestions(nativePtr)
+        }
+
+    /** Fills the focused field with the suggestion the user picked (the page gets `input`). */
+    @Synchronized
+    fun chooseDatalistSuggestion(value: String): Boolean {
+        checkOpen()
+        return nativeChooseDatalistSuggestion(nativePtr, value)
+    }
+
     /** The caret's position in the focused field in characters, or -1 when none has focus. */
     val focusedCaret: Int
         @Synchronized get() {
@@ -873,6 +890,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeCommitText(enginePtr: Long, text: String)
     private external fun nativeFinishComposingText(enginePtr: Long)
     private external fun nativeFocusedCaret(enginePtr: Long): Int
+    private external fun nativeDatalistSuggestions(enginePtr: Long): String?
+    private external fun nativeChooseDatalistSuggestion(enginePtr: Long, value: String): Boolean
     private external fun nativeGetFocusedText(enginePtr: Long): String?
     private external fun nativeGetFocusedBounds(enginePtr: Long): FloatArray?
     private external fun nativeFocusedInputInfo(enginePtr: Long): String?

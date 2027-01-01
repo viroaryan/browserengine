@@ -4822,6 +4822,65 @@ impl NirvanaEngine {
         self.finish_composing_text();
     }
 
+    /// The suggestions of the focused field's `<datalist>` (`list` attribute) for what is
+    /// typed so far, best first (exact, then prefix, word start and substring matches of
+    /// an option's value or label), at most 8, as JSON `[{"value","label"}]`. `None`
+    /// when the field has no list or nothing matches.
+    pub fn datalist_suggestions(&self) -> Option<String> {
+        let node = self.focused_element?;
+        let dom = self.dom.as_ref()?;
+        if !dom.tag_name(node).is_some_and(|t| t.eq_ignore_ascii_case("input"))
+            || dom.get_attribute(node, "readonly").is_some()
+            || dom.get_attribute(node, "disabled").is_some()
+        {
+            return None;
+        }
+        let kind = dom.get_attribute(node, "type").unwrap_or("text").trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "" | "text" | "search" | "url" | "tel" | "email" | "number") {
+            return None;
+        }
+        let list = dom.get_attribute(node, "list")?.trim();
+        let filter = nirvana_html::DatalistFilter::from_dom_by_id(dom, list)?;
+        let (value, _, _) = self.get_input_state(node);
+        let items: Vec<String> = filter
+            .filter(&value)
+            .into_iter()
+            // An option that is already the whole value has nothing left to offer.
+            .filter(|m| m.option.value != value)
+            .take(8)
+            .map(|m| {
+                let esc = crate::sandbox::json_escape;
+                if m.option.label == m.option.value {
+                    format!(r#"{{"value":"{}"}}"#, esc(&m.option.value))
+                } else {
+                    format!(r#"{{"value":"{}","label":"{}"}}"#, esc(&m.option.value), esc(&m.option.label))
+                }
+            })
+            .collect();
+        (!items.is_empty()).then(|| format!("[{}]", items.join(",")))
+    }
+
+    /// Fills the focused field with a `<datalist>` suggestion the user picked: the page
+    /// gets `beforeinput` and `input` with `inputType` "insertReplacementText". Returns
+    /// whether the value changed.
+    pub fn choose_datalist_suggestion(&mut self, value: &str) -> bool {
+        let Some(node) = self.focused_element else { return false };
+        self.finish_composing_text();
+        if !self.user_edit_begins(node, "insertReplacementText", Some(value)) {
+            self.render_guarded();
+            return false;
+        }
+        let value: String = match self.max_length(node) {
+            Some(max) => value.chars().take(max).collect(),
+            None => value.to_string(),
+        };
+        let len = value.chars().count();
+        self.set_edited_value(node, value.clone(), len);
+        self.user_edit_done(node, "insertReplacementText", Some(&value));
+        self.render_guarded();
+        true
+    }
+
     /// Where the caret is in the focused field, in characters.
     pub fn focused_caret(&self) -> Option<usize> {
         let node = self.focused_element?;

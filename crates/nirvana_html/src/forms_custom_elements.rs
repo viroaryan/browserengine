@@ -3981,7 +3981,8 @@ impl DatalistFilter {
     /// Filters options against `query` (case-insensitive) and ranks `Exact > Prefix > WordBoundary > Substring`.
     /// Empty query returns all non-disabled options in document order.
     pub fn filter(&self, query: &str) -> Vec<DatalistMatch> {
-        let q_lower = query.trim().to_ascii_lowercase();
+        // Unicode case folding, so `É` finds `é` as `E` finds `e`.
+        let q_lower = query.trim().to_lowercase();
         let mut matches = Vec::new();
         for opt in &self.options {
             if opt.disabled || opt.value.is_empty() {
@@ -3995,8 +3996,8 @@ impl DatalistFilter {
                 });
                 continue;
             }
-            let val_lower = opt.value.to_ascii_lowercase();
-            let lbl_lower = opt.label.to_ascii_lowercase();
+            let val_lower = opt.value.to_lowercase();
+            let lbl_lower = opt.label.to_lowercase();
             let val_rank = classify_substring_match(&val_lower, &q_lower);
             let lbl_rank = classify_substring_match(&lbl_lower, &q_lower);
 

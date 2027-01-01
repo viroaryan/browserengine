@@ -983,3 +983,21 @@ What was fake or unused, and what it is now:
 - Left: the underline is not drawn in textareas' multi-line layout beyond the first line
   position used for inputs (it follows the same single-line text path), and
   `getExtractedText`/`setSelection` from the keyboard are not wired.
+
+## Round 47: datalist suggestions (Jan 1)
+- **A field's `<datalist>` never showed.** `<input list=...>` is how sites offer
+  city, size, model or tag suggestions; the app showed nothing. `nirvana_html`'s
+  `DatalistFilter` (ranked exact > prefix > word start > substring, over value and
+  label, disabled options skipped) was written but unused.
+- Engine: `datalist_suggestions()` (the focused text-like input's list filtered by what
+  is typed, at most 8, the option equal to the whole value left out, JSON
+  `[{"value","label"?}]`) and `choose_datalist_suggestion(value)` (fills the field,
+  `beforeinput`/`input` with "insertReplacementText", honours maxlength). JNI
+  `nativeDatalistSuggestions`/`nativeChooseDatalistSuggestion`. The filter now folds
+  case beyond ASCII (`to_lowercase`).
+- Kotlin `DatalistPopup` (a non-modal `ListPopupWindow` under the field, keyboard stays
+  open): refreshed after every keyboard edit and field tap, closed on scroll, Enter,
+  tapping outside a field, navigation and teardown. No screenshot: the list is an
+  Android popup, not engine-painted.
+- Tests: `nirvana_android/tests/datalist_suggestions_test.rs` (2). Suite 4048 pass, 1
+  known; Kotlin compile/tests/lint and aarch64 clippy pass on CI (wip/deadcode-round-47).

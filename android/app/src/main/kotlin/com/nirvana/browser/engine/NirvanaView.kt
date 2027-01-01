@@ -554,6 +554,26 @@ class NirvanaView @JvmOverloads constructor(
     private val scroller: OverScroller = OverScroller(context)
     private val gestureDetector: GestureDetector
 
+    /** The focused field's `<datalist>` suggestions, under the field while typing. */
+    private val datalistPopup by lazy {
+        DatalistPopup(this) { value ->
+            synchronized(engineLock) {
+                val eng = _engine ?: return@DatalistPopup
+                if (eng.chooseDatalistSuggestion(value)) drawFrameLocked(eng)
+            }
+            nudgeLoop()
+        }
+    }
+
+    /** Shows, updates or hides the focused field's suggestions after an edit or a tap. */
+    private fun refreshDatalist() {
+        val (json, bounds) = synchronized(engineLock) {
+            val eng = _engine ?: return
+            Pair(eng.datalistSuggestions, eng.focusedBounds)
+        }
+        post { datalistPopup.update(json, bounds) }
+    }
+
     private fun viewToLogicalScale(): Float = (resources.displayMetrics.density * userZoomFactor).coerceAtLeast(1f)
 
     private fun scheduleScrollRender() {
@@ -717,6 +737,8 @@ class NirvanaView @JvmOverloads constructor(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
+                // A list of suggestions would stay behind while its field scrolls away.
+                datalistPopup.dismiss()
                 // The page sees the drag (touch and pointer events) when it listens for
                 // one or its touch-action keeps the view from panning this way.
                 if (pageDrag != PAGE_DRAG_IGNORED && (pageDrag != PAGE_DRAG_NONE || e1 != null)) {
@@ -841,9 +863,11 @@ class NirvanaView @JvmOverloads constructor(
                     // Another field may want another keyboard (numbers, email, password).
                     imm?.restartInput(this@NirvanaView)
                     imm?.showSoftInput(this@NirvanaView, 0) // explicit: the user tapped a field
+                    refreshDatalist()
                 } else {
                     requestFocus()
                     imm?.hideSoftInputFromWindow(windowToken, 0)
+                    datalistPopup.dismiss()
                 }
 
                 nudgeLoop()
@@ -991,6 +1015,7 @@ class NirvanaView @JvmOverloads constructor(
                     eng.commitText(text?.toString().orEmpty())
                     drawFrameLocked(eng)
                 }
+                refreshDatalist()
                 return true
             }
 
@@ -1001,6 +1026,7 @@ class NirvanaView @JvmOverloads constructor(
                     eng.setComposingText(text?.toString().orEmpty())
                     drawFrameLocked(eng)
                 }
+                refreshDatalist()
                 return true
             }
 
@@ -1042,6 +1068,7 @@ class NirvanaView @JvmOverloads constructor(
                         }
                         drawFrameLocked(eng)
                     }
+                    refreshDatalist()
                 }
                 return true
             }
@@ -1065,6 +1092,7 @@ class NirvanaView @JvmOverloads constructor(
                             eng.deleteBackward()
                             drawFrameLocked(eng)
                         }
+                        refreshDatalist()
                         return true
                     } else if (event.unicodeChar != 0) {
                         val charStr = event.unicodeChar.toChar().toString()
@@ -1073,6 +1101,7 @@ class NirvanaView @JvmOverloads constructor(
                             eng.insertText(charStr)
                             drawFrameLocked(eng)
                         }
+                        refreshDatalist()
                         return true
                     }
                 }
@@ -1109,6 +1138,7 @@ class NirvanaView @JvmOverloads constructor(
      * submitted, and on Done, which also leaves the field.
      */
     private fun pressEnterKey(editorAction: Int, multiline: Boolean) {
+        datalistPopup.dismiss()
         val done = editorAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         val submitted = synchronized(engineLock) {
             val eng = _engine ?: return
@@ -1173,6 +1203,7 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     fun loadUrl(url: String) {
+        post { datalistPopup.dismiss() }
         hasLoadedContent = true
         val tabEngine = synchronized(engineLock) {
             val eng = ensureEngineLocked()
@@ -1304,6 +1335,7 @@ class NirvanaView @JvmOverloads constructor(
      * Releases the surface handle and closes every native tab owned by this view.
      */
     fun destroyEngine() {
+        datalistPopup.dismiss()
         removeCallbacks(flingRunnable)
         scroller.abortAnimation()
         activeNavigationFuture?.cancel(true)
