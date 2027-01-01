@@ -67,6 +67,25 @@ object Ui {
             if (strokePx > 0) setStroke(strokePx, stroke)
         }
 
+    /**
+     * Tints a raised view's shadow with the accent (API 28+), so cards cast a soft coloured
+     * glow instead of grey. Dark themes keep a darker shadow.
+     */
+    fun tintShadow(view: View, p: BrowserPalette) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val c = if (p.isDark) Color.BLACK else p.accentColor
+        view.outlineSpotShadowColor = ColorUtils.setAlphaComponent(c, if (p.isDark) 0xCC else 0x66)
+        view.outlineAmbientShadowColor = ColorUtils.setAlphaComponent(c, if (p.isDark) 0x88 else 0x33)
+    }
+
+    /** A soft round glow: [color] at the centre fading to transparent at the edge. */
+    fun halo(color: Int, radiusPx: Float): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        gradientType = GradientDrawable.RADIAL_GRADIENT
+        gradientRadius = radiusPx
+        colors = intArrayOf(color, ColorUtils.setAlphaComponent(color, 0))
+    }
+
     fun oval(fill: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(fill)

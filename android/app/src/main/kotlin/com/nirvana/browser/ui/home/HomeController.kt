@@ -24,6 +24,14 @@ object HomeController {
     private const val COLUMNS = 4
     private const val MAX_SHORTCUTS = 11
 
+    /** The start page's greeting for an hour of the day (0..23). */
+    fun greetingRes(hour: Int): Int = when (hour) {
+        in 5..11 -> R.string.greeting_morning
+        in 12..16 -> R.string.greeting_afternoon
+        in 17..22 -> R.string.greeting_evening
+        else -> R.string.greeting_night
+    }
+
     /** Bundled drawable for a shortcut key (kept for callers and tests that need a resource id). */
     fun shortcutDrawableRes(key: String): Int = when (key) {
         "google" -> R.drawable.ic_site_google
@@ -126,9 +134,22 @@ object HomeController {
             contentDescription = title
         }
 
+        // Raised tiles on the start page's glow: a surface card with a hairline edge and a
+        // soft shadow, so the logos read as buttons rather than flat squares.
         val tile = FrameLayout(activity).apply {
-            background = Ui.rounded(palette.controlBg, Ui.dp(activity, 18).toFloat())
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 56), Ui.dp(activity, 56))
+            background = if (muted) {
+                Ui.rounded(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(palette.surfaceBg, 0x99),
+                    Ui.dp(activity, 20).toFloat(),
+                    palette.borderColor,
+                    Ui.dp(activity, 1)
+                )
+            } else {
+                Ui.rounded(palette.surfaceBg, Ui.dp(activity, 20).toFloat(), palette.borderColor, maxOf(1, Ui.dp(activity, 0.7f)))
+            }
+            elevation = if (muted) 0f else Ui.dp(activity, 3).toFloat()
+            Ui.tintShadow(this, palette)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 58), Ui.dp(activity, 58))
         }
         val icon = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER

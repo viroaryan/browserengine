@@ -15,7 +15,7 @@ import com.nirvana.browser.R
  */
 enum class TextRole(val sizeSp: Float, val weight: Int, val letterSpacing: Float) {
     /** Start page wordmark. */
-    DISPLAY(30f, 600, -0.025f),
+    DISPLAY(38f, 700, -0.035f),
     /** Screen titles such as "Settings". */
     TITLE(22f, 600, -0.015f),
     /** Sheet and dialog titles. */
