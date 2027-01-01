@@ -127,6 +127,10 @@ pub struct Parser<'a> {
     module: bool,
     ctx: Ctx,
     labels: Labels,
+    /// Statements of the lists being parsed, innermost last: a block or function body
+    /// collects into this shared stack and takes its own run out in one exact-size
+    /// allocation at the end, instead of growing a fresh Vec step by step.
+    stmt_scratch: Vec<Stmt>,
     /// The token after `tok`, lexed once and reused: (lexer state before it, token, state after).
     peeked: Option<(usize, Token, LexState)>,
     /// A primary expression already parsed by the arrow cover grammar, consumed by
@@ -174,6 +178,7 @@ impl<'a> Parser<'a> {
                 iteration_depth: 0,
                 switch_depth: 0,
             },
+            stmt_scratch: Vec::new(),
             peeked: None,
             pending_primary: None,
             sub_stmt: false,
@@ -720,15 +725,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Parses statement list items up to (not including) the closing `}`, through
+    /// `stmt_scratch`. On an error the partial run is dropped, so a parse that backtracks
+    /// (an arrow function guess) leaves the stack as it found it.
+    fn statements_until_rbrace(&mut self) -> PResult<Vec<Stmt>> {
+        let mark = self.stmt_scratch.len();
+        let r = (|| {
+            while !self.is(Punct::RBrace) {
+                if matches!(self.tok.kind, TokenKind::Eof) {
+                    return Err(self.unexpected("expected '}'"));
+                }
+                let s = self.statement_list_item()?;
+                self.stmt_scratch.push(s);
+            }
+            Ok(())
+        })();
+        match r {
+            Ok(()) => Ok(self.stmt_scratch.drain(mark..).collect()),
+            Err(e) => {
+                self.stmt_scratch.truncate(mark);
+                Err(e)
+            }
+        }
+    }
+
     fn block(&mut self) -> PResult<Vec<Stmt>> {
         self.expect(Punct::LBrace)?;
-        let mut body = Vec::new();
-        while !self.is(Punct::RBrace) {
-            if matches!(self.tok.kind, TokenKind::Eof) {
-                return Err(self.unexpected("expected '}'"));
-            }
-            body.push(self.statement_list_item()?);
-        }
+        let body = self.statements_until_rbrace()?;
         self.advance()?;
         self.check_block_decls(&body)?;
         Ok(lower_using_scope(body))
@@ -2295,11 +2318,11 @@ impl<'a> Parser<'a> {
                 if p.ctx.strict {
                     p.recheck_params_strict(&params)?;
                 }
-                while !p.is(Punct::RBrace) {
-                    if matches!(p.tok.kind, TokenKind::Eof) {
-                        return Err(p.unexpected("expected '}'"));
-                    }
-                    body.push(p.statement_list_item()?);
+                let rest = p.statements_until_rbrace()?;
+                if body.is_empty() {
+                    body = rest;
+                } else {
+                    body.extend(rest);
                 }
                 p.advance()?;
                 let mut param_names = Vec::new();

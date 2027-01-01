@@ -5633,7 +5633,7 @@ fn lexical_decls(stmts: &[Stmt], include_functions: bool) -> Vec<(String, BindKi
 /// so every function body is walked once however deep it is nested. Without this, a
 /// bundle that wraps everything in one function walked each body once per enclosing
 /// function.
-type RefsCache = Rc<std::cell::RefCell<HashMap<usize, Refs>>>;
+type RefsCache = Rc<std::cell::RefCell<HashMap<usize, Refs, crate::heap::FxBuildHasher>>>;
 
 #[derive(Default)]
 struct Refs {
