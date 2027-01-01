@@ -369,6 +369,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun appearanceSection() = section("Appearance", Ui.Wells.VIOLET) {
         add(themePicker(), "theme light dark system paper appearance colour color mode")
+        add(accentPicker(), "accent colour color indigo ocean teal rose amber violet")
         toggle(
             R.drawable.ic_dark_mode,
             "Dark web pages",
@@ -463,6 +464,59 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     // ---- custom rows ----------------------------------------------------------------------
+
+    /** Accent colour: a row of colour dots with a ring and tick on the chosen one. */
+    private fun accentPicker(): View {
+        fun dp(v: Int) = Ui.dp(this, v)
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+        }
+        wrap.addView(Ui.text(this, TextRole.BODY, pal.primaryText, "Accent colour"))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        for (a in BrowserTheme.ACCENTS) {
+            val selected = prefs.accent == a.key
+            val color = if (pal.isDark) a.dark else a.light
+            val cell = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                isClickable = true
+                contentDescription = "${a.label} accent" + if (selected) ", selected" else ""
+                setOnClickListener {
+                    if (prefs.accent == a.key) return@setOnClickListener
+                    prefs.accent = a.key
+                    rebuild()
+                }
+            }
+            val ring = FrameLayout(this).apply {
+                background = if (selected) Ui.rounded(0, dp(22).toFloat(), color, dp(2)) else null
+                layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+            }
+            ring.addView(View(this).apply {
+                background = android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(color, if (pal.isDark) a.endDark else a.endLight)
+                ).apply { shape = android.graphics.drawable.GradientDrawable.OVAL }
+                layoutParams = FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER)
+            })
+            if (selected) {
+                ring.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_check)
+                    setColorFilter(if (pal.isDark) 0xFF0F1420.toInt() else android.graphics.Color.WHITE)
+                    layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+                })
+            }
+            cell.addView(ring)
+            Ui.pressScale(cell, 0.9f)
+            row.addView(cell)
+        }
+        wrap.addView(row)
+        return wrap
+    }
 
     private fun themePicker(): View {
         val wrap = LinearLayout(this).apply {

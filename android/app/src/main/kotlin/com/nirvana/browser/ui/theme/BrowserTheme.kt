@@ -28,7 +28,9 @@ data class BrowserPalette(
     val shieldColor: Int,
     val backdropBase: Int,
     val backdropGlowCenter: Int,
-    val backdropGlowEdge: Int
+    val backdropGlowEdge: Int,
+    /** Which accent this palette uses (a key of [BrowserTheme.ACCENTS]); private tabs keep their own. */
+    val accentKey: String = BrowserTheme.DEFAULT_ACCENT
 ) {
     /** Text drawn on top of [accentColor]. */
     val onAccent: Int get() = if (isDark && !isIncognito) 0xFF0F1420.toInt() else 0xFFFFFFFF.toInt()
@@ -47,6 +49,48 @@ data class BrowserPalette(
 object BrowserTheme {
 
     const val DEFAULT_MODE = "light"
+
+    const val DEFAULT_ACCENT = "indigo"
+
+    /**
+     * Accent colours the user can pick: name, then light-theme accent, light soft tint,
+     * dark-theme accent, dark soft tint, and the gradient's second stop (light, dark).
+     */
+    class Accent(
+        val key: String,
+        val label: String,
+        val light: Int,
+        val lightSoft: Int,
+        val dark: Int,
+        val darkSoft: Int,
+        val endLight: Int,
+        val endDark: Int
+    )
+
+    val ACCENTS: List<Accent> = listOf(
+        Accent("indigo", "Indigo", 0xFF4F46E5.toInt(), 0xFFEEF0FF.toInt(), 0xFFA5B4FC.toInt(), 0xFF252A4A.toInt(), 0xFF9333EA.toInt(), 0xFFD8B4FE.toInt()),
+        Accent("ocean", "Ocean", 0xFF0284C7.toInt(), 0xFFE6F3FB.toInt(), 0xFF7DD3FC.toInt(), 0xFF15303F.toInt(), 0xFF06B6D4.toInt(), 0xFF67E8F9.toInt()),
+        Accent("teal", "Teal", 0xFF0D9488.toInt(), 0xFFE6F6F4.toInt(), 0xFF5EEAD4.toInt(), 0xFF17332F.toInt(), 0xFF059669.toInt(), 0xFF6EE7B7.toInt()),
+        Accent("rose", "Rose", 0xFFE11D48.toInt(), 0xFFFDECEF.toInt(), 0xFFFDA4AF.toInt(), 0xFF3A1D25.toInt(), 0xFFDB2777.toInt(), 0xFFF9A8D4.toInt()),
+        Accent("amber", "Amber", 0xFFD97706.toInt(), 0xFFFDF3E2.toInt(), 0xFFFCD34D.toInt(), 0xFF3A2E14.toInt(), 0xFFEA580C.toInt(), 0xFFFDBA74.toInt()),
+        Accent("violet", "Violet", 0xFF7C3AED.toInt(), 0xFFF1EBFE.toInt(), 0xFFC4B5FD.toInt(), 0xFF2C2347.toInt(), 0xFFC026D3.toInt(), 0xFFF0ABFC.toInt())
+    )
+
+    fun accent(key: String): Accent = ACCENTS.find { it.key == key } ?: ACCENTS[0]
+
+    /** [base] with [accentKey]'s colours (a private-tab palette stays as it is). */
+    fun withAccent(base: BrowserPalette, accentKey: String): BrowserPalette {
+        if (base.isIncognito) return base
+        val a = accent(accentKey)
+        // The default accent is the palette's own, so it is left exactly as designed.
+        if (a.key == DEFAULT_ACCENT) return base
+        return base.copy(
+            accentColor = if (base.isDark) a.dark else a.light,
+            accentSoftBg = if (base.isDark) a.darkSoft else a.lightSoft,
+            activeRowBg = if (base.isDark) a.darkSoft else a.lightSoft,
+            accentKey = a.key
+        )
+    }
 
     val SUPPORTED_MODES: List<Pair<String, String>> = listOf(
         "Light" to "light",
@@ -153,6 +197,9 @@ object BrowserTheme {
         )
     }
 
-    fun resolveForContext(context: Context, appTheme: String, isIncognito: Boolean): BrowserPalette =
-        resolvePalette(appTheme, isSystemNight(context), isIncognito)
+    fun resolveForContext(context: Context, appTheme: String, isIncognito: Boolean): BrowserPalette {
+        val accentKey = context.getSharedPreferences("nirvana_prefs", Context.MODE_PRIVATE)
+            .getString("accent", DEFAULT_ACCENT) ?: DEFAULT_ACCENT
+        return withAccent(resolvePalette(appTheme, isSystemNight(context), isIncognito), accentKey)
+    }
 }

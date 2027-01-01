@@ -151,11 +151,17 @@ class AuroraBackdropView @JvmOverloads constructor(
 
     companion object {
         /** The three glow colours (with alpha) for a palette. */
-        fun glowColors(p: BrowserPalette): IntArray = when {
-            p.isIncognito -> intArrayOf(0x707C3AED, 0x58A855F7, 0x383B82F6)
-            p.isDark -> intArrayOf(0x704F46E5, 0x509333EA, 0x3806B6D4)
-            p.resolvedMode == "paper" -> intArrayOf(0x2A6366F1, 0x22A855F7, 0x1E22D3EE)
-            else -> intArrayOf(0x486366F1, 0x3CA855F7, 0x3822D3EE)
+        fun glowColors(p: BrowserPalette): IntArray {
+            if (p.isIncognito) return intArrayOf(0x707C3AED, 0x58A855F7, 0x383B82F6)
+            // The first two glows follow the chosen accent; the third stays a cool cyan.
+            val a = com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey)
+            val (main, end) = a.light to a.endLight
+            val (m, e, c) = when {
+                p.isDark -> Triple(0x70, 0x50, 0x3806B6D4)
+                p.resolvedMode == "paper" -> Triple(0x2A, 0x22, 0x1E22D3EE)
+                else -> Triple(0x48, 0x3C, 0x3822D3EE)
+            }
+            return intArrayOf(ColorUtils.setAlphaComponent(main, m), ColorUtils.setAlphaComponent(end, e), c)
         }
     }
 }

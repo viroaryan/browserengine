@@ -87,10 +87,10 @@ object Ui {
     }
 
     /** The accent's second stop: violet, used with [BrowserPalette.accentColor] in gradients. */
-    fun accentEnd(p: BrowserPalette): Int = when {
-        p.isIncognito -> 0xFFE0A3FF.toInt()
-        p.isDark -> 0xFFD8B4FE.toInt()
-        else -> 0xFF9333EA.toInt()
+    fun accentEnd(p: BrowserPalette): Int {
+        if (p.isIncognito) return 0xFFE0A3FF.toInt()
+        val a = com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey)
+        return if (p.isDark) a.endDark else a.endLight
     }
 
     /** A left-to-right accent gradient with rounded corners, for primary buttons. */

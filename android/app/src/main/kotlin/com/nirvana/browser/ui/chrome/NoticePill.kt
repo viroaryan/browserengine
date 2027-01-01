@@ -73,7 +73,7 @@ class NoticePill(private val activity: Activity, private val host: FrameLayout) 
         label?.setTextColor(ink)
         label?.text = text
         icon?.setImageResource(iconRes)
-        icon?.setColorFilter(if (p.isDark) p.accentColor.darken() else 0xFFA5B4FC.toInt())
+        icon?.setColorFilter(if (p.isDark) p.accentColor.darken() else com.nirvana.browser.ui.theme.BrowserTheme.accent(p.accentKey).dark)
         view.contentDescription = text
         view.bringToFront()
 

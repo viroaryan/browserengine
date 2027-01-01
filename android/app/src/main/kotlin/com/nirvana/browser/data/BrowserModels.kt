@@ -204,6 +204,12 @@ class BrowserPrefs(context: Context) {
         get() = prefs.getString("app_theme", com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE) ?: com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE
         set(value) = prefs.edit { putString("app_theme", value) }
 
+    /** The app's accent colour (a key of [com.nirvana.browser.ui.theme.BrowserTheme.ACCENTS]). */
+    var accent: String
+        get() = prefs.getString("accent", com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_ACCENT)
+            ?: com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_ACCENT
+        set(value) = prefs.edit { putString("accent", value) }
+
     var forceDarkWeb: Boolean
         get() = prefs.getBoolean("force_dark_web", false)
         set(value) = prefs.edit { putBoolean("force_dark_web", value) }
