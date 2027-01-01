@@ -585,13 +585,13 @@ class SettingsActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 background = Ui.rounded(0, r)
                 clipToOutline = true
-                addView(miniBrowser(BrowserTheme.resolvePalette("light", false), 0f),
+                addView(miniBrowser(BrowserTheme.withAccent(BrowserTheme.resolvePalette("light", false), prefs.accent), 0f),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-                addView(miniBrowser(BrowserTheme.resolvePalette("dark", true), 0f),
+                addView(miniBrowser(BrowserTheme.withAccent(BrowserTheme.resolvePalette("dark", true), prefs.accent), 0f),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             }
         }
-        return miniBrowser(BrowserTheme.resolvePalette(mode, false), r)
+        return miniBrowser(BrowserTheme.withAccent(BrowserTheme.resolvePalette(mode, false), prefs.accent), r)
     }
 
     private fun miniBrowser(p: com.nirvana.browser.ui.theme.BrowserPalette, radius: Float): View {
