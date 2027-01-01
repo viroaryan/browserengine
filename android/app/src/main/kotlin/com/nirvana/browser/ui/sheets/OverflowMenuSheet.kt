@@ -30,7 +30,8 @@ object OverflowMenuSheet {
         val canGoForward: Boolean,
         val isBookmarked: Boolean,
         val isLoading: Boolean,
-        val forceDarkWeb: Boolean
+        val forceDarkWeb: Boolean,
+        val textZoomPercent: Int = 100
     )
 
     interface Callbacks {
@@ -50,6 +51,8 @@ object OverflowMenuSheet {
         fun onToggleDarkWeb()
         fun onToggleReaderMode()
         fun onClearBrowsingData()
+        /** Page text size changed from the menu, in percent (60 to 160). */
+        fun onSetTextZoom(percent: Int) {}
         /** [anchor] is the tapped row, used as the origin of the settings opening animation. */
         fun onOpenSettings(anchor: View)
     }
@@ -182,6 +185,57 @@ object OverflowMenuSheet {
         chip(R.drawable.ic_dark_mode, "Dark pages", state.forceDarkWeb, true, last = true) { callbacks.onToggleDarkWeb() }
         body.addView(chips)
 
+        // Page text size, changed in place: the sheet stays open so the page can be watched.
+        var zoom = state.textZoomPercent
+        val zoomRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.rounded(p.controlBg, dp(21).toFloat())
+            setPadding(dp(14), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply { bottomMargin = dp(12) }
+        }
+        zoomRow.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_text_size)
+            setColorFilter(p.primaryText)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) }
+        })
+        zoomRow.addView(Ui.text(activity, TextRole.LABEL, p.primaryText, "Text size", 1).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val zoomValue = Ui.text(activity, TextRole.BODY_STRONG, p.primaryText, "$zoom%", 1).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(56)
+            contentDescription = "Text size $zoom percent. Tap for 100 percent."
+        }
+        fun stepButton(icon: Int, label: String, delta: Int) = ImageView(activity).apply {
+            setImageResource(icon)
+            setColorFilter(p.accentColor)
+            val pad = dp(9)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            background = Ui.ripple(p, Ui.oval(p.surfaceBg), dp(19).toFloat())
+            contentDescription = label
+            Ui.pressScale(this, 0.88f)
+            setOnClickListener {
+                val next = (zoom + delta).coerceIn(60, 160)
+                if (next == zoom) return@setOnClickListener
+                zoom = next
+                zoomValue.text = "$zoom%"
+                zoomValue.contentDescription = "Text size $zoom percent. Tap for 100 percent."
+                callbacks.onSetTextZoom(zoom)
+            }
+        }
+        zoomValue.setOnClickListener {
+            if (zoom == 100) return@setOnClickListener
+            zoom = 100
+            zoomValue.text = "100%"
+            callbacks.onSetTextZoom(100)
+        }
+        zoomRow.addView(stepButton(R.drawable.ic_minus, "Smaller text", -10))
+        zoomRow.addView(zoomValue)
+        zoomRow.addView(stepButton(R.drawable.ic_add, "Bigger text", 10))
+        if (onPage) body.addView(zoomRow)
+
         // Everything else as a four-column grid of tiles.
         class Tile(val icon: Int, val label: String, val enabled: Boolean, val tint: Int?, val onClick: (View) -> Unit)
         val tiles = listOf(
@@ -280,6 +334,7 @@ object OverflowMenuSheet {
             val cells = mutableListOf<View>()
             for (i in 0 until quick.childCount) cells += quick.getChildAt(i)
             for (i in 0 until chips.childCount) cells += chips.getChildAt(i)
+            if (zoomRow.parent != null) cells += zoomRow
             for (r in 0 until grid.childCount) {
                 val row = grid.getChildAt(r) as? ViewGroup ?: continue
                 for (i in 0 until row.childCount) cells += row.getChildAt(i)

@@ -2306,7 +2306,8 @@ class MainActivity : AppCompatActivity() {
             canGoForward = tab.forwardStack.isNotEmpty(),
             isBookmarked = !tab.isOnHome && storage.isBookmarked(tab.url),
             isLoading = isLoading,
-            forceDarkWeb = prefs.forceDarkWeb
+            forceDarkWeb = prefs.forceDarkWeb,
+            textZoomPercent = prefs.textZoomPercent
         )
         OverflowMenuSheet.show(
             activity = this,
@@ -2328,6 +2329,10 @@ class MainActivity : AppCompatActivity() {
                 override fun onOpenBookmarks() = showBookmarksSheet()
                 override fun onOpenHistory() = showHistorySheet()
                 override fun onOpenDownloads() = showDownloadsSheet()
+                override fun onSetTextZoom(percent: Int) {
+                    prefs.textZoomPercent = percent
+                    nirvanaView.userZoomFactor = percent / 100f
+                }
                 override fun onFindInPage() = openFindInPageBar()
                 override fun onSaveAsPdf() = saveCurrentPageAsPdf()
                 override fun onToggleDesktopMode() {
