@@ -2144,7 +2144,10 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Reader view unavailable for this page", Toast.LENGTH_SHORT).show()
             } else {
                 tab.readerModeActive = true
-                nirvanaView.loadHtml(readerHtml, "")
+                nirvanaView.loadHtml(
+                    com.nirvana.browser.ui.pages.ReaderStyle.apply(readerHtml, currentPalette(), SiteIcons.hostOf(tab.url)),
+                    ""
+                )
                 Toast.makeText(this, "Reader view enabled", Toast.LENGTH_SHORT).show()
             }
         }
