@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launch screen (Android 12+): the alpaca on its navy badge over the app's page colour,
+         instead of the system's plain icon on white. -->
+    <style name="Theme.NirvanaBrowser" parent="Base.Theme.NirvanaBrowser">
+        <item name="android:windowSplashScreenBackground">@color/splash_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_icon_bg</item>
+    </style>
+</resources>

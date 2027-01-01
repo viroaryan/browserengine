@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.NirvanaBrowser" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <!-- The app theme. values-v31 adds the launch (splash) screen on Android 12+. -->
+    <style name="Theme.NirvanaBrowser" parent="Base.Theme.NirvanaBrowser" />
+
+    <style name="Base.Theme.NirvanaBrowser" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryDark">@color/primary_dark</item>
         <item name="colorAccent">@color/accent</item>
