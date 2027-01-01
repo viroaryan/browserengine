@@ -46,6 +46,21 @@ pub struct ResolvedFont {
     pub synthetic_bold: bool,
     /// True when italic must be synthesized by shearing (no italic face available).
     pub synthetic_italic: bool,
+    /// The families listed after the chosen one in `font-family`, tried in order for a
+    /// character the chosen face lacks, before the system fallback chain (CSS Fonts 4
+    /// §5.1). `None` when nothing follows.
+    pub later: Option<Arc<LaterFamilies>>,
+}
+
+/// The rest of a `font-family` list and the style it was asked in (see `ResolvedFont::later`).
+#[derive(Debug, PartialEq)]
+pub struct LaterFamilies {
+    /// Family names as written, generic families included.
+    pub families: Vec<String>,
+    /// Requested weight.
+    pub weight: u16,
+    /// Requested italic.
+    pub italic: bool,
 }
 
 impl ResolvedFont {
@@ -483,6 +498,7 @@ impl FontRegistry {
                 synthetic_bold: chosen.weight < 600 && weight >= 600,
                 synthetic_italic: italic && !chosen.italic,
                 face,
+                later: None,
             },
             weight,
         ))
@@ -589,6 +605,7 @@ impl FontRegistry {
             face: (*chosen).clone(),
             synthetic_bold,
             synthetic_italic,
+            later: None,
         })
     }
 
@@ -654,29 +671,19 @@ impl FontRegistry {
     ///
     /// Always succeeds: the embedded default face is the terminal fallback.
     pub fn resolve(&self, families: &[String], weight: u16, italic: bool) -> ResolvedFont {
-        for family in families {
-            let trimmed = family.trim().trim_matches(['"', '\'']);
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
-                continue;
-            }
-            let generic = trimmed.to_ascii_lowercase();
-            // Apple-only aliases: Chrome on Windows and Android does not know them and
-            // moves on to the next family in the list.
-            if matches!(generic.as_str(), "-apple-system" | "blinkmacsystemfont") {
-                continue;
-            }
-            if matches!(
-                generic.as_str(),
-                "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "ui-sans-serif" | "ui-serif" | "ui-monospace" | "-apple-system"
-            ) {
-                for candidate in Self::generic_chain(&generic) {
-                    if let Some(resolved) = self.lookup_family(candidate, weight, italic) {
-                        return resolved;
-                    }
+        for (i, family) in families.iter().enumerate() {
+            if let Some(mut resolved) = self.resolve_one(family, weight, italic) {
+                let rest: Vec<String> = families[i + 1..]
+                    .iter()
+                    .filter(|f| {
+                        let t = f.trim().trim_matches(['"', '\'']);
+                        !t.is_empty() && !t.eq_ignore_ascii_case("inherit")
+                    })
+                    .cloned()
+                    .collect();
+                if !rest.is_empty() {
+                    resolved.later = Some(Arc::new(LaterFamilies { families: rest, weight, italic }));
                 }
-                continue;
-            }
-            if let Some(resolved) = self.lookup_family(trimmed, weight, italic) {
                 return resolved;
             }
         }
@@ -687,7 +694,54 @@ impl FontRegistry {
             face: self.embedded_default(),
             synthetic_bold: weight >= 600,
             synthetic_italic: italic,
+            later: None,
         }
+    }
+
+    /// The face one entry of a `font-family` list names, if any.
+    fn resolve_one(&self, family: &str, weight: u16, italic: bool) -> Option<ResolvedFont> {
+        let trimmed = family.trim().trim_matches(['"', '\'']);
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
+            return None;
+        }
+        let generic = trimmed.to_ascii_lowercase();
+        // Apple-only aliases: Chrome on Windows and Android does not know them and
+        // moves on to the next family in the list.
+        if matches!(generic.as_str(), "-apple-system" | "blinkmacsystemfont") {
+            return None;
+        }
+        if matches!(
+            generic.as_str(),
+            "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "ui-sans-serif" | "ui-serif" | "ui-monospace" | "-apple-system"
+        ) {
+            return Self::generic_chain(&generic).iter().find_map(|c| self.lookup_family(c, weight, italic));
+        }
+        self.lookup_family(trimmed, weight, italic)
+    }
+
+    /// Faces to try, in order, for characters `resolved.face` lacks before the system
+    /// fallback chain: its family's other `unicode-range` subsets, then the faces of the
+    /// families listed after it (with their subsets). Empty when `resolved.face` draws
+    /// every character of `text`, which is the common case and costs a few memoized
+    /// lookups.
+    pub fn extra_faces(&self, resolved: &ResolvedFont, text: &str) -> Vec<Arc<FontFace>> {
+        let primary = &resolved.face;
+        if text.chars().all(|c| c.is_ascii_control() || primary.font.has_glyph(c) || crate::run::is_zero_width(c)) {
+            return Vec::new();
+        }
+        let mut out = self.subset_siblings(primary);
+        if let Some(later) = &resolved.later {
+            for family in &later.families {
+                let Some(r) = self.resolve_one(family, later.weight, later.italic) else { continue };
+                if Arc::ptr_eq(&r.face, primary) || out.iter().any(|f| Arc::ptr_eq(f, &r.face)) {
+                    continue;
+                }
+                let subsets = self.subset_siblings(&r.face);
+                out.push(r.face);
+                out.extend(subsets);
+            }
+        }
+        out
     }
 
     /// Returns faces used for per-character fallback when the primary face lacks a glyph.

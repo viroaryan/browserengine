@@ -29,7 +29,7 @@ fn pick_face<'a>(
 ) -> &'a Arc<FontFace> {
     if is_emoji_presentation(c)
         && !primary.font.has_color()
-        && let Some(face) = fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(c))
+        && let Some(face) = siblings.iter().chain(fallback).find(|f| f.font.has_color() && f.font.has_glyph(c))
     {
         return face;
     }
@@ -261,7 +261,7 @@ pub fn measure_run_directed(
     let mut reg = registry();
     reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
-    let siblings = reg.subset_siblings(&resolved.face);
+    let siblings = reg.extra_faces(resolved, text);
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut total_width = 0.0f32;
     let mut glyph_count = 0usize;
@@ -368,7 +368,7 @@ pub fn rasterize_run_directed(
     let mut reg = registry();
     reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
-    let siblings = reg.subset_siblings(&resolved.face);
+    let siblings = reg.extra_faces(resolved, text);
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut out = Vec::with_capacity(text.chars().count());
     let mut cursor = 0.0f32;
@@ -442,7 +442,7 @@ pub fn font_for_char(resolved: &ResolvedFont, c: char) -> Arc<FontFace> {
     let mut buf = [0u8; 4];
     guard.ensure_script_fallbacks(c.encode_utf8(&mut buf));
     let fallback = guard.glyph_fallback_chain();
-    let siblings = guard.subset_siblings(&resolved.face);
+    let siblings = guard.extra_faces(resolved, c.encode_utf8(&mut buf));
     pick_face(&resolved.face, &siblings, fallback, c).clone()
 }
 
@@ -506,7 +506,7 @@ pub fn text_path(resolved: &ResolvedFont, text: &str, font_size: f32, letter_spa
         let mut reg = registry();
         reg.ensure_script_fallbacks(text);
         let fallback = reg.glyph_fallback_chain();
-        let siblings = reg.subset_siblings(&resolved.face);
+        let siblings = reg.extra_faces(resolved, text);
         segment_by_face(&resolved.face, &siblings, fallback, text)
     };
     for (face, span) in &spans {

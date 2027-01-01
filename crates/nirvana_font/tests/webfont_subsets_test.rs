@@ -50,3 +50,20 @@ fn a_space_after_an_emoji_is_the_text_font_space() {
     let space = measure_run(&r, " ", 26.0, 0.0);
     assert!((glyphs[1].advance - space).abs() < 0.01);
 }
+
+#[test]
+fn a_character_the_first_family_lacks_comes_from_the_next_family_listed() {
+    // font-family: "Latin Only", "Cyrillic Font", serif
+    assert!(register_web_font("Test Latin Only", 400, false, &fixture("lobster_latin_subset.woff2")));
+    assert!(register_web_font("Test Cyrillic Font", 400, false, &fixture("lobster_cyrillic_subset.woff2")));
+    let list = ["Test Latin Only", "Test Cyrillic Font", "serif"].map(String::from);
+    let r = resolve_font(&list, 400, false);
+    assert_eq!(r.face.family, "Test Latin Only");
+    let glyphs = rasterize_run(&r, "Hello Привет", 26.0, 0.0);
+    let families: Vec<&str> = glyphs.iter().map(|g| g.face.family.as_str()).collect();
+    assert!(families[..6].iter().all(|f| *f == "Test Latin Only"), "{families:?}");
+    assert!(families[6..].iter().all(|f| *f == "Test Cyrillic Font"), "{families:?}");
+    // Measuring agrees with drawing.
+    let drawn: f32 = glyphs.iter().map(|g| g.advance).sum();
+    assert!((measure_run(&r, "Hello Привет", 26.0, 0.0) - drawn).abs() < 0.05);
+}

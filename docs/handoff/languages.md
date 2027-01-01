@@ -458,6 +458,22 @@ Material Icons and Lobster in `tests/fixtures/webfonts/` (licences in its README
 Also in this round: the `image_decode` fuzzer found a panic in the AV1 decoder on damaged
 AVIF files (`third_party/README.md`); fixed, with a regression test.
 
+## Round 22 (Jan 1): every family of a `font-family` list
+
+`FontRegistry::resolve` returned the first family of the list that exists and the rest
+was dropped, so a character that face lacked went straight to the system fallback chain.
+With `font-family: Lobster, 'Tiro Devanagari Hindi', serif` Hindi drew as Lobster's
+boxes (or, on a phone, in the system Devanagari face instead of the page's). Now
+`ResolvedFont::later` keeps the families after the chosen one (`LaterFamilies`: names
+plus the requested weight and style), and `FontRegistry::extra_faces` gives
+`pick_face` the chosen face's other subsets, then each later family's face and subsets,
+before the system chain (CSS Fonts 4 §5.1). `extra_faces` returns nothing at the cost of
+memoized `has_glyph` calls when the chosen face draws the whole run, so the corpus pages
+are unchanged (first-paint sum 265 ms, median of 5). A colour emoji font listed later
+wins over the system emoji font for emoji, as in Chrome.
+
+Test: `a_character_the_first_family_lacks_comes_from_the_next_family_listed`.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
