@@ -344,14 +344,16 @@ input, textarea, select, button {
     font-family: Arial, sans-serif;
     font-size: 13.333px;
     font-weight: normal;
-    color: #000000;
+    /* System colours follow `color-scheme`, so controls turn dark on a dark page. */
+    color: FieldText;
     line-height: normal;
 }
 
 input, textarea, select {
     display: inline-block;
     border: 1px solid #767676;
-    background-color: #ffffff;
+    border-color: ButtonBorder;
+    background-color: Field;
     border-radius: 2px;
 }
 
@@ -379,7 +381,7 @@ input[type="range"] {
     margin: 2px;
 }
 input[type="color"] {
-    background-color: #efefef;
+    background-color: ButtonFace;
     padding: 1px 2px;
 }
 progress {
@@ -398,7 +400,8 @@ meter {
 button, input[type="submit"], input[type="button"], input[type="reset"] {
     display: inline-block;
     border: 1px solid #767676;
-    background-color: #efefef;
+    border-color: ButtonBorder;
+    background-color: ButtonFace;
     padding: 1px 6px;
     border-radius: 2px;
     text-align: center;

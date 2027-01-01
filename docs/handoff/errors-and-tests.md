@@ -423,3 +423,15 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   in a feature list's circle was missing. Test in `grid_text_item_test.rs`.
 - Known: `estimate_flex_item_natural_width` gives text runs 2px of slack, so centred
   short text in a shrink-to-fit grid or flex item sits about 1px off-centre.
+
+## Round 25
+
+- Default form controls stayed white with black text on a `color-scheme: dark` page.
+  The UA sheet now uses `Field`, `FieldText`, `ButtonFace` and `ButtonBorder`, which
+  follow the colour scheme (light values unchanged); `border-color` accepts those system
+  colours, and dark `Field` is Chromium's #3b3b3b. Test in
+  `nirvana_style/tests/system_color_background_test.rs`.
+- Checked with no bugs found: a side drawer with a scrim, a dropdown menu and a sticky top
+  bar; scrolling news, article, shop and Wikipedia pages in `NirvanaEngine` (sticky and
+  fixed bars hold, 0 panics); Hindi, Arabic and emoji text; images with `object-fit`,
+  `object-position`, round avatars, `background: center/cover` and `srcset`.

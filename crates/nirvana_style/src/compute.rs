@@ -3391,6 +3391,9 @@ fn apply_declaration(
                 {
                     Some(None)
                 }
+                PropertyValue::Keyword(k) => {
+                    scheme_system_color(&k.trim().to_ascii_lowercase(), computed.color_scheme_dark).map(Some)
+                }
                 _ => None,
             };
             if let Some(c) = color {
@@ -5497,7 +5500,8 @@ pub fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
 /// page that uses `Canvas` or `ButtonFace`, got a transparent background.
 fn scheme_system_color(lower: &str, dark: bool) -> Option<Rgba> {
     let (light, dark_c) = match lower {
-        "canvas" | "field" => ((255, 255, 255), (0x12, 0x12, 0x12)),
+        "canvas" => ((255, 255, 255), (0x12, 0x12, 0x12)),
+        "field" => ((255, 255, 255), (0x3b, 0x3b, 0x3b)),
         "canvastext" | "fieldtext" | "buttontext" => ((0, 0, 0), (255, 255, 255)),
         "buttonface" => ((0xef, 0xef, 0xef), (0x6b, 0x6b, 0x6b)),
         "buttonborder" => ((0x76, 0x76, 0x76), (0x85, 0x85, 0x85)),
