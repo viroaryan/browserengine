@@ -240,10 +240,29 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
     if !is_jpeg(bytes) {
         return Err(err("not a JPEG"));
     }
-    if let Some(img) = decode_fast(bytes, max_pixels) {
+    if let Some(img) = decode_fast(bytes, max_pixels, None) {
         return Ok(img);
     }
     decode_own(bytes, max_pixels)
+}
+
+/// Decodes at 1/`denom` of the coded size (2, 4 or 8) straight from the DCT
+/// coefficients, as libjpeg's scaled decoding does: for a big photo shown far smaller,
+/// most of the inverse transform and colour work is skipped. `None` when the JPEG is one
+/// [`decode`] leaves to the engine's own decoder (which has no reduced mode), or `denom`
+/// is not 2, 4 or 8; the caller then decodes at full size.
+pub fn decode_reduced(bytes: &[u8], max_pixels: usize, denom: u32) -> Option<Rgba8Image> {
+    use zune_core::options::JpegScale;
+    let scale = match denom {
+        2 => JpegScale::Half,
+        4 => JpegScale::Quarter,
+        8 => JpegScale::Eighth,
+        _ => return None,
+    };
+    if !is_jpeg(bytes) {
+        return None;
+    }
+    decode_fast(bytes, max_pixels, Some(scale))
 }
 
 /// Grayscale and YCbCr JPEGs (nearly every JPEG on the web) through `zune-jpeg`, which has
@@ -251,11 +270,12 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
 /// `None` sends the image to [`decode_own`]: CMYK / YCCK / Adobe RGB, anything zune-jpeg
 /// rejects (damaged, cut or unusual streams), and images over `max_pixels`, whose error
 /// message comes from there.
-fn decode_fast(bytes: &[u8], max_pixels: usize) -> Option<Rgba8Image> {
+fn decode_fast(bytes: &[u8], max_pixels: usize, scale: Option<zune_core::options::JpegScale>) -> Option<Rgba8Image> {
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
     let opts = DecoderOptions::default()
+        .jpeg_set_scale(scale)
         .jpeg_set_out_colorspace(ColorSpace::RGBA)
         // Strict: a damaged or cut stream is an error here, so it goes to the engine's
         // decoder, which keeps what decoded (zune-jpeg would fill the rest with a
@@ -269,10 +289,11 @@ fn decode_fast(bytes: &[u8], max_pixels: usize) -> Option<Rgba8Image> {
         return None;
     }
     let info = dec.info()?;
-    let (w, h) = (usize::from(info.width), usize::from(info.height));
-    if w == 0 || h == 0 || w.saturating_mul(h) > max_pixels {
+    let (cw, ch) = (usize::from(info.width), usize::from(info.height));
+    if cw == 0 || ch == 0 || cw.saturating_mul(ch) > max_pixels {
         return None;
     }
+    let (w, h) = if scale.is_some() { dec.output_dimensions()? } else { (cw, ch) };
     let pixels = dec.decode().ok()?;
     (pixels.len() == w * h * 4).then_some(Rgba8Image { width: w as u32, height: h as u32, pixels })
 }
@@ -1009,7 +1030,7 @@ mod fast_path_tests {
     #[test]
     fn fast_path_matches_the_engine_decoder() {
         for (name, bytes) in fixtures() {
-            let Some(fast) = decode_fast(&bytes, 1 << 26) else {
+            let Some(fast) = decode_fast(&bytes, 1 << 26, None) else {
                 eprintln!("{name}: left to the engine's decoder");
                 assert!(!name.contains("gray") && !name.starts_with('q') && !name.starts_with("prog"), "{name} should take the fast path");
                 continue;
@@ -1032,21 +1053,21 @@ mod fast_path_tests {
     fn cut_files_go_to_the_engine_decoder() {
         let bytes = std::fs::read(format!("{}/tests/fixtures/codec/q420.jpg", env!("CARGO_MANIFEST_DIR"))).expect("q420");
         let cut = &bytes[..bytes.len() / 2];
-        assert!(decode_fast(cut, 1 << 26).is_none());
+        assert!(decode_fast(cut, 1 << 26, None).is_none());
         assert_eq!(decode(cut, 1 << 26).ok().map(|i| i.pixels), decode_own(cut, 1 << 26).ok().map(|i| i.pixels));
     }
 
     #[test]
     fn cmyk_goes_to_the_engine_decoder() {
         let bytes = std::fs::read(format!("{}/tests/fixtures/codec/cmyk.jpg", env!("CARGO_MANIFEST_DIR"))).expect("cmyk");
-        assert!(decode_fast(&bytes, 1 << 26).is_none());
+        assert!(decode_fast(&bytes, 1 << 26, None).is_none());
         assert!(decode(&bytes, 1 << 26).is_ok());
     }
 
     #[test]
     fn oversized_images_get_the_engine_decoders_error() {
         let bytes = std::fs::read(format!("{}/tests/fixtures/codec/q420.jpg", env!("CARGO_MANIFEST_DIR"))).expect("q420");
-        assert!(decode_fast(&bytes, 10).is_none());
+        assert!(decode_fast(&bytes, 10, None).is_none());
         assert!(decode(&bytes, 10).is_err());
     }
 }

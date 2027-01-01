@@ -1224,3 +1224,84 @@ fn shared_governor_still_rejects_bombs() {
     ));
     assert_eq!(shared.into_inner().unwrap().stats().bombs_blocked_count, 1);
 }
+
+/// A smooth 3-colour gradient, so a reduced JPEG decode and a full decode plus downscale
+/// land close together.
+fn gradient_rgb(w: u32, h: u32) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgb.extend_from_slice(&[(x * 255 / w) as u8, (y * 255 / h) as u8, ((x + y) * 127 / (w + h)) as u8 + 64]);
+        }
+    }
+    rgb
+}
+
+fn decode_for_viewport(bytes: &[u8], vw: u32, vh: u32) -> nirvana_gfx::image::DecodedImage {
+    let gov = std::sync::Mutex::new(TabImageMemoryGovernor::mobile_default());
+    let mut opts = SafeDecodeOptions::default();
+    opts.display.css_width = 0.0;
+    opts.display.css_height = 0.0;
+    opts.display.allow_upscale = false;
+    opts.display.viewport_width_px = vw;
+    opts.display.viewport_height_px = vh;
+    safe_decode_with_animation_shared(bytes, &gov, &opts).expect("decodes").0
+}
+
+#[test]
+fn big_jpeg_decodes_reduced_at_its_real_aspect_and_natural_size() {
+    // 1600x1200 shown on a 256x256 viewport plans 512x384: decoded at half size (800x600)
+    // straight from the DCT, then downscaled. The image keeps its layout size.
+    let (w, h) = (1600, 1200);
+    let rgb = gradient_rgb(w, h);
+    let jpeg = make_jpeg_rgb(w, h, &rgb);
+    let img = decode_for_viewport(&jpeg, 256, 256);
+    assert_eq!((img.width, img.height), (512, 384));
+    assert_eq!(img.natural_size(), (1600.0, 1200.0));
+    // Against the source, point-sampled at the output size.
+    let (mut sum, mut n) = (0u64, 0u64);
+    for y in (0..384).step_by(7) {
+        for x in (0..512).step_by(7) {
+            let (sx, sy) = (x * w / 512, y * h / 384);
+            let s = ((sy * w + sx) * 3) as usize;
+            let o = ((y * 512 + x) * 4) as usize;
+            for c in 0..3 {
+                sum += u64::from(img.rgba_pixels[o + c].abs_diff(rgb[s + c]));
+                n += 1;
+            }
+        }
+    }
+    let mean = sum as f64 / n as f64;
+    assert!(mean < 3.0, "mean diff {mean}");
+}
+
+#[test]
+fn tall_photos_keep_their_aspect_under_the_side_cap() {
+    // A 3:4 portrait past the side cap was squashed square (3024x4032 came out 2048x2048
+    // on phones); now both sides scale together. Here the cap is 512.
+    let (w, h) = (600, 800);
+    let jpeg = make_jpeg_rgb(w, h, &gradient_rgb(w, h));
+    let config = ImageMemoryBudgetConfig { max_decoded_dimension_px: 512, ..ImageMemoryBudgetConfig::mobile_standard() };
+    let gov = std::sync::Mutex::new(TabImageMemoryGovernor::new(config));
+    let mut opts = SafeDecodeOptions::default();
+    opts.display.css_width = 0.0;
+    opts.display.css_height = 0.0;
+    opts.display.allow_upscale = false;
+    opts.display.viewport_width_px = 1080;
+    opts.display.viewport_height_px = 2400;
+    let img = safe_decode_with_animation_shared(&jpeg, &gov, &opts).expect("decodes").0;
+    assert_eq!((img.width, img.height), (384, 512));
+    assert_eq!(img.natural_size(), (600.0, 800.0));
+}
+
+#[test]
+fn rotated_big_jpeg_decodes_reduced_with_the_rotated_natural_size() {
+    // Stored 1600x1200 with EXIF orientation 6 (shown 1200x1600): the reduced decode is
+    // planned in the file's axes, and the natural size turns with the pixels.
+    let (w, h) = (1600, 1200);
+    let jpeg = make_jpeg_rgb(w, h, &gradient_rgb(w, h));
+    let jpeg = inject_jpeg_segment_after_soi(&jpeg, &build_app1_exif_orientation_segment(6, false));
+    let img = decode_for_viewport(&jpeg, 256, 256);
+    assert_eq!((img.width, img.height), (384, 512));
+    assert_eq!(img.natural_size(), (1200.0, 1600.0));
+}

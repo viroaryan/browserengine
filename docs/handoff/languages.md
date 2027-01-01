@@ -297,6 +297,35 @@ a packed table that reads a whole literal pixel at once when its four codes are 
   only the block's size cut a third of the instructions on x86 but only ~3% of the time,
   and ARM uses the assembly transforms instead, so the vendored crate stays unpatched.
 
+## Round 14 (Jan 1): big camera JPEGs decode reduced
+
+`safe_image_decode` plans at most 2x the viewport and 2048 px a side on phones, but
+decoded camera photos at full size and then resampled. JPEGs now decode straight at
+1/2, 1/4 or 1/8 (zune-jpeg's reduced IDCT, `codec::jpeg::decode_reduced`) when that
+keeps 90% or more of the planned size on both axes (`jpeg_reduction`), planned in the
+file's own axes when EXIF rotates it. The image keeps the file's size as its natural
+(layout) size, rotated with the pixels. CMYK and other files the fast path refuses fall
+back to the full decode.
+
+Also fixed: the side cap clamped each side alone, so a 3024x4032 portrait came out
+2048x2048 (squashed); with the aspect ratio kept, both sides now scale together.
+
+| Full safe decode, phone plan (1080x2400 viewport), x86-64 | before | after |
+|---|---|---|
+| 4032x3024 (12 MP) | 252 ms, 2048x1620 | 88 ms, 2016x1512 |
+| 8000x6000 (48 MP) | 448 ms, 2048x1620 | 130 ms, 2000x1500 |
+| 3024x4032 portrait | 292 ms, 2048x2048 | 91 ms, 1512x2016 |
+| 1920x1080 | 10.6 ms | 10.7 ms (no reduction) |
+
+Tests: `big_jpeg_decodes_reduced_at_its_real_aspect_and_natural_size`,
+`tall_photos_keep_their_aspect_under_the_side_cap`,
+`rotated_big_jpeg_decodes_reduced_with_the_rotated_natural_size`, and
+`reduction_keeps_at_least_ninety_percent_of_the_plan`.
+
+Measured and not kept this round: PNG row-by-row inflate/unfilter (same pixels on 78
+files, no faster: the image crate's lead is skipping the RGBA expansion) and LZW strings
+written without a stack for GIF (no faster; GIF is level with the image crate).
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

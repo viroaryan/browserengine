@@ -4047,8 +4047,17 @@ impl TabImageMemoryGovernor {
             .round() as u32)
             .clamp(64, self.config.max_decoded_dimension_px);
 
-        let mut target_w = (req_w as u32).clamp(1, max_side_cap);
-        let mut target_h = (req_h as u32).clamp(1, max_side_cap);
+        // The side cap scales both sides together when the aspect ratio is kept (clamping
+        // each side alone squashed tall or wide photos, e.g. 3024x4032 into 2048x2048).
+        let (mut target_w, mut target_h) = (req_w as u32, req_h as u32);
+        let long_side = target_w.max(target_h);
+        if display.preserve_aspect_ratio && long_side > max_side_cap {
+            let k = max_side_cap as f32 / long_side as f32;
+            target_w = (target_w as f32 * k).round() as u32;
+            target_h = (target_h as f32 * k).round() as u32;
+        }
+        target_w = target_w.clamp(1, max_side_cap);
+        target_h = target_h.clamp(1, max_side_cap);
 
         if !display.allow_upscale {
             target_w = target_w.min(nat_w);
@@ -5488,7 +5497,10 @@ fn decode_bounded_in(
     let decode_input = pre_repaired
         .as_ref()
         .map_or(bytes, |r| r.recovered_bytes.as_slice());
-    let decoded_raw = match decode_with_bounded_pixels(decode_input, &header, plan.max_decode_pixels) {
+    // The planned size in the file's own (unrotated) axes, for a reduced JPEG decode.
+    let rotates = options.apply_exif_orientation && header.exif_orientation.is_some_and(|o| o.swaps_axes());
+    let target = if rotates { (plan.target_height, plan.target_width) } else { (plan.target_width, plan.target_height) };
+    let decoded_raw = match decode_with_bounded_pixels_to(decode_input, &header, plan.max_decode_pixels, Some(target)) {
         Ok(img) => {
             if pre_repaired.is_some() {
                 was_corrupt_recovered = true;
@@ -5557,7 +5569,10 @@ fn decode_bounded_in(
             decoded_raw.height,
             orient,
         );
-        let mut img = DecodedImage::new(ow, oh, px).with_natural(ow as f32, oh as f32);
+        // A reduced decode carries the file's real size as its natural size; rotate that too.
+        let (nw, nh) = decoded_raw.natural_size();
+        let (nw, nh) = if orient.swaps_axes() { (nh, nw) } else { (nw, nh) };
+        let mut img = DecodedImage::new(ow, oh, px).with_natural(nw, nh);
         img.exif = Some(orient);
         (img, true)
     } else {
@@ -5621,6 +5636,43 @@ fn decode_with_bounded_pixels(
     header: &SniffedImageHeader,
     max_pixels: usize,
 ) -> Result<DecodedImage, ImageError> {
+    decode_with_bounded_pixels_to(bytes, header, max_pixels, None)
+}
+
+/// The largest JPEG reduction (1/2, 1/4, 1/8) that keeps the decode at 90% or more of the
+/// planned size on both axes, or 1. The plan already allows twice the viewport, so a
+/// decode a few percent under it is never visible; requiring the full size would rule
+/// out halving the most common camera size (4032 x 3024 against a 2048 cap).
+fn jpeg_reduction(width: u32, height: u32, target: (u32, u32)) -> u32 {
+    let (tw, th) = (u64::from(target.0.max(1)), u64::from(target.1.max(1)));
+    [8u32, 4, 2]
+        .into_iter()
+        .find(|&d| {
+            let (sw, sh) = (u64::from(width.div_ceil(d)), u64::from(height.div_ceil(d)));
+            sw * 10 >= tw * 9 && sh * 10 >= th * 9
+        })
+        .unwrap_or(1)
+}
+
+/// [`decode_with_bounded_pixels`] that may decode a JPEG reduced (see [`jpeg_reduction`])
+/// towards `target`, the planned size in the file's own axes. A reduced image keeps the
+/// file's size as its natural size.
+fn decode_with_bounded_pixels_to(
+    bytes: &[u8],
+    header: &SniffedImageHeader,
+    max_pixels: usize,
+    target: Option<(u32, u32)>,
+) -> Result<DecodedImage, ImageError> {
+    if header.format == ImageContainerFormat::Jpeg
+        && let Some(target) = target
+    {
+        let d = jpeg_reduction(header.width, header.height, target);
+        if d > 1
+            && let Some(img) = codec::jpeg::decode_reduced(bytes, max_pixels, d)
+        {
+            return Ok(DecodedImage::new(img.width, img.height, img.pixels).with_natural(header.width as f32, header.height as f32));
+        }
+    }
     if header.format == ImageContainerFormat::Svg || svg::is_svg_bytes(bytes) {
         return svg::decode_svg(bytes);
     }
@@ -5914,5 +5966,22 @@ fn has_recoverable_trailer_or_header_defect(bytes: &[u8], header: &SniffedImageH
             bytes.len() > 13 && bytes.last().copied() != Some(0x3B)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod reduction_tests {
+    use super::jpeg_reduction;
+
+    #[test]
+    fn reduction_keeps_at_least_ninety_percent_of_the_plan() {
+        // A 12 MP camera photo against the phone plan (2048 cap): half size, 2016x1512.
+        assert_eq!(jpeg_reduction(4032, 3024, (2048, 1536)), 2);
+        // 48 MP: a quarter (2000x1500).
+        assert_eq!(jpeg_reduction(8000, 6000, (2048, 1536)), 4);
+        // Shown at its own size: no reduction.
+        assert_eq!(jpeg_reduction(1920, 1080, (1920, 1080)), 1);
+        // Thumbnails of huge images go to an eighth.
+        assert_eq!(jpeg_reduction(4000, 3000, (300, 225)), 8);
     }
 }
