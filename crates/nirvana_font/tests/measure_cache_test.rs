@@ -99,3 +99,16 @@ fn kept_face_and_plans_shape_exactly_like_a_fresh_face() {
         }
     }
 }
+
+#[test]
+fn remembered_coverage_matches_the_cmap() {
+    // has_glyph remembers BMP answers; asked twice (and astral characters, which are not
+    // remembered), it must agree with the font's own lookup every time.
+    let font = Font::default_font();
+    for round in 0..2 {
+        for cp in (0u32..0x3000).chain(0xFF00..0x10000).chain([0x1F600, 0x10FFFF]) {
+            let Some(c) = char::from_u32(cp) else { continue };
+            assert_eq!(font.has_glyph(c), font.inner().lookup_glyph_index(c) > 0, "U+{cp:04X} round {round}");
+        }
+    }
+}

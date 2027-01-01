@@ -3,6 +3,7 @@
 use crate::rasterizer::GlyphBitmap;
 use nirvana_glyph::{Font as InnerFont, FontSettings};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Embedded default fallback font bytes: Arimo Regular (SIL OFL 1.1, see assets/ARIMO-OFL.txt),
@@ -116,7 +117,12 @@ pub struct Font {
     /// face and compiling a plan cost far more than shaping a short run (about 8x for
     /// accented Latin, 30x for Devanagari). `None` when rustybuzz cannot read the face.
     shaper: OnceLock<Option<Shaper>>,
+    /// Whether each BMP character has a glyph, filled in as asked (see [`Font::has_glyph`]).
+    coverage: OnceLock<Box<[AtomicU32]>>,
 }
+
+/// 65,536 characters at two bits each.
+const BMP_COVERAGE_WORDS: usize = 65_536 * 2 / 32;
 
 type RbFace<'a> = rustybuzz::Face<'a>;
 
@@ -218,6 +224,7 @@ impl Font {
             ascii_metrics: OnceLock::new(),
             shape_cache: Mutex::new(HashMap::new()),
             shaper: OnceLock::new(),
+            coverage: OnceLock::new(),
         })
     }
 
@@ -231,7 +238,23 @@ impl Font {
 
     /// Checks if a glyph exists in the font for the given character.
     pub fn has_glyph(&self, c: char) -> bool {
-        self.inner.lookup_glyph_index(c) > 0
+        // Basic Multilingual Plane characters are looked up once per face and remembered
+        // (two bits each: not asked yet / drawn / not drawn). Font fallback asks this for
+        // every character of every non-ASCII run, often of several faces in turn.
+        let Ok(i) = u16::try_from(u32::from(c)) else {
+            return self.inner.lookup_glyph_index(c) > 0;
+        };
+        let words = self.coverage.get_or_init(|| (0..BMP_COVERAGE_WORDS).map(|_| AtomicU32::new(0)).collect());
+        let (word, shift) = (&words[usize::from(i >> 4)], u32::from(i & 15) * 2);
+        match (word.load(Ordering::Relaxed) >> shift) & 3 {
+            1 => true,
+            2 => false,
+            _ => {
+                let has = self.inner.lookup_glyph_index(c) > 0;
+                word.fetch_or(if has { 1 } else { 2 } << shift, Ordering::Relaxed);
+                has
+            }
+        }
     }
 
     /// Returns `true` when every printable ASCII byte in `text` has a non-`.notdef` glyph.

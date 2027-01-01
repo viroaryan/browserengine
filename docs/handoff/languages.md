@@ -388,6 +388,16 @@ load. Fixed with `floor_char_boundary` and a unit test (separate commit).
 The same bench shows about 71-75 ms of JS realm setup on every page, the largest single
 cost after first paint; that is the JS engine's area.
 
+## Round 18 (Jan 1): remembered glyph coverage
+
+Font fallback (`segment_by_face`, `pick_face`, `ensure_script_fallbacks`) asks
+`Font::has_glyph` for every character of every non-ASCII run, often of several faces in
+turn; each answer was a cmap lookup (about 8% of the Hindi page's instructions). Each
+`Font` now remembers BMP answers in a lazily made 16 KB table (two bits a character,
+atomics, so faces stay shareable); astral characters still look up each time.
+`remembered_coverage_matches_the_cmap` checks it against the lookup, twice over.
+Hindi test page: layout 62 -> 57 ms, first paint 85 -> 78 ms; Latin unchanged.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
