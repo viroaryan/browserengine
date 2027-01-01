@@ -122,6 +122,14 @@ All app-side (Kotlin/XML) unless noted. Shared helpers live in `ui/kit/Ui.kt`:
 44. Swipe along the bottom bar to change tab (`ui/chrome/BarSwipeTabs.kt`, a touch listener on
     every bar view that cancels the button once the finger moves sideways past 56dp);
     `MainActivity.swipeToNeighbourTab` keeps to the same side (normal or private).
+45. Long-press the tab counter: New tab, New private tab, Reopen, Close this tab
+    (`MainActivity.showTabQuickActions`).
+
+Stopped Jan 1 (Aryan asked to stop and push). Rounds 1-45 are on main, each passed the APK job
+(build, unit tests, lint) and the emulator shots. Round 46 (Share > Add to phone's home screen,
+`MainActivity.pinPageToLauncher` with `ShortcutManagerCompat`) is on `wip/ui-round-46`: its APK
+job passed, the emulator run had not finished when work stopped. Next: finish its check, then
+merge it.
 
 Not done yet / ideas: the native search results page (`NirvanaEngine.fetchSearchSerpHtml`, Rust) is
 engine-owned and still Google-styled; the Kotlin fallback `buildResultsPageHtml` is the same.
