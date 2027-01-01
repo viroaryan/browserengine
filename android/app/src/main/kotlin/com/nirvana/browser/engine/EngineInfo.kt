@@ -9,6 +9,8 @@ private external fun nativeEngineBuildId(): String?
  */
 object EngineInfo {
 
+    private val HASH = Regex("[0-9a-f]{7,40}")
+
     sealed class State {
         /** The engine reports its commit; [commit] has no `-dirty` suffix. */
         data class Built(val id: String, val commit: String) : State()
@@ -37,9 +39,9 @@ object EngineInfo {
 
     /** Whether two short hashes name the same commit (git may print them at different lengths). */
     fun sameCommit(a: String, b: String): Boolean {
-        val x = a.removeSuffix("-dirty")
-        val y = b.removeSuffix("-dirty")
-        if (x.length < 7 || y.length < 7) return false
+        val x = a.removeSuffix("-dirty").lowercase()
+        val y = b.removeSuffix("-dirty").lowercase()
+        if (!HASH.matches(x) || !HASH.matches(y)) return false
         return x.startsWith(y) || y.startsWith(x)
     }
 }
