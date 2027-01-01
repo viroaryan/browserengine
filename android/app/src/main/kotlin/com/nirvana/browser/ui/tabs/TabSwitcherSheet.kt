@@ -26,6 +26,9 @@ object TabSwitcherSheet {
         fun onSwitchTab(index: Int)
         fun onCloseTab(index: Int)
         fun onNewTab(isIncognito: Boolean)
+
+        /** A card was swiped away and its tab closed; the switcher can be shown again. */
+        fun onSwipedClosed() {}
     }
 
     fun show(
@@ -195,7 +198,82 @@ object TabSwitcherSheet {
             preview.addView(mark)
         }
         card.addView(preview)
+        attachSwipeToClose(activity, card) {
+            dismiss()
+            callbacks.onCloseTab(index)
+            callbacks.onSwipedClosed()
+        }
         return card
+    }
+
+    /**
+     * Swipe a card sideways to close its tab: it follows the finger and fades; past a third
+     * of its width (or on a quick flick) it flies off and [onClose] runs, otherwise it
+     * springs back. Taps and vertical scrolling are left to the card and the sheet.
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun attachSwipeToClose(activity: Activity, card: View, onClose: () -> Unit) {
+        val slop = android.view.ViewConfiguration.get(activity).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var dragging = false
+        var tracker: android.view.VelocityTracker? = null
+        card.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    dragging = false
+                    tracker?.recycle()
+                    tracker = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
+                    false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(e)
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f) {
+                        dragging = true
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                        v.isPressed = false
+                        v.cancelLongPress()
+                    }
+                    if (dragging) {
+                        v.translationX = dx
+                        v.alpha = (1f - kotlin.math.abs(dx) / (v.width.coerceAtLeast(1) * 1.2f)).coerceIn(0.2f, 1f)
+                        v.rotation = dx / v.width.coerceAtLeast(1) * 6f
+                    }
+                    dragging
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging) {
+                        tracker?.recycle()
+                        tracker = null
+                        return@setOnTouchListener false
+                    }
+                    dragging = false
+                    tracker?.addMovement(e)
+                    tracker?.computeCurrentVelocity(1000)
+                    val vx = tracker?.xVelocity ?: 0f
+                    tracker?.recycle()
+                    tracker = null
+                    val dx = v.translationX
+                    val flick = kotlin.math.abs(vx) > Ui.dp(activity, 900) && kotlin.math.sign(vx) == kotlin.math.sign(dx)
+                    val gone = e.actionMasked == android.view.MotionEvent.ACTION_UP &&
+                        (kotlin.math.abs(dx) > v.width / 3f || flick)
+                    if (gone) {
+                        val dir = if (dx >= 0f) 1f else -1f
+                        v.animate().translationX(dir * v.width * 1.3f).alpha(0f).rotation(dir * 10f)
+                            .setDuration(180).withEndAction { onClose() }.start()
+                    } else {
+                        v.animate().translationX(0f).alpha(1f).rotation(0f).setDuration(200)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+                    }
+                    true
+                }
+                else -> dragging
+            }
+        }
     }
 
     private fun titleOf(tab: BrowserTab): String = when {

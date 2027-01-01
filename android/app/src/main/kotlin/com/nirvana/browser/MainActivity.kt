@@ -1887,6 +1887,9 @@ class MainActivity : AppCompatActivity() {
                 override fun onSwitchTab(index: Int) = switchToTab(index)
                 override fun onCloseTab(index: Int) = closeTabAt(index)
                 override fun onNewTab(isIncognito: Boolean) = createNewTab(isIncognito)
+                override fun onSwipedClosed() {
+                    if (tabs.size > 1) showTabsSheet()
+                }
             }
         )
     }
