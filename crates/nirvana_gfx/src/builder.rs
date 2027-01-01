@@ -1893,8 +1893,8 @@ fn paint_box_self(
             let letter_spacing = style.map(|s| s.letter_spacing).unwrap_or(0.0);
             let text_color = style.map(|s| s.painted_color()).unwrap_or(Rgba::new(0, 0, 0, 255));
 
-            // Selection Highlight
-            if let Some((sel_start, sel_end)) = selection_opt {
+            // Selection Highlight (a textarea's is drawn per line with its text)
+            if let Some((sel_start, sel_end)) = selection_opt.filter(|_| !is_textarea) {
                 let start = sel_start.min(sel_end);
                 let end = sel_start.max(sel_end);
                 if start != end {
@@ -1923,6 +1923,32 @@ fn paint_box_self(
             } else {
                 content_rect.origin.y
             };
+            // A textarea's value wraps (`white-space: pre-wrap`): lines break at newlines
+            // and, past its width, after the last space (or inside a word too long for a
+            // line). Drawn as one run it went off the right edge while you typed.
+            let ta_line_h = style
+                .map(|s| s.line_height)
+                .filter(|lh| *lh > 0.0)
+                .unwrap_or_else(|| glyph_h.max(font_size * 1.15));
+            let ta_lines: Vec<(usize, String)> = if is_textarea {
+                wrap_textarea_text(&display_text, content_rect.width(), |c| {
+                    nirvana_font::measure_run(&font, c.encode_utf8(&mut [0u8; 4]), font_size, letter_spacing)
+                })
+            } else {
+                Vec::new()
+            };
+            // The line the caret is on, and how far the text scrolls up to keep it in view.
+            let ta_caret_line = if is_textarea {
+                let idx = cursor_idx.min(display_text.chars().count());
+                ta_lines.iter().rposition(|(start, _)| *start <= idx).unwrap_or(0)
+            } else {
+                0
+            };
+            let ta_scroll = if is_textarea && is_focused {
+                ((ta_caret_line as f32 + 1.0) * ta_line_h - content_rect.height()).max(0.0)
+            } else {
+                0.0
+            };
             let is_submit_btn = is_button || (is_input && dom.get_attribute(id, "type").is_some_and(|t| {
                 t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")
             }));
@@ -1947,7 +1973,38 @@ fn paint_box_self(
                 })
                 .unwrap_or(0.0);
             list.push(DisplayCommand::PushClip { rect: clip_rect });
-            if !display_text.is_empty() {
+            if is_textarea && !display_text.is_empty() {
+                let glyph_dy = ((ta_line_h - glyph_h) * 0.5).max(0.0);
+                for (i, (start, line)) in ta_lines.iter().enumerate() {
+                    let top = content_rect.origin.y + i as f32 * ta_line_h - ta_scroll;
+                    if line.is_empty() || top + ta_line_h < clip_rect.y() || top > clip_rect.bottom() {
+                        continue;
+                    }
+                    if let Some((a, b)) = selection_opt {
+                        let n = line.chars().count();
+                        let (lo, hi) = (a.min(b).saturating_sub(*start).min(n), a.max(b).saturating_sub(*start).min(n));
+                        if lo < hi {
+                            let pre: String = line.chars().take(lo).collect();
+                            let sel: String = line.chars().skip(lo).take(hi - lo).collect();
+                            let x = content_rect.origin.x + nirvana_font::measure_run(&font, &pre, font_size, letter_spacing);
+                            list.push(DisplayCommand::TextSelection {
+                                rect: Rect::new(x, top, nirvana_font::measure_run(&font, &sel, font_size, letter_spacing), ta_line_h),
+                                color: Rgba::new(180, 215, 255, 128),
+                            });
+                        }
+                    }
+                    list.push(DisplayCommand::Text {
+                        text: line.clone(),
+                        origin: Point::new(content_rect.origin.x + if i == 0 { text_indent } else { 0.0 }, top + glyph_dy),
+                        color: text_color,
+                        font_size,
+                        font: font.clone(),
+                        letter_spacing,
+                        underline: false,
+                        rtl: false,
+                    });
+                }
+            } else if !display_text.is_empty() {
                 let text_w = nirvana_font::measure_run(&font, &display_text, font_size, letter_spacing);
                 let text_x = if is_submit_btn && content_rect.width() > text_w {
                     content_rect.origin.x + (content_rect.width() - text_w) * 0.5
@@ -1998,11 +2055,22 @@ fn paint_box_self(
             let caret_color = style.and_then(|s| s.caret_color).unwrap_or(text_color);
             if is_focused && !is_button && !is_select && caret_color.a > 0 {
                 let bounded_idx = cursor_idx.min(display_text.chars().count());
-                let prefix: String = display_text.chars().take(bounded_idx).collect();
-                let caret_x =
-                    layout_box.dimensions.content.origin.x + nirvana_font::measure_run(&font, &prefix, font_size, letter_spacing);
-                let caret_y = layout_box.dimensions.content.origin.y + 2.0;
-                let caret_h = (layout_box.dimensions.content.height() - 4.0).max(14.0);
+                let (caret_x, caret_y, caret_h) = if is_textarea {
+                    let (start, line) = ta_lines.get(ta_caret_line).cloned().unwrap_or_default();
+                    let prefix: String = line.chars().take(bounded_idx.saturating_sub(start)).collect();
+                    (
+                        content_rect.origin.x + nirvana_font::measure_run(&font, &prefix, font_size, letter_spacing),
+                        content_rect.origin.y + ta_caret_line as f32 * ta_line_h - ta_scroll,
+                        ta_line_h,
+                    )
+                } else {
+                    let prefix: String = display_text.chars().take(bounded_idx).collect();
+                    (
+                        layout_box.dimensions.content.origin.x + nirvana_font::measure_run(&font, &prefix, font_size, letter_spacing),
+                        layout_box.dimensions.content.origin.y + 2.0,
+                        (layout_box.dimensions.content.height() - 4.0).max(14.0),
+                    )
+                };
 
                 list.push(DisplayCommand::Caret {
                     rect: Rect::new(caret_x, caret_y, 1.5, caret_h),
@@ -2277,6 +2345,43 @@ fn paint_list_marker(
         underline: false,
         rtl: false,
     });
+}
+
+/// Lines of a textarea's value (`white-space: pre-wrap`) in a `width`-wide box, each with
+/// the index (in chars of `text`) where it starts. Breaks at `\n`, and past the width after
+/// the last space on the line (spaces hang at its end), or inside a word that does not fit
+/// a line by itself.
+pub(crate) fn wrap_textarea_text(text: &str, width: f32, char_w: impl Fn(char) -> f32) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut base = 0usize;
+    for para in text.split('\n') {
+        let chars: Vec<char> = para.chars().collect();
+        let widths: Vec<f32> = chars.iter().map(|&c| char_w(c)).collect();
+        let mut start = 0usize;
+        let mut x = 0.0f32;
+        let mut last_space: Option<usize> = None;
+        for i in 0..chars.len() {
+            if chars[i] == ' ' || chars[i] == '\t' {
+                x += widths[i];
+                last_space = Some(i);
+                continue;
+            }
+            if x + widths[i] > width && i > start {
+                let brk = match last_space {
+                    Some(sp) if sp >= start => sp + 1,
+                    _ => i,
+                };
+                out.push((base + start, chars[start..brk].iter().collect()));
+                start = brk;
+                x = widths[brk..i].iter().sum();
+                last_space = None;
+            }
+            x += widths[i];
+        }
+        out.push((base + start, chars[start..].iter().collect()));
+        base += chars.len() + 1;
+    }
+    out
 }
 
 /// Baseline of the first line of text in `b`'s in-flow subtree, as the painter places it.

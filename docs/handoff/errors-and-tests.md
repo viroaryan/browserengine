@@ -443,3 +443,18 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   ordered `#text` children, `push_char_data`), whitespace collapsing, and inherited
   `font-size`/`font-family`/`font-weight`/`font-style`. Not done: per-glyph `x`/`y`
   lists, `textPath`, `dominant-baseline`, `letter-spacing`. `svg_text_test.rs`.
+
+## Round 26
+
+- A `<textarea>` painted its value as one line that ran off the right edge, with the
+  caret on the first line. `builder.rs` now wraps it (`wrap_textarea_text`: breaks at
+  `\n`, after the last space that fits, or inside a word too long for a line), places the
+  caret on its line, draws the selection per line, and, when focused, scrolls the text
+  up so the caret's line is in view (the first lines go out of view above, like Chrome).
+  `nirvana_android/tests/textarea_wrap_test.rs`. Not done: the placeholder still draws on
+  one line; the scroll position is recomputed per paint, not kept as a scroll offset.
+- The slowest stress page of round 25 (corrupted seed 89598, 5.7s under load, 2.3s alone)
+  puts `filter: drop-shadow` on every element and 1,000 columns; the harness renders it
+  in 262ms. Not a freeze a real site causes.
+- Checked with no bugs: tapping into email, password, search and message boxes focuses
+  them, typing fills them, a password is masked.
