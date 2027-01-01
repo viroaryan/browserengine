@@ -2067,7 +2067,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 override fun onToggleReaderMode() = toggleReaderMode()
                 override fun onClearBrowsingData() {
-                    PageDialogs.showClearDataConfirm(this@MainActivity) {
+                    PageDialogs.showClearDataConfirm(this@MainActivity, currentPalette()) {
                         storage.clearHistory()
                         forEachTabEngine { eng ->
                             eng.clearCookies()

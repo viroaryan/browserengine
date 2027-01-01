@@ -293,12 +293,77 @@ object PageDialogs {
         f.dialog.show()
     }
 
-    fun showClearDataConfirm(activity: Activity, onConfirm: () -> Unit) {
-        AlertDialog.Builder(activity)
-            .setTitle("Clear browsing data?")
-            .setMessage("This deletes your history, cookies, site storage and cached images. Bookmarks and shortcuts stay.")
-            .setPositiveButton("Clear data") { _, _ -> onConfirm() }
-            .setNegativeButton("Cancel", null)
-            .show()
+    /**
+     * Clear browsing data, as a sheet: a red trash badge, what goes and what stays, and a red
+     * Clear data button next to Cancel. [palette] null falls back to the plain dialog.
+     */
+    fun showClearDataConfirm(activity: Activity, palette: BrowserPalette? = null, onConfirm: () -> Unit) {
+        val p = palette
+        if (p == null) {
+            AlertDialog.Builder(activity)
+                .setTitle("Clear browsing data?")
+                .setMessage("This deletes your history, cookies, site storage and cached images. Bookmarks and shortcuts stay.")
+                .setPositiveButton("Clear data") { _, _ -> onConfirm() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        fun dp(v: Int) = Ui.dp(activity, v)
+        val f = BrowserListsSheet.frame(activity, p, "Clear browsing data?")
+        val hero = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(4), dp(24), dp(12))
+        }
+        hero.addView(android.widget.FrameLayout(activity).apply {
+            background = Ui.oval(androidx.core.graphics.ColorUtils.setAlphaComponent(p.dangerColor, if (p.isDark) 0x33 else 0x1F))
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(76))
+            addView(ImageView(activity).apply {
+                setImageResource(R.drawable.ic_trash)
+                setColorFilter(p.dangerColor)
+                layoutParams = android.widget.FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)
+            })
+        })
+        f.body.addView(hero)
+        fun line(icon: Int, text: String, tint: Int) {
+            f.body.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(24), dp(6), dp(24), dp(6))
+                addView(Ui.icon(activity, icon, 18, tint).apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(12)
+                })
+                addView(Ui.text(activity, TextRole.BODY, p.primaryText, text))
+            })
+        }
+        line(R.drawable.ic_close, "History", p.dangerColor)
+        line(R.drawable.ic_close, "Cookies and site storage", p.dangerColor)
+        line(R.drawable.ic_close, "Cached images and files", p.dangerColor)
+        line(R.drawable.ic_check, "Bookmarks and shortcuts stay", p.shieldColor)
+
+        val buttons = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(16), dp(16), dp(6))
+        }
+        val r = dp(26).toFloat()
+        buttons.addView(Ui.text(activity, TextRole.BODY_STRONG, p.primaryText, "Cancel").apply {
+            gravity = Gravity.CENTER
+            background = Ui.ripple(p, Ui.rounded(p.controlBg, r), r)
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(10) }
+            isClickable = true
+            setOnClickListener { f.dialog.dismiss() }
+        })
+        buttons.addView(Ui.text(activity, TextRole.BODY_STRONG, android.graphics.Color.WHITE, "Clear data").apply {
+            gravity = Gravity.CENTER
+            background = Ui.ripple(p, Ui.rounded(p.dangerColor, r), r)
+            layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+            isClickable = true
+            setOnClickListener {
+                f.dialog.dismiss()
+                onConfirm()
+            }
+        })
+        f.body.addView(buttons)
+        f.dialog.show()
     }
 }
