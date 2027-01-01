@@ -282,6 +282,9 @@ pub struct NirvanaEngine {
     /// That place while the page is still growing to reach it (pictures and fonts loading),
     /// and since when.
     scroll_restore: Option<(f32, f32, std::time::Instant)>,
+    /// The scroll place the scroll anchor was picked at, for the layout now on screen; a
+    /// new pick is needed once the page scrolls or is laid out again.
+    anchor_picked_at: Option<(f32, f32)>,
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
@@ -641,6 +644,7 @@ impl NirvanaEngine {
             find_state: None,
             scroll_restore_next: None,
             scroll_restore: None,
+            anchor_picked_at: None,
             open_value_picker: None,
             slider_drag: None,
             wake_lock_on: false,
@@ -1785,6 +1789,94 @@ impl NirvanaEngine {
         self.scroll_restore_next = (x.is_finite() && y.is_finite() && (x > 0.5 || y > 0.5)).then_some((x.max(0.0), y.max(0.0)));
     }
 
+    /// CSS Scroll Anchoring: picks the text or picture at the top of the screen, from the
+    /// layout about to be replaced. Not at the top of the page (a new banner there shows),
+    /// and never inside `overflow-anchor: none` or fixed and absolute boxes.
+    fn select_scroll_anchor(&mut self) {
+        use crate::compositor::{AnchorCandidate, CompositorPoint, CompositorRect, CompositorSize};
+        use nirvana_style::values::Position;
+        if self.anchor_picked_at == Some((self.scroll_x, self.scroll_y)) {
+            return;
+        }
+        let Some(root) = self.layout_root.as_ref() else { return };
+        self.anchor_picked_at = Some((self.scroll_x, self.scroll_y));
+        let scale = self.render_scale();
+        let scroll = CompositorPoint::new(self.scroll_x, self.scroll_y);
+        let view = CompositorSize::new(self.width as f32 / scale, self.height as f32 / scale);
+        if self.scroll_y <= 0.5 {
+            self.scroll_anchor.clear();
+            return;
+        }
+        let styles = self.style_tree.clone();
+        let (top, bottom) = (self.scroll_y, self.scroll_y + view.height);
+        let mut candidates = Vec::new();
+        let mut stack = vec![(root, 0u32, false)];
+        while let Some((b, depth, excluded)) = stack.pop() {
+            let id = b.node_id();
+            let excluded = excluded
+                || matches!(b.position_mode, Position::Fixed | Position::Absolute)
+                || id.is_some_and(|id| {
+                    styles.as_ref().and_then(|t| t.get_style(id)).is_some_and(|c| c.overflow_anchor_none)
+                });
+            if excluded {
+                continue;
+            }
+            let r = b.dimensions.border_box();
+            let leaf = b.children.is_empty();
+            if let Some(id) = id
+                && leaf
+                && r.height() > 0.0
+                && r.y() < bottom
+                && r.y() + r.height() > top
+            {
+                candidates.push(AnchorCandidate {
+                    node_id: u64::from(id.raw()),
+                    rect: CompositorRect::new(r.x(), r.y(), r.width(), r.height()),
+                    is_visible: true,
+                    is_excluded: false,
+                    depth,
+                    has_content: b.text_content.is_some() || b.intrinsic_size.is_some(),
+                });
+            }
+            stack.extend(b.children.iter().map(|c| (c, depth + 1, false)));
+        }
+        self.scroll_anchor.select_anchor(scroll, view, &candidates);
+    }
+
+    /// After layout: scrolls by however far the anchor moved.
+    fn apply_scroll_anchor(&mut self) {
+        use crate::compositor::{CompositorPoint, CompositorRect};
+        if self.last_metrics.layout_reused {
+            return;
+        }
+        self.anchor_picked_at = None;
+        let Some(anchor) = self.scroll_anchor.active_anchor() else { return };
+        let Some(root) = self.layout_root.as_ref() else { return };
+        let mut found = None;
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if b.children.is_empty() && b.node_id().is_some_and(|id| u64::from(id.raw()) == anchor.node_id) {
+                let r = b.dimensions.border_box();
+                found = Some(CompositorRect::new(r.x(), r.y(), r.width(), r.height()));
+                break;
+            }
+            stack.extend(b.children.iter());
+        }
+        let Some(rect) = found else {
+            self.scroll_anchor.clear();
+            return;
+        };
+        let (mx, my) = self.max_scroll();
+        let adjust = self.scroll_anchor.compute_adjustment(
+            &[(anchor.node_id, rect)],
+            CompositorPoint::new(self.scroll_x, self.scroll_y),
+            CompositorPoint::new(mx, my),
+        );
+        if let Some(a) = adjust {
+            self.scroll_to(self.scroll_x + a.delta_x, self.scroll_y + a.delta_y);
+        }
+    }
+
     /// Scrolls toward the place being restored, once the page is tall enough.
     fn apply_scroll_restore(&mut self) {
         let Some((x, y, since)) = self.scroll_restore.take() else { return };
@@ -2339,6 +2431,7 @@ impl NirvanaEngine {
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.scroll_restore = self.scroll_restore_next.take().map(|(x, y)| (x, y, std::time::Instant::now()));
+        self.scroll_anchor.clear();
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.canvas_paint_params = None;
@@ -2791,6 +2884,7 @@ impl NirvanaEngine {
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.scroll_restore = self.scroll_restore_next.take().map(|(x, y)| (x, y, std::time::Instant::now()));
+        self.scroll_anchor.clear();
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.canvas_paint_params = None;
@@ -3136,7 +3230,11 @@ impl NirvanaEngine {
         // Offsets a script set since the last frame go into this layout; publishing the
         // engine's own map below would otherwise overwrite them.
         self.absorb_js_element_scroll();
+        // Scroll anchoring: the content being read is noted before layout, so that if
+        // something above it grows or shrinks, the page scrolls along and the text stays put.
+        self.select_scroll_anchor();
         self.render_frame();
+        self.apply_scroll_anchor();
         // A scroll that script asked for before this layout existed (an inline
         // `scrollTo` during parsing) lands now, against the real page size, as in browsers.
         if self.layout_root.is_some() {

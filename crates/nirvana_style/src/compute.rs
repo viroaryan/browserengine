@@ -2487,7 +2487,7 @@ fn apply_decl_with_vars_inner(
 /// Every property `apply_css_wide_keyword` knows, but `direction` (and `unicode-bidi`),
 /// which `all` leaves alone (CSS Cascade 4 §3.2), and the vendor aliases of others.
 const ALL_SHORTHAND_PROPERTIES: &[&str] = &[
-    "touch-action", "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows",
+    "touch-action", "overflow-anchor", "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows",
     "grid-template-areas", "grid-column", "grid-row", "position", "color", "background-color",
     "background-clip", "background-image", "background-size", "background-position",
     "background-repeat", "background-origin", "mask-image", "mask", "mask-size", "mask-position",
@@ -4374,6 +4374,15 @@ fn apply_declaration(
                 let (first, second) = (first.as_str(), second.as_str());
                 computed.align_self = parse_align_self(first);
                 computed.justify_self = parse_align_self(second);
+            }
+        }
+        "overflow-anchor" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "none" => computed.overflow_anchor_none = true,
+                    "auto" => computed.overflow_anchor_none = false,
+                    _ => {}
+                }
             }
         }
         "touch-action" => {

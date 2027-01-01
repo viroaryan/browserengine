@@ -1257,3 +1257,21 @@ What was fake or unused, and what it is now:
 - Screenshot: /mnt/project-files/browserengine-shots/round59-back-scroll-before-after.png.
 - Left: the page's own history entries (`history.back()` inside a single-page app) still
   keep the page's current place, as before.
+
+## Round 60: scroll anchoring, the text being read stays put (Jan 1)
+- **Unused:** `compositor::ScrollAnchorTracker` (CSS Scroll Anchoring Level 1) was held
+  by the engine and never driven; `overflow-anchor` was listed as a CSS property but not
+  computed. When a picture, ad or font loaded above the part being read, the text jumped
+  down the screen.
+- Engine: `select_scroll_anchor` before each layout picks the leaf text or picture box at
+  the top of the screen (not at the very top of the page, not inside fixed or absolute
+  boxes or `overflow-anchor: none`); after a relayout `apply_scroll_anchor` scrolls by as
+  far as that box moved. The pick is redone only after a scroll or a new layout, so still
+  frames cost nothing. Cleared on each page load.
+- Style: `ComputedValues::overflow_anchor_none` (`overflow-anchor: none | auto`, not
+  inherited; cascade, `all` and the CSS-wide keywords handle it).
+- Tests: `scroll_anchor_test.rs` (3). Suite 4140 pass, 1 known; clippy clean.
+- Screenshot: /mnt/project-files/browserengine-shots/round60-scroll-anchoring.png (the
+  "before" panel is the same page with `overflow-anchor: none`, which is what every page
+  did before this round).
+- Left: scrollable boxes inside the page (`overflow: auto` divs) are not anchored yet.

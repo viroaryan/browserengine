@@ -1007,6 +1007,9 @@ pub struct ComputedValues {
     /// `touch-action` (not inherited) as the pans it allows: [`TOUCH_PAN_X`] |
     /// [`TOUCH_PAN_Y`]. `auto` and `manipulation` allow both, `none` neither.
     pub touch_action: u8,
+    /// `overflow-anchor: none` (not inherited): the element and what is inside it are not
+    /// used as the scroll anchor that keeps the page still while something above grows.
+    pub overflow_anchor_none: bool,
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
@@ -1484,6 +1487,7 @@ impl Default for ComputedValues {
             accent_color: None,
             caret_color: None,
             touch_action: TOUCH_PAN_X | TOUCH_PAN_Y,
+            overflow_anchor_none: false,
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,
