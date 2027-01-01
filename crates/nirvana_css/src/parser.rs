@@ -1958,17 +1958,12 @@ impl CssParser {
             }
             return;
         }
-        if prop_lower == "grid-template" {
+        if prop_lower == "grid-template" || prop_lower == "grid" {
             if tokens_have_var(clean_tokens) {
-                push("grid-template", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+                push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
                 return;
             }
-            if let Some(slash) = find_top_level_slash(clean_tokens) {
-                let rows_toks = &clean_tokens[..slash];
-                let cols_toks = &clean_tokens[slash + 1..];
-                push("grid-template-rows", parse_grid_track_list(rows_toks), decls);
-                push("grid-template-columns", parse_grid_track_list(cols_toks), decls);
-            }
+            push_grid_shorthand(clean_tokens, prop_lower == "grid", &push, decls);
             return;
         }
         if prop_lower == "grid-template-areas" {
@@ -2947,6 +2942,120 @@ fn size_prefix_len(tokens: &[Token]) -> usize {
         items += 1;
     }
     i
+}
+
+/// Expands `grid-template` (and, with `full`, `grid`) into its longhands (CSS Grid 1
+/// §7.4 and §7.8): `none`, `<rows> / <columns>`, the areas form (`"a b" 40px "c d" / 1fr 1fr`),
+/// and for `grid` the `auto-flow` forms (`<rows> / auto-flow dense 50px`,
+/// `auto-flow 40px / <columns>`). Longhands it leaves out go back to their initial values.
+fn push_grid_shorthand(
+    tokens: &[Token],
+    full: bool,
+    push: &impl Fn(&str, PropertyValue, &mut Vec<Declaration>),
+    decls: &mut Vec<Declaration>,
+) {
+    let is_ident = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+    let none = || PropertyValue::Keyword("none".to_string());
+    let auto = || PropertyValue::Keyword("auto".to_string());
+    let reset_auto = |push: &dyn Fn(&str, PropertyValue, &mut Vec<Declaration>), decls: &mut Vec<Declaration>| {
+        push("grid-auto-rows", auto(), decls);
+        push("grid-auto-columns", auto(), decls);
+        push("grid-auto-flow", PropertyValue::Keyword("row".to_string()), decls);
+    };
+    if tokens.len() == 1 && is_ident(&tokens[0], "none") {
+        push("grid-template-rows", none(), decls);
+        push("grid-template-columns", none(), decls);
+        push("grid-template-areas", none(), decls);
+        if full {
+            reset_auto(push, decls);
+        }
+        return;
+    }
+    let Some(slash) = find_top_level_slash(tokens) else {
+        return;
+    };
+    let (left, right) = (&tokens[..slash], &tokens[slash + 1..]);
+    // `auto-flow [dense]? <track-size>*` on one side of the slash.
+    let auto_flow = |side: &[Token]| -> Option<(bool, Vec<Token>)> {
+        let pos = side.iter().position(|t| is_ident(t, "auto-flow"))?;
+        let dense = side.iter().any(|t| is_ident(t, "dense"));
+        let rest = side
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| *i != pos && !is_ident(t, "dense"))
+            .map(|(_, t)| t.clone())
+            .collect();
+        Some((dense, rest))
+    };
+    if full {
+        if let Some((dense, sizes)) = auto_flow(right) {
+            push("grid-template-rows", parse_grid_track_list(left), decls);
+            push("grid-template-columns", none(), decls);
+            push("grid-template-areas", none(), decls);
+            push("grid-auto-rows", auto(), decls);
+            let sizes = if sizes.is_empty() { auto() } else { parse_grid_track_list(&sizes) };
+            push("grid-auto-columns", sizes, decls);
+            let flow = if dense { "column dense" } else { "column" };
+            push("grid-auto-flow", PropertyValue::Keyword(flow.to_string()), decls);
+            return;
+        }
+        if let Some((dense, sizes)) = auto_flow(left) {
+            push("grid-template-rows", none(), decls);
+            push("grid-template-columns", parse_grid_track_list(right), decls);
+            push("grid-template-areas", none(), decls);
+            let sizes = if sizes.is_empty() { auto() } else { parse_grid_track_list(&sizes) };
+            push("grid-auto-rows", sizes, decls);
+            push("grid-auto-columns", auto(), decls);
+            let flow = if dense { "row dense" } else { "row" };
+            push("grid-auto-flow", PropertyValue::Keyword(flow.to_string()), decls);
+            return;
+        }
+    }
+    if left.iter().any(|t| matches!(t, Token::String(_))) {
+        // Areas form: each string is a row, and the size after it (or `auto`) its height.
+        let mut rows: Vec<Token> = Vec::new();
+        let (mut pending, mut in_names) = (false, false);
+        for t in left {
+            match t {
+                Token::String(_) => {
+                    if pending {
+                        rows.push(Token::Ident("auto".to_string()));
+                    }
+                    pending = true;
+                }
+                Token::OpenBracket => {
+                    if pending {
+                        rows.push(Token::Ident("auto".to_string()));
+                        pending = false;
+                    }
+                    in_names = true;
+                    rows.push(t.clone());
+                }
+                Token::CloseBracket => {
+                    in_names = false;
+                    rows.push(t.clone());
+                }
+                _ => {
+                    rows.push(t.clone());
+                    if !in_names {
+                        pending = false;
+                    }
+                }
+            }
+        }
+        if pending {
+            rows.push(Token::Ident("auto".to_string()));
+        }
+        push("grid-template-rows", parse_grid_track_list(&rows), decls);
+        push("grid-template-areas", PropertyValue::GridAreas(parse_grid_template_areas(left)), decls);
+    } else {
+        push("grid-template-rows", parse_grid_track_list(left), decls);
+        push("grid-template-areas", none(), decls);
+    }
+    push("grid-template-columns", parse_grid_track_list(right), decls);
+    if full {
+        reset_auto(push, decls);
+    }
 }
 
 fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {

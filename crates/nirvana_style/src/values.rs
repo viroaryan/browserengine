@@ -789,6 +789,8 @@ pub struct ComputedValues {
     pub grid_tracks: Vec<GridTrack>,
     pub grid_rows: Vec<GridTrack>,
     pub grid_auto_columns: Vec<GridTrack>,
+    /// `grid-auto-rows`: sizes of implicit rows, repeated in turn (empty = `auto`).
+    pub grid_auto_rows: Vec<GridTrack>,
     pub grid_template_areas: Vec<Vec<String>>,
     pub grid_area: Option<String>,
     pub grid_auto_fit_min: f32,
@@ -844,6 +846,8 @@ pub struct ComputedValues {
     pub justify_space_between: bool,
     pub justify_space_around: bool,
     pub justify_space_evenly: bool,
+    /// `justify-content: start | flex-start | left`: grid columns keep their size.
+    pub justify_start: bool,
     pub justify_end: bool,
     /// `align-items: center` (cross-axis alignment of every item).
     pub align_center: bool,
@@ -858,6 +862,8 @@ pub struct ComputedValues {
     /// a box that would overflow its container is aligned to the start instead.
     pub align_items_safe: bool,
     pub align_self_safe: bool,
+    /// `justify-self: safe …`: as `align_self_safe`, in the inline axis.
+    pub justify_self_safe: bool,
     pub justify_content_safe: bool,
     /// `-webkit-box-flex`: in a legacy `display: -webkit-box` both how much an item grows
     /// and how much it shrinks.
@@ -1350,6 +1356,7 @@ impl Default for ComputedValues {
             grid_tracks: Vec::new(),
             grid_rows: Vec::new(),
             grid_auto_columns: Vec::new(),
+            grid_auto_rows: Vec::new(),
             grid_template_areas: Vec::new(),
             grid_area: None,
             grid_auto_fit_min: 0.0,
@@ -1393,6 +1400,7 @@ impl Default for ComputedValues {
             justify_space_between: false,
             justify_space_around: false,
             justify_space_evenly: false,
+            justify_start: false,
             justify_end: false,
             align_center: false,
             align_content_center: false,
@@ -1408,6 +1416,7 @@ impl Default for ComputedValues {
             align_items_baseline: false,
             align_items_safe: false,
             align_self_safe: false,
+            justify_self_safe: false,
             justify_content_safe: false,
             webkit_box_flex: 0.0,
             animation: None,

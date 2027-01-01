@@ -964,6 +964,15 @@ impl LayoutBox {
             .chain(self.float_bottom)
             .chain(self.table_bottom)
             .chain(self.inline_bottom)
+            // A grid is as tall as its rows, even where its items are shorter than them
+            // (`align-items: start`) or it has none.
+            .chain(
+                self.grid_tracks
+                    .as_ref()
+                    .filter(|_| self.display_mode.is_grid() || style.is_grid)
+                    .and_then(|t| t.rows.last())
+                    .map(|r| origin_y + r.1),
+            )
             .fold(origin_y, f32::max)
             - origin_y;
 

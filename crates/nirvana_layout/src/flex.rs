@@ -1412,6 +1412,22 @@ pub(crate) fn estimate_flex_item_natural_width(
         return (tw + 2.0 + h_chrome).min(max_w);
     }
 
+    // A grid whose columns all have fixed sizes is as wide as they are, with or without
+    // items (CSS Grid §12: fixed tracks don't depend on content).
+    if (lbox.display_mode.is_grid() || style.is_grid)
+        && style.grid_auto_fit_min <= 0.0
+        && !style.grid_tracks.is_empty()
+        && style.grid_tracks.iter().all(|t| matches!(t, nirvana_style::values::GridTrack::Px(_)))
+    {
+        let tracks: f32 = style
+            .grid_tracks
+            .iter()
+            .map(|t| if let nirvana_style::values::GridTrack::Px(w) = t { *w } else { 0.0 })
+            .sum();
+        let gaps = style.column_gap.max(0.0) * (style.grid_tracks.len() - 1) as f32;
+        return (tracks + gaps + h_chrome).min(max_w);
+    }
+
     if lbox.children.is_empty() {
         return h_chrome.min(max_w);
     }

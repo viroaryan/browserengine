@@ -2487,7 +2487,7 @@ fn apply_decl_with_vars_inner(
 /// Every property `apply_css_wide_keyword` knows, but `direction` (and `unicode-bidi`),
 /// which `all` leaves alone (CSS Cascade 4 §3.2), and the vendor aliases of others.
 const ALL_SHORTHAND_PROPERTIES: &[&str] = &[
-    "touch-action", "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns",
+    "touch-action", "display", "grid-template-columns", "grid-template-rows", "grid-auto-columns", "grid-auto-rows",
     "grid-template-areas", "grid-column", "grid-row", "position", "color", "background-color",
     "background-clip", "background-image", "background-size", "background-position",
     "background-repeat", "background-origin", "mask-image", "mask", "mask-size", "mask-position",
@@ -3937,13 +3937,20 @@ fn apply_declaration(
         },
         "grid-template-rows" => {
             computed.grid_row_line_names = grid_line_names_from_value(&decl.value);
-            if let Some(parsed) = grid_tracks_from_value(&decl.value) {
+            if matches!(&decl.value, PropertyValue::Keyword(k) if k.trim().eq_ignore_ascii_case("none")) {
+                computed.grid_rows.clear();
+            } else if let Some(parsed) = grid_tracks_from_value(&decl.value) {
                 computed.grid_rows = parsed;
             }
         }
         "grid-auto-columns" => {
             if let Some(parsed) = grid_tracks_from_value(&decl.value) {
                 computed.grid_auto_columns = parsed;
+            }
+        }
+        "grid-auto-rows" => {
+            if let Some(parsed) = grid_tracks_from_value(&decl.value) {
+                computed.grid_auto_rows = parsed;
             }
         }
         "grid-auto-flow" => {
@@ -3967,6 +3974,9 @@ fn apply_declaration(
                         computed.grid_cols = first_row.len();
                     }
                 }
+            }
+            PropertyValue::Keyword(k) if k.trim().eq_ignore_ascii_case("none") => {
+                computed.grid_template_areas.clear();
             }
             PropertyValue::Keyword(k) => {
                 let first_row = k.split('"').nth(1).unwrap_or(k);
@@ -4259,6 +4269,7 @@ fn apply_declaration(
                 computed.justify_space_between = low == "space-between";
                 computed.justify_space_around = low == "space-around";
                 computed.justify_space_evenly = low == "space-evenly";
+                computed.justify_start = low == "flex-start" || low == "start" || low == "left";
                 computed.justify_end = low == "flex-end" || low == "end" || low == "right";
             }
         }
@@ -4341,6 +4352,7 @@ fn apply_declaration(
                     computed.justify_space_between = second == "space-between";
                     computed.justify_space_around = second == "space-around";
                     computed.justify_space_evenly = second == "space-evenly";
+                    computed.justify_start = second == "start" || second == "flex-start" || second == "left";
                 }
             }
         }
@@ -4353,6 +4365,7 @@ fn apply_declaration(
         "justify-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.justify_self = parse_align_self(&align_keyword(&k.to_ascii_lowercase()));
+                computed.justify_self_safe = is_safe_alignment(k);
             }
         }
         "place-self" => {

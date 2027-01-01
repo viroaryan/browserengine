@@ -2574,6 +2574,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.justify_space_between != new.justify_space_between
         || old.justify_space_around != new.justify_space_around
         || old.justify_space_evenly != new.justify_space_evenly
+        || old.justify_start != new.justify_start
         || old.justify_end != new.justify_end
         || old.align_center != new.align_center
         || old.align_end != new.align_end
@@ -2603,6 +2604,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.grid_tracks != new.grid_tracks
         || old.grid_rows != new.grid_rows
         || old.grid_auto_columns != new.grid_auto_columns
+        || old.grid_auto_rows != new.grid_auto_rows
         || old.grid_template_areas != new.grid_template_areas
         || old.grid_area != new.grid_area
         || f32_ne(old.grid_auto_fit_min, new.grid_auto_fit_min)

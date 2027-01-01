@@ -116,6 +116,21 @@ pub struct LayoutBox {
     /// Inside a `line-clamp` container: the ellipsis a last kept line in this block ends
     /// with, in this block's style.
     pub line_ellipsis: Option<Box<crate::line_clamp::Ellipsis>>,
+    /// A grid container's tracks, kept for its absolutely positioned children, whose
+    /// containing block is the grid area they name (CSS Grid 1 §9).
+    pub grid_tracks: Option<Box<GridTracks>>,
+}
+
+/// Where a grid container's tracks lie, relative to its content box's origin.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GridTracks {
+    /// (start, end) of each column, in x.
+    pub cols: Vec<(f32, f32)>,
+    /// (start, end) of each row, in y.
+    pub rows: Vec<(f32, f32)>,
+    /// Columns and rows of the explicit grid (negative line numbers count back from its end).
+    pub explicit_cols: usize,
+    pub explicit_rows: usize,
 }
 
 /// An outside list marker (CSS Lists 3 §3.1).
@@ -161,6 +176,7 @@ impl LayoutBox {
             inline_bottom: None,
             own_margin_bottom: None,
             line_ellipsis: None,
+            grid_tracks: None,
             fills_container: false,
             table_group: 0,
             no_natural_width: false,

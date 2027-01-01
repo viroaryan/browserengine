@@ -21,9 +21,6 @@ use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
 /// Lays out in-flow children inside a CSS Grid container using Nirvana's native
 /// W3C CSS Grid Level 1 solver.
 pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tree: &StyleTree) {
-    if lbox.children.is_empty() {
-        return;
-    }
 
     let container_w = lbox.dimensions.content.width().max(20.0);
     let origin_x = lbox.dimensions.content.x();
@@ -68,9 +65,8 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         .collect();
     in_flow.sort_by_key(|&(ord, i)| (ord, i));
     let ordered: Vec<usize> = in_flow.into_iter().map(|(_, i)| i).collect();
-    if ordered.is_empty() {
-        return;
-    }
+    // A grid with no in-flow items still has its explicit tracks: they give it its
+    // height, and its absolutely positioned children are placed against them.
 
     let auto_fit = style.grid_auto_fit_min > 0.0;
     let all_unit_span = ordered.iter().all(|&idx| {
@@ -103,26 +99,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             .cloned()
             .unwrap_or_default();
 
-        let (rs_raw, re_raw, cs_raw, ce_raw) = if let Some(ref area) = cs.grid_area
-            && let Some((rs, re, cs_l, ce_l)) = resolve_named_area(&style.grid_template_areas, area)
-        {
-            (Some(rs), Some(re), Some(cs_l), Some(ce_l))
-        } else {
-            (
-                cs.grid_row_start.or_else(|| {
-                    resolve_named_line(&style.grid_row_line_names, cs.grid_row_start_name.as_deref(), "-start")
-                }),
-                cs.grid_row_end.or_else(|| {
-                    resolve_named_line(&style.grid_row_line_names, cs.grid_row_end_name.as_deref(), "-end")
-                }),
-                cs.grid_col_start.or_else(|| {
-                    resolve_named_line(&style.grid_col_line_names, cs.grid_col_start_name.as_deref(), "-start")
-                }),
-                cs.grid_col_end.or_else(|| {
-                    resolve_named_line(&style.grid_col_line_names, cs.grid_col_end_name.as_deref(), "-end")
-                }),
-            )
-        };
+        let (rs_raw, re_raw, cs_raw, ce_raw) = item_lines(style, &cs);
 
         let row_spec = parse_axis_spec(rs_raw, re_raw, cs.grid_row_span, n_exp_rows);
         let col_spec = parse_axis_spec(cs_raw, ce_raw, cs.grid_col_span, n_exp_cols);
@@ -173,6 +150,9 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     for r in 0..num_rows {
         if r < explicit_row_tracks.len() {
             row_defs.push(explicit_row_tracks[r]);
+        } else if !style.grid_auto_rows.is_empty() {
+            let ar = &style.grid_auto_rows;
+            row_defs.push(ar[(r - explicit_row_tracks.len()) % ar.len()]);
         } else {
             row_defs.push(GridTrack::Auto);
         }
@@ -194,7 +174,11 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         h_margins[idx] = (ml, mr);
         v_margins[idx] = (mt, mb);
 
+        // Measured exactly, as for inline blocks and table cells: the 2px of slack the
+        // estimate otherwise adds made `max-content` tracks wider than their text.
+        let outer_exact = crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.replace(true));
         let est_nat = estimate_flex_item_natural_width(child, style, style_tree, container_w);
+        crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.set(outer_exact));
         // A percentage width resolves against the grid area, which is what is being sized
         // here: for track sizing it behaves as `auto` (CSS Grid §6.6 / cyclic percentages).
         // Treating `width: 100%` as the full container width made an `auto` track as wide
@@ -288,7 +272,8 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         || style.justify_end
         || style.justify_space_between
         || style.justify_space_around
-        || style.justify_space_evenly);
+        || style.justify_space_evenly
+        || style.justify_start);
     let col_widths = solve_tracks(
         &col_defs,
         &col_track_items,
@@ -395,6 +380,16 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         style.align_content_space_evenly,
     );
 
+    // Keep the tracks for absolutely positioned children (their grid areas).
+    let (cx, cy) = (lbox.dimensions.content.x(), lbox.dimensions.content.y());
+    let spans = |offsets: &[f32], sizes: &[f32], o: f32| offsets.iter().zip(sizes).map(|(s, w)| (s - o, s - o + w)).collect::<Vec<_>>();
+    lbox.grid_tracks = Some(Box::new(crate::box_type::GridTracks {
+        cols: spans(&col_offsets, &col_widths, cx),
+        rows: spans(&row_offsets, &row_heights, cy),
+        explicit_cols: n_exp_cols,
+        explicit_rows: n_exp_rows,
+    }));
+
     // Position and align each grid item into its final `(x, y, width, height)` cell.
     for p in &placed {
         let idx = p.child_idx;
@@ -465,10 +460,13 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             h
         })
         .filter(|&h| h > lbox.children[idx].dimensions.border_box().height() + 0.25);
+        // CSS Grid §6.6: an item that is not stretched is sized fit-content, which
+        // never goes below its min-content width, even in a narrower track.
+        let fit_w = if wants_shrink { area_w.max(min_widths[idx] + ml.max(0.0) + mr.max(0.0)) } else { area_w };
         let already_same_size = stretch_w.is_none()
             && stretch_h.is_none()
             && last_laid_out_size.get(&idx).is_some_and(|&(prev_w, prev_h)| {
-                (prev_w - area_w).abs() < 0.75
+                (prev_w - fit_w).abs() < 0.75
                     && ((prev_h - area_h).abs() < 0.75 || !matches!(p.cs.height, Length::Percent(_)))
             });
         if !already_same_size {
@@ -483,7 +481,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 lbox.children[idx].forced_height = stretch_h;
             }
             let cb = Dimensions {
-                content: Rect::new(area_x, area_y, area_w, area_h),
+                content: Rect::new(area_x, area_y, fit_w, area_h),
                 ..Default::default()
             };
             lbox.children[idx].layout_block(&cb, style_tree);
@@ -558,6 +556,27 @@ fn build_initial_col_tracks(
 
 /// Resolves a named `grid-area` into 1-based `(row_start, row_end, col_start, col_end)` lines
 /// against the parent container's `grid-template-areas` matrix.
+/// The grid lines an item names, as line numbers: from `grid-area: name` through the
+/// container's template areas, or from `grid-row` / `grid-column` numbers and line names.
+/// Returns (row start, row end, column start, column end); `None` is `auto`.
+pub(crate) fn item_lines(style: &ComputedValues, cs: &ComputedValues) -> (Option<i16>, Option<i16>, Option<i16>, Option<i16>) {
+    if let Some(ref area) = cs.grid_area
+        && let Some((rs, re, cs_l, ce_l)) = resolve_named_area(&style.grid_template_areas, area)
+    {
+        return (Some(rs), Some(re), Some(cs_l), Some(ce_l));
+    }
+    (
+        cs.grid_row_start
+            .or_else(|| resolve_named_line(&style.grid_row_line_names, cs.grid_row_start_name.as_deref(), "-start")),
+        cs.grid_row_end
+            .or_else(|| resolve_named_line(&style.grid_row_line_names, cs.grid_row_end_name.as_deref(), "-end")),
+        cs.grid_col_start
+            .or_else(|| resolve_named_line(&style.grid_col_line_names, cs.grid_col_start_name.as_deref(), "-start")),
+        cs.grid_col_end
+            .or_else(|| resolve_named_line(&style.grid_col_line_names, cs.grid_col_end_name.as_deref(), "-end")),
+    )
+}
+
 fn resolve_named_area(areas: &[Vec<String>], area_name: &str) -> Option<(i16, i16, i16, i16)> {
     let mut min_r = usize::MAX;
     let mut max_r = 0usize;

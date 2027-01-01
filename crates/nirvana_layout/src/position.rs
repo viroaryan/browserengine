@@ -50,16 +50,40 @@ pub(crate) fn layout_all_out_of_flow(
         .effective_style(style_tree)
         .filter(|s| matches!(s.display, Display::Flex | Display::InlineFlex))
         .map(|s| (lbox.dimensions.content, s.clone()));
+    // A positioned grid container is the containing block of its absolute children, and
+    // for one that names grid lines it is the grid area between them.
+    let grid = lbox
+        .grid_tracks
+        .as_deref()
+        .filter(|_| establishes_abs_cb(lbox, style_tree))
+        .and_then(|t| {
+            let style = lbox.effective_style(style_tree)?.clone();
+            Some((t.clone(), lbox.dimensions.content.origin, lbox.dimensions.padding_box(), style))
+        });
     let mut children = std::mem::take(&mut lbox.children);
     for child in &mut children {
         if child.is_out_of_flow() {
-            let cb = if child.position_mode == Position::Fixed {
+            let area = match (&grid, child.position_mode) {
+                (Some((tracks, origin, padding, grid_style)), Position::Absolute) => child
+                    .effective_style(style_tree)
+                    .and_then(|s| grid_area_rect(tracks, *origin, *padding, grid_style, s)),
+                _ => None,
+            };
+            let area_cb;
+            let cb = if let Some(rect) = area {
+                child.dimensions.content.origin = Point::new(rect.x(), rect.y());
+                area_cb = Dimensions { content: rect, ..Default::default() };
+                &area_cb
+            } else if child.position_mode == Position::Fixed {
                 &next_fixed
             } else {
                 &next_abs
             };
             let pf = parent_flex.as_ref().map(|(r, s)| (*r, s));
             layout_out_of_flow_child(child, cb, pf, style_tree);
+            if let Some(rect) = area {
+                align_in_grid_area(child, rect, style_tree);
+            }
             // Recurse into the newly laid-out positioned element's own subtree.
             let child_abs = Dimensions {
                 content: child.dimensions.padding_box(),
@@ -76,6 +100,88 @@ pub(crate) fn layout_all_out_of_flow(
         }
     }
     lbox.children = children;
+}
+
+/// CSS Grid 1 §9.1 with Box Alignment 3 §6: an absolutely positioned grid child whose insets
+/// are both `auto` in an axis is placed in its grid area by `justify-self` / `align-self`
+/// (`center`, `end`; a `safe` one that doesn't fit stays at the start).
+fn align_in_grid_area(child: &mut LayoutBox, area: Rect, style_tree: &StyleTree) {
+    let Some(s) = child.effective_style(style_tree).cloned() else {
+        return;
+    };
+    let bb = child.dimensions.margin_box();
+    let offset = |align: AlignSelf, safe: bool, room: f32| {
+        let room = if safe { room.max(0.0) } else { room };
+        match align {
+            AlignSelf::Center => room * 0.5,
+            AlignSelf::End => room,
+            _ => 0.0,
+        }
+    };
+    let dx = if s.left == Length::Auto && s.right == Length::Auto {
+        offset(s.justify_self, s.justify_self_safe, area.width() - bb.width()) + area.x() - bb.x()
+    } else {
+        0.0
+    };
+    let dy = if s.top == Length::Auto && s.bottom == Length::Auto {
+        offset(s.align_self, s.align_self_safe, area.height() - bb.height()) + area.y() - bb.y()
+    } else {
+        0.0
+    };
+    if dx.abs() > 0.01 || dy.abs() > 0.01 {
+        translate_layout_box(child, dx, dy);
+    }
+}
+
+/// The grid area an absolutely positioned grid child names with `grid-row` and
+/// `grid-column` (CSS Grid 1 §9.1): the edges of the tracks its lines bound. A line that is
+/// `auto` or lies outside the grid stands for the padding edge. `None` when it names no
+/// line at all, so the grid's padding box is its containing block as usual.
+fn grid_area_rect(
+    t: &crate::box_type::GridTracks,
+    origin: Point,
+    padding: Rect,
+    grid: &ComputedValues,
+    s: &ComputedValues,
+) -> Option<Rect> {
+    let (row_start, row_end, col_start, col_end) = crate::grid::item_lines(grid, s);
+    if col_start.is_none() && col_end.is_none() && row_start.is_none() && row_end.is_none() {
+        return None;
+    }
+    // Line number (1-based, negative from the explicit end) to a 0-based line index.
+    let index = |line: Option<i16>, explicit: usize| -> Option<i64> {
+        let l = i64::from(line?);
+        match l {
+            0 => None,
+            l if l > 0 => Some(l - 1),
+            l => Some(explicit as i64 + 1 + l),
+        }
+    };
+    let axis = |tracks: &[(f32, f32)], explicit: usize, start: Option<i16>, end: Option<i16>, span: usize, pad0: f32, pad1: f32| {
+        let n = tracks.len() as i64;
+        let (mut a, mut b) = (index(start, explicit), index(end, explicit));
+        let span = span.max(1) as i64;
+        match (a, b) {
+            (Some(x), None) if end.is_none() && start.is_some() => b = Some(x + span),
+            (None, Some(y)) if start.is_none() && end.is_some() => a = Some(y - span),
+            _ => {}
+        }
+        let edge_start = |i: Option<i64>| match i {
+            Some(i) if (0..n).contains(&i) => tracks[i as usize].0,
+            Some(i) if i == n && n > 0 => tracks[n as usize - 1].1,
+            _ => pad0,
+        };
+        let edge_end = |i: Option<i64>| match i {
+            Some(i) if (1..=n).contains(&i) => tracks[i as usize - 1].1,
+            Some(0) if n > 0 => tracks[0].0,
+            _ => pad1,
+        };
+        let (x0, x1) = (edge_start(a), edge_end(b));
+        (x0, x1.max(x0))
+    };
+    let (x0, x1) = axis(&t.cols, t.explicit_cols, col_start, col_end, s.grid_col_span, padding.x() - origin.x, padding.x() + padding.width() - origin.x);
+    let (y0, y1) = axis(&t.rows, t.explicit_rows, row_start, row_end, s.grid_row_span, padding.y() - origin.y, padding.y() + padding.height() - origin.y);
+    Some(Rect::new(origin.x + x0, origin.y + y0, x1 - x0, y1 - y0))
 }
 
 /// Lays out an out-of-flow (`position: absolute` or `fixed`) child against the parent's
