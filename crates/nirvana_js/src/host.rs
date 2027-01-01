@@ -106,7 +106,7 @@ macro_rules! eval_cached_prelude {
     ($vm:expr, $src:expr, $name:expr) => {{
         thread_local! {
             static COMPILED: Result<std::rc::Rc<priti12::bytecode::FunctionCode>, String> =
-                priti12::Vm::precompile_script($src, Some($name));
+                priti12::Vm::precompile_builtin_script($src, Some($name));
         }
         let code = COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone));
         match code {

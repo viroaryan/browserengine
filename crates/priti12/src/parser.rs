@@ -42,6 +42,16 @@ pub fn parse_script(src: &str) -> PResult<Program> {
     Parser::new(src, false)?.parse_program()
 }
 
+/// Parses classic script code that is known to be valid (the engine's own built-in
+/// scripts), leaving the bodies of plain functions that are not called at once unparsed:
+/// they are compiled lazily from the source anyway, which parses them then. Early errors
+/// inside such a body are found only when it is compiled, so this is not for page code.
+pub fn parse_script_skipping(src: &str) -> PResult<Program> {
+    let mut p = Parser::new(src, false)?;
+    p.skip_bodies = true;
+    p.parse_program()
+}
+
 /// Parses `eval` code, inheriting strict mode and `new.target` / `super.prop` permissions.
 pub fn parse_eval(src: &str, strict: bool, allow_new_target: bool, allow_super_prop: bool, in_class_field: bool) -> PResult<Program> {
     parse_eval_in(src, strict, allow_new_target, allow_super_prop, false, in_class_field)
@@ -131,6 +141,13 @@ pub struct Parser<'a> {
     /// collects into this shared stack and takes its own run out in one exact-size
     /// allocation at the end, instead of growing a fresh Vec step by step.
     stmt_scratch: Vec<Stmt>,
+    /// Leave the bodies of plain functions unparsed (`parse_script_skipping`).
+    skip_bodies: bool,
+    /// With `skip_bodies`: the token before the current one was `(` or `!`, so a function
+    /// expression here is probably called at once (an IIFE) and is parsed in full.
+    prev_open: bool,
+    /// With `skip_bodies`: the next `function_rest` parses its body in full.
+    no_skip: bool,
     /// The token after `tok`, lexed once and reused: (lexer state before it, token, state after).
     peeked: Option<(usize, Token, LexState)>,
     /// A primary expression already parsed by the arrow cover grammar, consumed by
@@ -179,6 +196,9 @@ impl<'a> Parser<'a> {
                 switch_depth: 0,
             },
             stmt_scratch: Vec::new(),
+            skip_bodies: false,
+            prev_open: false,
+            no_skip: false,
             peeked: None,
             pending_primary: None,
             sub_stmt: false,
@@ -199,6 +219,9 @@ impl<'a> Parser<'a> {
             _ => self.lexer.next_token()?,
         };
         self.prev_end = self.tok.span.end;
+        if self.skip_bodies {
+            self.prev_open = matches!(self.tok.kind, TokenKind::Punct(Punct::LParen | Punct::Bang));
+        }
         Ok(std::mem::replace(&mut self.tok, next))
     }
 
@@ -746,6 +769,72 @@ impl<'a> Parser<'a> {
                 self.stmt_scratch.truncate(mark);
                 Err(e)
             }
+        }
+    }
+
+    /// Reads the tokens of a function body up to its closing `}` without parsing them,
+    /// and returns the identifiers it mentions; the current token is then that `}`.
+    /// Returns `None` (the caller rewinds and parses) for a body that needs its syntax
+    /// tree: one that mentions `eval`, `with` or a `#private` name, since the compiler
+    /// treats those functions specially.
+    fn skip_function_body(&mut self) -> PResult<Option<Vec<Name>>> {
+        // Open braces: true for a template literal's `${`, false for a block or literal.
+        let mut open: Vec<bool> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
+        // Whether a `/` here starts a regular expression rather than dividing.
+        let mut regex_ok = true;
+        loop {
+            match &self.tok.kind {
+                TokenKind::Eof => return Ok(None),
+                TokenKind::PrivateName(_) => return Ok(None),
+                TokenKind::Punct(Punct::RBrace) => match open.pop() {
+                    None => return Ok(Some(names)),
+                    Some(true) => {
+                        let brace = self.tok.clone();
+                        self.tok = self.lexer.rescan_template_continuation(&brace)?;
+                        if matches!(self.tok.kind, TokenKind::Template { tail: false, .. }) {
+                            open.push(true);
+                            regex_ok = true;
+                        } else {
+                            regex_ok = false;
+                        }
+                        self.advance()?;
+                        continue;
+                    }
+                    Some(false) => regex_ok = false,
+                },
+                TokenKind::Punct(Punct::LBrace) => {
+                    open.push(false);
+                    regex_ok = true;
+                }
+                TokenKind::Punct(p @ (Punct::Slash | Punct::SlashEq)) if regex_ok => {
+                    let _ = p;
+                    let slash = self.tok.clone();
+                    self.tok = self.lexer.rescan_regex(&slash)?;
+                    regex_ok = false;
+                }
+                TokenKind::Punct(p) => regex_ok = !matches!(p, Punct::RParen | Punct::RBracket | Punct::PlusPlus | Punct::MinusMinus),
+                TokenKind::Template { tail, .. } => {
+                    if !*tail {
+                        open.push(true);
+                        regex_ok = true;
+                    } else {
+                        regex_ok = false;
+                    }
+                }
+                TokenKind::Ident { name, .. } => {
+                    if name == "eval" || name == "with" {
+                        return Ok(None);
+                    }
+                    regex_ok = matches!(
+                        name.as_str(),
+                        "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"
+                    );
+                    names.push(name.clone());
+                }
+                _ => regex_ok = false,
+            }
+            self.advance()?;
         }
     }
 
@@ -1354,6 +1443,7 @@ impl<'a> Parser<'a> {
     /// Parses `function [*] name? (params) { body }` starting at `function`.
     fn function(&mut self, is_async: bool, is_decl: bool, is_default_export: bool) -> PResult<Function> {
         let start = self.tok.span;
+        let iife_like = !is_decl && self.prev_open;
         self.expect_word("function")?;
         let is_generator = self.eat(Punct::Star)?;
         let name = if self.is(Punct::LParen) && (is_default_export || !is_decl) {
@@ -1380,6 +1470,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             Some(name)
         };
+        self.no_skip = iife_like;
         let mut f = self.function_rest(start, is_async, is_generator, false)?;
         if f.strict && matches!(name.as_deref(), Some("eval" | "arguments")) {
             return Err(self.err(start, "a strict function cannot be named 'eval' or 'arguments'"));
@@ -1439,11 +1530,32 @@ impl<'a> Parser<'a> {
             if (p.ctx.strict || !simple || is_method) && has_duplicate_params(&params) {
                 return Err(p.err(start, "duplicate parameter name"));
             }
-            while !p.is(Punct::RBrace) {
-                if matches!(p.tok.kind, TokenKind::Eof) {
-                    return Err(p.unexpected("expected '}'"));
+            let skip = p.skip_bodies && !std::mem::take(&mut p.no_skip) && !is_method && !is_async && !is_generator;
+            if skip {
+                let cp = p.checkpoint();
+                match p.skip_function_body() {
+                    Ok(Some(names)) => {
+                        p.advance()?;
+                        return Ok(Function {
+                            name: None,
+                            params,
+                            body: FunctionBody::Skipped(names.into_boxed_slice()),
+                            is_async,
+                            is_generator,
+                            is_arrow: false,
+                            strict: p.ctx.strict,
+                            simple_params: simple,
+                            span: p.span_from(start),
+                        });
+                    }
+                    _ => p.rewind(cp),
                 }
-                body.push(p.statement_list_item()?);
+            }
+            let rest = p.statements_until_rbrace()?;
+            if body.is_empty() {
+                body = rest;
+            } else {
+                body.extend(rest);
             }
             p.advance()?;
             let mut param_names = Vec::new();

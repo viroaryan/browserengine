@@ -17,6 +17,33 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 50 (Jan 1 2027): built-in scripts read without their function bodies
+
+- `parser::parse_script_skipping` and `Vm::precompile_builtin_script` (used by
+  nirvana_js's `eval_cached_prelude!`, so every prelude): the bodies of plain
+  `function`s that are not called at once are not parsed; the parser reads their tokens
+  to the closing brace (`Parser::skip_function_body`, which rescans regular expressions
+  and template continuations) and keeps the identifiers they mention
+  (`FunctionBody::Skipped`). Such functions are compiled lazily from the source anyway,
+  which parses them then. The compiler's capture walk counts every mentioned name as
+  mentioned and assigned (`Refs::unparsed`), a superset of what the body does. A
+  function expression after `(` or `!` (probably called at once), methods, arrows,
+  generators and async functions are parsed in full; a body that mentions `eval`, `with`
+  or a `#private` name is parsed in full; a skipped function the compiler has to compile
+  now after all (in a class, say) is parsed there (`parse_function_at`). If the fast
+  parse or its compile fails, the normal full parse runs (set PRITI12_DEBUG_BUILTIN to
+  see such a fallback; none of the current preludes falls back).
+- Early errors inside a skipped body show only when it is compiled, so this is for
+  built-in code only, never page scripts.
+- First realm of a process (the app's start-up warm-up) 499M -> 441M instructions,
+  about 91 -> 80 ms with process start; later realms unchanged. 589 KB of the 688 KB of
+  preludes is skipped, but most of those functions run while the realm is set up, so
+  they are parsed then anyway.
+- Also in this round: statement lists built through a shared stack (`stmt_scratch`) and
+  an FxHash Refs cache (8ae07ef), about 1.5% of parse+compile.
+
+Tests: `tests/round50_builtin_skip_test.rs`.
+
 ## Round 49 (Jan 1 2027): element wrappers built in one step
 
 - New `Vm::new_host_object_with(host_id, proto, template, props)` (priti12, exported with

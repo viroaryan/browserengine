@@ -952,6 +952,23 @@ impl Vm {
         crate::compiler::compile_script_with_source(&program, name, Rc::from(src)).map_err(|e| format!("SyntaxError: {e}"))
     }
 
+    /// [`Self::precompile_script`] for the embedder's own built-in scripts, which are known to
+    /// be valid: the bodies of functions that are not called at once are not parsed until
+    /// they are first called (`parser::parse_script_skipping`), which is most of the
+    /// parsing work of a large prelude. Falls back to a full parse if the fast one fails.
+    pub fn precompile_builtin_script(src: &str, name: Option<&str>) -> Result<Rc<FunctionCode>, String> {
+        let source: Rc<str> = Rc::from(src);
+        let fast = crate::parser::parse_script_skipping(src)
+            .map_err(|e| e.to_string())
+            .and_then(|p| crate::compiler::compile_script_with_source(&p, name, Rc::clone(&source)).map_err(|e| format!("SyntaxError: {e}")));
+        fast.or_else(|e| {
+            if std::env::var_os("PRITI12_DEBUG_BUILTIN").is_some() {
+                eprintln!("builtin fast parse failed for {name:?}: {e}");
+            }
+            Self::precompile_script(src, name)
+        })
+    }
+
     pub(crate) fn eval_v(&mut self, src: &str) -> Result<Val, String> {
         let code = compile_script_cached(src, self.script_name.as_deref())?;
         self.eval_code_v(code)

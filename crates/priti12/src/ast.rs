@@ -164,6 +164,10 @@ pub enum FunctionBody {
     Block(Vec<Stmt>),
     /// An arrow function's expression body.
     Expr(Box<Expr>),
+    /// Not parsed (built-in code read with [`crate::parser::parse_script_skipping`]): the
+    /// function is compiled lazily from its source, which parses the body then. Holds every
+    /// identifier the body mentions, a superset of the outer bindings it can reach.
+    Skipped(Box<[Name]>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

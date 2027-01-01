@@ -1812,6 +1812,18 @@ impl Compiler {
     }
 
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
+        if matches!(func.body, FunctionBody::Skipped(_)) {
+            // A body left unparsed (built-in code) that has to be compiled now after all (a
+            // function called at once, or one in a class or near `eval`): parse it in full.
+            let source = self.source.clone().ok_or_else(|| CompileError { message: "internal: unparsed body without source".into(), line: func.span.line })?;
+            let outer_strict = func.strict || self.fr().strict;
+            let is_decl = self.decl_fn;
+            let full = crate::parser::parse_function_at(&source, func.span, self.module_code, outer_strict, is_decl, is_decl && func.name.is_none())
+                .map_err(|e| CompileError { message: e.to_string(), line: func.span.line })?;
+            // The walk of the unparsed body is of no use for the parsed one.
+            self.refs_cache.borrow_mut().remove(&(func as *const Function as usize));
+            return self.function(&full, name);
+        }
         let is_decl = std::mem::take(&mut self.decl_fn);
         let line = func.span.line;
         let col = func.span.col;
@@ -1839,7 +1851,7 @@ impl Compiler {
 
         let body: &[Stmt] = match &func.body {
             FunctionBody::Block(b) => b,
-            FunctionBody::Expr(_) => &[],
+            FunctionBody::Expr(_) | FunctionBody::Skipped(_) => &[],
         };
         let mut decls: Vec<(String, BindKind)> = Vec::new();
         let mut param_names = Vec::new();
@@ -2072,6 +2084,7 @@ impl Compiler {
                 self.emit(Op::Undefined);
             }
             FunctionBody::Expr(e) => self.expr(e)?,
+            FunctionBody::Skipped(_) => unreachable!("parsed at the top of `function`"),
         }
         self.emit(Op::Return);
         let is_ctor = !func.is_arrow && !func.is_generator && !func.is_async;
@@ -5689,6 +5702,21 @@ impl Refs {
         }
     }
 
+    /// An unparsed body (`FunctionBody::Skipped`): each identifier it mentions counts as
+    /// mentioned and assigned here, and any `arguments` as escaping, which covers
+    /// whatever the body really does with them.
+    fn unparsed(&mut self, names: &[Name]) {
+        for n in names {
+            self.name(n);
+            if !self.assigned.contains(n) {
+                self.assigned.insert(n.clone());
+            }
+            if n == "arguments" {
+                self.arguments_escape = true;
+            }
+        }
+    }
+
     /// `f`'s parameters and body, walked as the function's own code (depth 0).
     fn own(&mut self, f: &Function) {
         for p in &f.params {
@@ -5700,6 +5728,7 @@ impl Refs {
         match &f.body {
             FunctionBody::Block(b) => self.stmts(b),
             FunctionBody::Expr(e) => self.expr(e),
+            FunctionBody::Skipped(names) => self.unparsed(names),
         }
     }
 
@@ -5783,6 +5812,7 @@ impl Refs {
         match &f.body {
             FunctionBody::Block(b) => self.stmts(b),
             FunctionBody::Expr(e) => self.expr(e),
+            FunctionBody::Skipped(names) => self.unparsed(names),
         }
         self.depth -= 1;
     }
