@@ -193,47 +193,103 @@ object PageDialogs {
         f.dialog.show()
     }
 
-    fun showAddShortcut(
+    /**
+     * Add to start page as a sheet: a live preview tile of the shortcut (its logo and name as
+     * typed), rounded Name and Web address fields, and a gradient Add button.
+     */
+    fun showAddShortcutSheet(
         activity: Activity,
+        palette: BrowserPalette,
         prefillTitle: String = "",
         prefillUrl: String = "",
         onAdd: (title: String, normalizedUrl: String) -> Unit
     ) {
-        val layout = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(activity, 24), Ui.dp(activity, 4), Ui.dp(activity, 24), 0)
-        }
-        val etTitle = EditText(activity).apply {
-            hint = "Name"
-            setText(prefillTitle)
-            setSingleLine()
-            Type.apply(this, TextRole.BODY)
-        }
-        val etUrl = EditText(activity).apply {
-            hint = "Web address"
-            setText(prefillUrl)
-            setSingleLine()
-            inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
-            Type.apply(this, TextRole.BODY)
-        }
-        layout.addView(etTitle)
-        layout.addView(etUrl)
+        val p = palette
+        fun dp(v: Int) = Ui.dp(activity, v)
+        val f = BrowserListsSheet.frame(activity, p, "Add to start page")
+        fun normalize(raw: String) = raw.trim().let { if (it.isEmpty() || it.contains("://")) it else "https://$it" }
 
-        AlertDialog.Builder(activity)
-            .setTitle("Add to start page")
-            .setView(layout)
-            .setPositiveButton("Add") { _, _ ->
-                val rawUrl = etUrl.text.toString().trim()
-                if (rawUrl.isEmpty()) {
-                    Toast.makeText(activity, "Enter a web address", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+        val tileIcon = ImageView(activity).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
+        }
+        val tileLabel = Ui.text(activity, TextRole.CAPTION, p.primaryText, "", 1).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+        val preview = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(4), 0, dp(14))
+            addView(android.widget.FrameLayout(activity).apply {
+                background = Ui.rounded(p.surfaceBg, dp(20).toFloat(), p.borderColor, maxOf(1, Ui.dp(activity, 0.7f)))
+                elevation = dp(3).toFloat()
+                Ui.tintShadow(this, p)
+                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                addView(tileIcon)
+            })
+            addView(tileLabel, LinearLayout.LayoutParams(dp(120), android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        f.body.addView(preview)
+
+        fun field(hint: String, value: String, uri: Boolean): EditText = EditText(activity).apply {
+            this.hint = hint
+            setText(value)
+            setSingleLine()
+            if (uri) inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
+            Type.apply(this, TextRole.BODY)
+            setTextColor(p.primaryText)
+            setHintTextColor(p.secondaryText)
+            background = Ui.rounded(p.controlBg, dp(16).toFloat())
+            setPadding(dp(16), 0, dp(16), 0)
+            layoutParams = LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                setMargins(dp(16), 0, dp(16), dp(10))
+            }
+        }
+        val etTitle = field("Name", prefillTitle, uri = false)
+        val etUrl = field("Web address", prefillUrl, uri = true)
+        f.body.addView(etTitle)
+        f.body.addView(etUrl)
+
+        fun refreshPreview() {
+            val url = normalize(etUrl.text.toString())
+            val host = SiteIcons.hostOf(url)
+            tileLabel.text = etTitle.text.toString().trim().ifEmpty { host ?: "Shortcut" }
+            if (host != null) {
+                SiteIcons.bind(tileIcon, url, null, tileLabel.text.toString(), p, fetch = false)
+            } else {
+                tileIcon.setImageResource(R.drawable.ic_globe)
+                tileIcon.setColorFilter(p.secondaryText)
+            }
+        }
+        val watcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = refreshPreview()
+        }
+        etTitle.addTextChangedListener(watcher)
+        etUrl.addTextChangedListener(watcher)
+        refreshPreview()
+
+        val radius = dp(26).toFloat()
+        f.body.addView(Ui.text(activity, TextRole.BODY_STRONG, p.onAccent, "Add").apply {
+            gravity = Gravity.CENTER
+            background = Ui.ripple(p, Ui.accentGradient(p, radius), radius)
+            layoutParams = LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                setMargins(dp(16), dp(6), dp(16), dp(8))
+            }
+            isClickable = true
+            setOnClickListener {
+                val finalUrl = normalize(etUrl.text.toString())
+                if (finalUrl.isEmpty()) {
+                    etUrl.error = "Enter a web address"
+                    return@setOnClickListener
                 }
-                val finalUrl = if (rawUrl.contains("://")) rawUrl else "https://$rawUrl"
                 val finalTitle = etTitle.text.toString().trim().ifEmpty { SiteIcons.hostOf(finalUrl) ?: finalUrl }
+                f.dialog.dismiss()
                 onAdd(finalTitle, finalUrl)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        })
+        f.dialog.show()
     }
 
     fun showClearDataConfirm(activity: Activity, onConfirm: () -> Unit) {

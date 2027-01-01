@@ -1636,7 +1636,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAddShortcutDialog(prefillTitle: String = "", prefillUrl: String = "") {
-        PageDialogs.showAddShortcut(this, prefillTitle, prefillUrl) { title, finalUrl ->
+        PageDialogs.showAddShortcutSheet(this, currentPalette(), prefillTitle, prefillUrl) { title, finalUrl ->
             val key = storage.inferIconKey(finalUrl)
             val colorHex = HomeController.inferShortcutColorHex(finalUrl, storage)
             val list = storage.getShortcuts().toMutableList()
