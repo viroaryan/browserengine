@@ -39,22 +39,29 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     });
     // A definite height in percent of a definite containing block (CSS Flexbox §9.8 /
     // CSS Sizing §5.1), already resolved by block layout, counts as explicit too.
+    // `height` and `min-height` name the border box under `box-sizing: border-box`.
+    let v_chrome = lbox.dimensions.padding.top
+        + lbox.dimensions.padding.bottom
+        + lbox.dimensions.border.top
+        + lbox.dimensions.border.bottom;
+    let to_content_h = |h: f32| if style.box_sizing_border_box { (h - v_chrome).max(0.0) } else { h.max(0.0) };
     let explicit_container_h = if let Some(h) = forced_inner_h.or(lbox.percent_base_height) { h } else { match style.height {
-        Length::Px(h) => {
-            if style.box_sizing_border_box {
-                let v_chrome = lbox.dimensions.padding.top
-                    + lbox.dimensions.padding.bottom
-                    + lbox.dimensions.border.top
-                    + lbox.dimensions.border.bottom;
-                (h - v_chrome).max(0.0)
-            } else {
-                h.max(0.0)
+        Length::Px(h) => to_content_h(h),
+        _ => {
+            // A settings row with `min-height: 52px; padding: 12px` under border-box is
+            // 52px tall, not 76px.
+            let min_h = match style.min_height {
+                Length::Px(mh) => to_content_h(mh),
+                _ => 0.0,
+            };
+            // CSS Sizing 4 §5.1: with `height: auto`, `aspect-ratio` gives the box a height
+            // from its width. Like `min-height`, content can still make it taller, but its
+            // items align inside that height (a banner's centred or bottom-aligned text).
+            match lbox.aspect_ratio_content_height(style.aspect_ratio, style.box_sizing_border_box) {
+                Some(ratio_h) if matches!(style.height, Length::Auto) => min_h.max(ratio_h),
+                _ => min_h,
             }
         }
-        _ => match style.min_height {
-            Length::Px(mh) => mh.max(0.0),
-            _ => 0.0,
-        },
     } };
     // A percentage row-gap needs a definite height; otherwise it is zero.
     let row_gap = style.row_gap_pct.map_or(style.row_gap, |p| p / 100.0 * explicit_container_h);

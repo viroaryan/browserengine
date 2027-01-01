@@ -3170,7 +3170,11 @@ fn apply_declaration(
                     computed.background_color = parent_style.map(|p| p.background_color).unwrap_or(Rgba::new(0, 0, 0, 0));
                 }
                 "currentcolor" => computed.background_color = computed.color,
-                _ => {}
+                other => {
+                    if let Some(c) = scheme_system_color(other, computed.color_scheme_dark) {
+                        computed.background_color = c;
+                    }
+                }
             },
             _ => {}
         },
@@ -5445,6 +5449,24 @@ pub fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
         _ => return None,
     };
     Some(if rtl { end } else { start })
+}
+
+/// Chromium's values for the system colours that follow `color-scheme` (CSS Color 4
+/// §6.2). Without them `dialog { background-color: Canvas }` from the UA sheet, and any
+/// page that uses `Canvas` or `ButtonFace`, got a transparent background.
+fn scheme_system_color(lower: &str, dark: bool) -> Option<Rgba> {
+    let (light, dark_c) = match lower {
+        "canvas" | "field" => ((255, 255, 255), (0x12, 0x12, 0x12)),
+        "canvastext" | "fieldtext" | "buttontext" => ((0, 0, 0), (255, 255, 255)),
+        "buttonface" => ((0xef, 0xef, 0xef), (0x6b, 0x6b, 0x6b)),
+        "buttonborder" => ((0x76, 0x76, 0x76), (0x85, 0x85, 0x85)),
+        "linktext" => ((0, 0, 0xee), (0x9e, 0x9e, 0xff)),
+        "visitedtext" => ((0x55, 0x1a, 0x8b), (0xd0, 0xad, 0xf0)),
+        "activetext" => ((0xee, 0, 0), (0xff, 0x9e, 0x9e)),
+        _ => return None,
+    };
+    let (r, g, b) = if dark { dark_c } else { light };
+    Some(Rgba::new(r, g, b, 255))
 }
 
 #[cfg(test)]

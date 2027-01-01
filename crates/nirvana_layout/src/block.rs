@@ -893,11 +893,19 @@ impl LayoutBox {
                 _ => None,
             }
         };
-        let min_h = resolve_h(&style.min_height).unwrap_or(0.0).max(0.0);
         let v_chrome = self.dimensions.padding.top
             + self.dimensions.padding.bottom
             + self.dimensions.border.top
             + self.dimensions.border.bottom;
+        // Under `box-sizing: border-box`, `min-height` (like `height` and `max-height`)
+        // sizes the border box: `min-height: 100vh; padding: 40px` fills the screen once.
+        let min_h = resolve_h(&style.min_height).map_or(0.0, |h| {
+            if style.box_sizing_border_box {
+                (h - v_chrome).max(0.0)
+            } else {
+                h.max(0.0)
+            }
+        });
         let max_h = resolve_h(&style.max_height).map(|h| {
             if style.box_sizing_border_box {
                 (h - v_chrome).max(0.0)
@@ -999,8 +1007,9 @@ impl LayoutBox {
                         None => children_h,
                     };
                     let mut auto_h = content_h.max(min_h).max(0.0);
-                    if style.aspect_ratio > 0.0 && self.dimensions.content.size.width > 0.0 {
-                        let ratio_h = self.dimensions.content.size.width / style.aspect_ratio;
+                    if let Some(ratio_h) =
+                        self.aspect_ratio_content_height(style.aspect_ratio, style.box_sizing_border_box)
+                    {
                         auto_h = auto_h.max(ratio_h);
                     }
                     auto_h

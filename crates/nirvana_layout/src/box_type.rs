@@ -187,6 +187,23 @@ impl LayoutBox {
         self.intrinsic_size.is_some()
     }
 
+    /// Content height that a non-replaced box's `aspect-ratio` gives it from its used
+    /// content width. The ratio applies to the box `box-sizing` names (CSS Sizing 4
+    /// §5.1), so with `border-box` padding and border count on both sides.
+    pub fn aspect_ratio_content_height(&self, ratio: f32, border_box: bool) -> Option<f32> {
+        let w = self.dimensions.content.size.width;
+        if !(ratio > 0.0 && ratio.is_finite() && w > 0.0) {
+            return None;
+        }
+        if !border_box {
+            return Some(w / ratio);
+        }
+        let d = &self.dimensions;
+        let h_chrome = d.padding.left + d.padding.right + d.border.left + d.border.right;
+        let v_chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        Some(((w + h_chrome) / ratio - v_chrome).max(0.0))
+    }
+
     /// The natural width / height ratio of a replaced box, if it has one.
     pub fn natural_ratio(&self) -> Option<f32> {
         match self.intrinsic_size {

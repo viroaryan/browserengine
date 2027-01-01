@@ -676,15 +676,52 @@ fn build_box(
         // W3C CSS Flexbox §4 & CSS Grid §4: direct children of flex/grid containers are
         // blockified flex/grid items (never wrapped in AnonymousBlock), and whitespace-only
         // text runs between items do not generate flex/grid items.
-        raw_children
-            .into_iter()
-            .filter(|c| {
-                !(c.children.is_empty()
+        let items = raw_children.into_iter().filter(|c| {
+            !(c.children.is_empty()
+                && !c.is_replaced()
+                && !matches!(c.box_type, BoxType::PseudoElement { .. })
+                && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()))
+        });
+        if display_mode.is_grid() {
+            // CSS Grid §6.1: each run of text directly inside a grid container is wrapped
+            // in an anonymous grid item. Laid out bare, a text run took default sizes, so
+            // the "+" of a `display: grid; place-items: center` button sat off-centre.
+            // The anonymous item inherits from the container (CSS 2.1 §9.2.1.1), so the
+            // text keeps the container's font, colour and alignment.
+            let anon_style = style_tree.get_style(node_id).map(|parent| {
+                let mut st = nirvana_style::values::ComputedValues::default();
+                nirvana_style::properties::inherit_from_parent(&mut st, parent);
+                st.display = Display::Block;
+                st
+            });
+            let mut wrapped: Vec<LayoutBox> = Vec::new();
+            for c in items {
+                let is_text_run = matches!(c.box_type, BoxType::InlineNode(_))
+                    && c.children.is_empty()
                     && !c.is_replaced()
-                    && !matches!(c.box_type, BoxType::PseudoElement { .. })
-                    && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()))
-            })
-            .collect()
+                    && c.text_content.is_some()
+                    && !c.is_line_break;
+                if is_text_run {
+                    if let Some(last) = wrapped.last_mut()
+                        && last.box_type == BoxType::AnonymousBlock
+                        && last.display_mode == Display::Block
+                    {
+                        last.children.push(c);
+                        continue;
+                    }
+                    let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
+                    anon.display_mode = Display::Block;
+                    anon.pseudo_style = anon_style.clone().map(Box::new);
+                    anon.children.push(c);
+                    wrapped.push(anon);
+                } else {
+                    wrapped.push(c);
+                }
+            }
+            wrapped
+        } else {
+            items.collect()
+        }
     } else if is_table_container || display_mode == Display::TableRow {
         // CSS 2.1 §17.2.1: what a table, row group or row holds that is not its own kind of
         // child gets anonymous rows and cells around it.

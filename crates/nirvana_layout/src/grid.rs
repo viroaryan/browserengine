@@ -431,8 +431,10 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         // no auto margins fills its area in that axis. An item with a natural aspect
         // ratio (an image) is sized like a block instead.
         let no_ratio = lbox.children[idx].natural_ratio().is_none() && lbox.children[idx].forced_width.is_none();
+        let own_ratio = p.cs.aspect_ratio > 0.0;
         let stretch_w = (matches!(item_justify, AlignSelf::Stretch)
             && no_ratio
+            && !own_ratio
             && p.cs.width == Length::Auto
             && p.cs.margin_left != Length::Auto
             && p.cs.margin_right != Length::Auto
@@ -440,6 +442,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         .then(|| (area_w - ml - mr).max(0.0));
         let stretch_h = (matches!(item_align, AlignSelf::Stretch)
             && no_ratio
+            && !own_ratio
             && lbox.children[idx].forced_height.is_none()
             && p.cs.height == Length::Auto
             && p.cs.margin_top != Length::Auto

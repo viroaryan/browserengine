@@ -1448,6 +1448,12 @@ impl CssParser {
                     _ => None,
                 }) {
                     push("background-color", PropertyValue::Keyword(var_kw), decls);
+                } else if let Some(sys) = values.iter().find_map(|v| match v {
+                    PropertyValue::Keyword(k) if is_scheme_system_color(k) => Some(k.clone()),
+                    _ => None,
+                }) {
+                    // `background: Canvas`: resolved against the element's colour scheme.
+                    push("background-color", PropertyValue::Keyword(sys), decls);
                 } else if values.iter().any(|v| {
                     matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inherit"))
                 }) {
@@ -4371,6 +4377,14 @@ fn system_color(lower: &str) -> Option<Rgba> {
         "accentcolortext" => Rgba::new(255, 255, 255, 255),
         _ => return None,
     })
+}
+
+/// System colours whose value follows `color-scheme` (CSS Color 4 §6.2): they stay
+/// keywords in a declaration and the style system resolves them per element.
+pub fn is_scheme_system_color(name: &str) -> bool {
+    ["canvas", "canvastext", "field", "fieldtext", "buttonface", "buttontext", "buttonborder", "linktext", "visitedtext", "activetext"]
+        .iter()
+        .any(|c| name.eq_ignore_ascii_case(c))
 }
 
 fn parse_named_color(name: &str) -> Option<Rgba> {

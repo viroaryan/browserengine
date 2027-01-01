@@ -355,6 +355,28 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   broken border and no box background, and the row's height ignored its padding.
   Children of a flex or grid container now compute inline to block, inline-flex to flex
   and inline-grid to grid (CSS Display 3 §2.7). `flex_item_blockify_test.rs`.
+- `aspect-ratio` on non-replaced boxes: a flex container sized by its ratio aligned its
+  items inside its content height only (flex.rs now folds the ratio height into the
+  same "min height" path, so content can still grow it), and block and flex layout took
+  the ratio from the content box even with `box-sizing: border-box` (a padded 9:16 card
+  came out 14px short). `LayoutBox::aspect_ratio_content_height`. A grid item with its
+  own `aspect-ratio` is not stretched. `aspect_ratio_box_test.rs`.
+- `min-height` under `box-sizing: border-box` was taken as the content height in block
+  and flex layout, so padding was added on top (a 52px settings row was 76px, a
+  `min-height: 100vh` hero with padding was taller than the screen). Both now subtract
+  padding and border, as `height` and `max-height` already did.
+  `border_box_min_height_test.rs`.
+- `background-color: Canvas` (and `ButtonFace`, `Field`, the other colour-scheme system
+  colours) was dropped, so every `<dialog>` (UA sheet) had no background.
+  `compute.rs` `scheme_system_color`; `parser.rs` passes them through the `background`
+  shorthand. `nirvana_style/tests/system_color_background_test.rs`.
+- Bare text directly in a grid container is now wrapped in an anonymous grid item that
+  inherits from the container (CSS Grid §6.1, `tree_builder.rs`); laid out bare it took
+  default sizes, so the "+" of a `place-items: center` floating button sat low and to
+  the right. `grid_text_item_test.rs`.
+- A horizontal carousel without `overflow` set is pulled back inside the screen by the
+  mobile viewport pass (`mobile_viewport.rs` shifts boxes that pass the right edge), so
+  its items stack; with `overflow-x: auto`, as real carousels use, it lays out right.
 - Seen, not fixed: the disc bullet ("•" from the fallback font) is small and sits a
   little high next to the text; in-flow table-internal displays inside a flex container
   are not blockified; a `display: contents` wrapper inside a flex container doesn't pass
