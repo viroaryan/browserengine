@@ -910,6 +910,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnTabs.setOnClickListener { showTabsSheet() }
+        btnTabs.setOnLongClickListener {
+            btnTabs.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            showTabQuickActions()
+            true
+        }
         btnMenu.setOnClickListener { showOverflowSheet() }
         layoutShield.setOnClickListener { showShieldDialog() }
         cardShieldStatus.setOnClickListener { showShieldDialog() }
@@ -2331,6 +2336,27 @@ class MainActivity : AppCompatActivity() {
             .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
         val title = currentTab().let { if (it.isOnHome) (if (it.isIncognito) "Private tab" else "New tab") else it.title.ifBlank { SiteIcons.hostOf(it.url) ?: it.url } }
         notice("Tab ${side.indexOf(target) + 1} of ${side.size}: $title")
+    }
+
+    /** Long-press on the tab counter: new tab, new private tab, close this tab, reopen. */
+    private fun showTabQuickActions() {
+        val pal = currentPalette()
+        val f = BrowserListsSheet.frame(this, pal, if (tabs.size == 1) "1 tab open" else "${tabs.size} tabs open")
+        fun row(icon: Int, title: String, well: Int, color: Int = pal.primaryText, run: () -> Unit) {
+            val r = Ui.row(this, pal, icon, title, titleColor = color, iconWell = well) {
+                f.dialog.dismiss()
+                run()
+            }
+            r.setPadding(Ui.dp(this, 20), r.paddingTop, Ui.dp(this, 20), r.paddingBottom)
+            f.body.addView(r)
+        }
+        row(R.drawable.ic_add, "New tab", Ui.Wells.INDIGO) { createNewTab(false) }
+        row(R.drawable.ic_incognito, getString(R.string.new_private_tab), Ui.Wells.VIOLET) { createNewTab(true) }
+        closedTabs.firstOrNull()?.let { c ->
+            row(R.drawable.ic_undo, "Reopen ${c.title.ifBlank { SiteIcons.hostOf(c.url) ?: "closed tab" }}", Ui.Wells.ORANGE) { reopenClosedTab() }
+        }
+        row(R.drawable.ic_close, "Close this tab", Ui.Wells.RED, pal.dangerColor) { closeActiveTab() }
+        f.dialog.show()
     }
 
     private fun closeActiveTab() {

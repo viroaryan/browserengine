@@ -108,6 +108,17 @@ tap() {
     return 1
 }
 
+long_press() {
+    local xy
+    if xy=$(dump | find_node "$1" "$2"); then
+        adb shell input swipe $xy $xy 900
+        log "long-press $1=$2 at $xy"
+        return 0
+    fi
+    log "MISSING $1=$2"
+    return 1
+}
+
 # Like tap, but scrolls the screen down a little between tries, for rows below the fold.
 tap_scrolling() {
     for _ in 1 2 3 4 5; do
@@ -199,6 +210,9 @@ tap id btnMenu && sleep 2 && tap text "Downloads" && shot 05b_downloads 2 && bac
 # Swipe along the bottom bar: back to the previous tab (the Wikipedia page opened a second one,
 # or nothing happens at the end).
 adb shell input swipe 800 2229 250 2229 250 && shot 05c_bar_swipe 1
+
+# Long-press the tab counter: the quick tab actions.
+long_press id btnTabs && shot 05d_tab_quick_actions 2 && back
 
 # 5. Tab switcher.
 tap id btnTabs && shot 06_tabs 2 && back
