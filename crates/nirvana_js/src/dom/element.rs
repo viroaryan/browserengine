@@ -160,6 +160,14 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
     }
 
     let tag = handle.dom.borrow().tag_name(node_id).map(str::to_string);
+    // A parsed `<template>`'s children are its contents, not children that scripts walk
+    // (`firstElementChild`, `childNodes`): they move into its content fragment as soon
+    // as scripts can reach the template, so a framework walking the page (Alpine, Vue's
+    // in-DOM templates) doesn't set up the template's inner elements as live ones. A
+    // declarative shadow root template keeps its children for the renderer.
+    if tag.as_deref() == Some("template") && handle.dom.borrow().declarative_shadow_mode(node_id).is_none() {
+        crate::dom::helpers::ensure_template_content(&mut handle.dom.borrow_mut(), &mut handle.template_contents.borrow_mut(), node_id);
+    }
     crate::dom::extras::assign_prototype(vm, element, kind, tag.as_deref());
     Ok(element)
 }

@@ -133,18 +133,7 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     let h = handle.clone();
     let tpl_content = host_fn(vm, "__nirvanaTemplateContent", 1, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
-        if let Some(&frag_id) = h.template_contents.borrow().get(&id) {
-            return wrap(vm, &h, Some(frag_id));
-        }
-        let frag_id = {
-            let mut dom = h.dom.borrow_mut();
-            let frag = dom.create_element("__fragment__");
-            for child in dom.children(id) {
-                let _ = dom.append_child(frag, child);
-            }
-            frag
-        };
-        h.template_contents.borrow_mut().insert(id, frag_id);
+        let frag_id = crate::dom::helpers::ensure_template_content(&mut h.dom.borrow_mut(), &mut h.template_contents.borrow_mut(), id);
         wrap(vm, &h, Some(frag_id))
     });
     global_set(vm, "__nirvanaTemplateContent", Value::Object(tpl_content));

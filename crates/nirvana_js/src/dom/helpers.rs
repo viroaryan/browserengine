@@ -171,6 +171,21 @@ pub fn set_inner_html(dom: &mut DomTree, node_id: NodeId, html: &str) {
     set_inner_html_target(dom, node_id, node_id, html);
 }
 
+/// The fragment holding a `<template>`'s contents (HTMLTemplateElement.content), made
+/// the first time it is needed by moving the parsed children into it: a template has no
+/// children of its own as scripts see it.
+pub(crate) fn ensure_template_content(dom: &mut DomTree, template_contents: &mut HashMap<NodeId, NodeId>, id: NodeId) -> NodeId {
+    if let Some(&frag_id) = template_contents.get(&id) {
+        return frag_id;
+    }
+    let frag = dom.create_element("__fragment__");
+    for child in dom.children(id) {
+        let _ = dom.append_child(frag, child);
+    }
+    template_contents.insert(id, frag);
+    frag
+}
+
 pub(crate) fn set_inner_html_with_templates(
     dom: &mut DomTree,
     template_contents: &mut HashMap<NodeId, NodeId>,

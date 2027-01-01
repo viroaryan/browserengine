@@ -17,6 +17,26 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 54 (Jan 1 2027): framework pages; template contents
+
+- New test pages (built from npm with esbuild in /home/user/realjs/build, copies in
+  /mnt/project-files/screenshots/js-engine/round54-pages): Alpine, Lit (shadow DOM,
+  slots), Svelte 5 (runes, bind, each, if), React server HTML + hydrateRoot (the
+  Next.js pattern), Tailwind v4 in-browser build, IntersectionObserver lazy images and
+  infinite scroll, ResizeObserver, fetch/Response streams, blob fetch, Web Worker.
+  All pass (`STATUS OK` in js_errors_probe output).
+- Fixed: a parsed `<template>`'s children stayed the template's own children until
+  `.content` was first read, so Alpine's x-for walked into them and set up the inner
+  elements without their loop scope ("Alpine Expression Error: t is not defined").
+  `create_element_object` now moves them into the content fragment when the template
+  is first wrapped (`helpers::ensure_template_content`, shared with
+  `__nirvanaTemplateContent`); templates with a declarative shadow root mode keep
+  theirs for the renderer.
+- Seen, not changed: Lit falls back to a `<style>` in the shadow root (no
+  `adoptedStyleSheets`), which renders the same.
+
+Tests: `nirvana_js/tests/template_content_test.rs`.
+
 ## Round 53 (Jan 1 2027): one pass to move the natives onto Node.prototype
 
 - dom_prelude.js `__nirvanaAdoptNatives` (once per realm): the wrapper prototypes' own
