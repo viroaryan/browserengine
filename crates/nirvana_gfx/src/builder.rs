@@ -1491,6 +1491,8 @@ fn paint_box_self(
     if let Some(id) = layout_box.node_id()
         && dom.node_type(id) == Some(NodeType::Element)
         && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("svg"))
+        // `content-visibility: hidden` skips the contents: they are not drawn.
+        && style.is_none_or(|s| s.content_visibility != nirvana_style::values::ContentVisibility::Hidden)
     {
         let rect = layout_box.dimensions.content;
         let current_color = style.map(|s| s.color).unwrap_or_else(|| Rgba::new(0, 0, 0, 255));
@@ -1517,11 +1519,28 @@ fn paint_box_self(
             } else {
                 None
             };
+            let mut decls = s.svg_decls.clone();
+            // The text inside takes the page's font: the outer `<svg>` passes on what it
+            // inherits, and an element inside passes on what page CSS changed on it.
+            let parent = dom.parent(nid).and_then(|p| style_tree.get_style(p));
+            let changed = |same: bool| nid == id || !same;
+            if changed(parent.is_some_and(|p| (p.font_size - s.font_size).abs() < 0.01)) {
+                decls.push(("font-size".to_string(), format!("{}px", s.font_size)));
+            }
+            if changed(parent.is_some_and(|p| p.font_family == s.font_family)) {
+                decls.push(("font-family".to_string(), s.font_family.join(",")));
+            }
+            if changed(parent.is_some_and(|p| p.font_weight == s.font_weight)) {
+                decls.push(("font-weight".to_string(), s.font_weight.to_string()));
+            }
+            if changed(parent.is_some_and(|p| p.font_style_italic == s.font_style_italic)) {
+                decls.push(("font-style".to_string(), if s.font_style_italic { "italic" } else { "normal" }.to_string()));
+            }
             crate::svg::SvgCssProps {
                 ops,
                 origin: s.transform_origin_set.then_some(s.transform_origin),
                 transform_box: s.transform_box,
-                decls: s.svg_decls.clone(),
+                decls,
             }
         };
         if let Some(img) =

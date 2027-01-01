@@ -133,39 +133,6 @@ impl ttf_parser::OutlineBuilder for PathSink {
 }
 
 impl Font {
-    /// The outline of `text` shaped by this face at `px`, as one path with its baseline
-    /// at y = 0 and its pen starting at x = 0, plus the run's advance width. Used for SVG
-    /// `<text>`, which is filled and stroked like any other shape. `None` for the path
-    /// when no glyph has an outline (spaces only, or a face without outlines).
-    pub fn text_outline(&self, text: &str, px: f32) -> (Option<tiny_skia::Path>, f32) {
-        let scale = px / self.units_per_em().max(1.0);
-        let Some(face) = self.varied_face() else { return (None, 0.0) };
-        let glyphs = self.shaped_glyphs(text, false);
-        let mut sink = PathSink { pb: tiny_skia::PathBuilder::new(), scale, dx: 0.0, dy: 0.0 };
-        let mut pen = 0.0f32;
-        match glyphs {
-            Some(glyphs) => {
-                for g in glyphs.iter() {
-                    sink.dx = pen + g.x_offset as f32 * scale;
-                    sink.dy = -(g.y_offset as f32) * scale;
-                    face.outline_glyph(ttf_parser::GlyphId(g.glyph_id), &mut sink);
-                    pen += g.x_advance as f32 * scale;
-                }
-            }
-            None => {
-                for ch in text.chars() {
-                    let Some(gid) = face.glyph_index(ch) else { continue };
-                    sink.dx = pen;
-                    face.outline_glyph(gid, &mut sink);
-                    pen += face.glyph_hor_advance(gid).map_or(0.0, |a| a as f32 * scale);
-                }
-            }
-        }
-        (sink.pb.finish(), pen)
-    }
-}
-
-impl Font {
     /// Outlines `glyph_id` at this instance's variation coordinates and fills it with
     /// anti-aliasing. Placement follows the glyph rasterizer's convention (`ymin` = bitmap bottom,
     /// positive up from the baseline).

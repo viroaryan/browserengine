@@ -369,7 +369,9 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let stretch_rows = !(style.align_content_center
         || style.align_content_end
         || style.align_content_space_between
-        || style.align_content_space_around);
+        || style.align_content_space_around
+        || style.align_content_space_evenly
+        || style.align_content_start);
     let explicit_h = resolve_optional_length(&style.height, container_w);
     let row_heights = solve_tracks(
         &row_defs,
@@ -390,7 +392,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         style.align_content_end,
         style.align_content_space_between,
         style.align_content_space_around,
-        false,
+        style.align_content_space_evenly,
     );
 
     // Position and align each grid item into its final `(x, y, width, height)` cell.

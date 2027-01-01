@@ -2584,6 +2584,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.align_content_start != new.align_content_start
         || old.align_content_space_between != new.align_content_space_between
         || old.align_content_space_around != new.align_content_space_around
+        || old.align_content_space_evenly != new.align_content_space_evenly
         || old.align_self != new.align_self
         || old.justify_self != new.justify_self
         || f32_ne(old.gap, new.gap)

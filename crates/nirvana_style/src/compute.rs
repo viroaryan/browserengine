@@ -4563,7 +4563,9 @@ struct NamedGridPlacement {
 }
 
 /// SVG presentation properties the SVG renderer reads from the page's CSS.
-const SVG_PRESENTATION_PROPS: [&str; 15] = [
+const SVG_PRESENTATION_PROPS: [&str; 17] = [
+    "text-anchor",
+    "dominant-baseline",
     "stroke-width",
     "stroke-linecap",
     "stroke-linejoin",
@@ -5371,7 +5373,8 @@ fn set_align_content(computed: &mut ComputedValues, low: &str) {
     computed.align_content_start =
         low == "flex-start" || low == "start" || low.ends_with("baseline");
     computed.align_content_space_between = low == "space-between";
-    computed.align_content_space_around = low == "space-around" || low == "space-evenly";
+    computed.align_content_space_around = low == "space-around";
+    computed.align_content_space_evenly = low == "space-evenly";
 }
 
 /// Parses a CSS colour written as text (used inside `filter: drop-shadow(...)`).

@@ -32,7 +32,7 @@ macro_rules! css_wide_fields {
 
 css_wide_fields! {
     "align-content" => [align_content_center, align_content_end, align_content_start,
-                        align_content_space_between, align_content_space_around],
+                        align_content_space_between, align_content_space_around, align_content_space_evenly],
     "align-items" | "-webkit-box-align" | "box-align" =>
         [align_center, align_end, align_start, align_items_baseline, align_items_safe],
     "justify-content" => [justify_center, justify_end, justify_space_between,
@@ -43,7 +43,7 @@ css_wide_fields! {
     "place-items" => [align_center, align_end, align_start, align_items_baseline,
                       justify_items_center, justify_items_end],
     "place-content" => [align_content_center, align_content_end, align_content_start,
-                        align_content_space_between, align_content_space_around,
+                        align_content_space_between, align_content_space_around, align_content_space_evenly,
                         justify_center, justify_end, justify_space_between,
                         justify_space_around, justify_space_evenly],
     "flex-direction" => [flex_direction_column, flex_reverse],

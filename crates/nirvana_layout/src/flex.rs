@@ -418,6 +418,8 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 (0.0, free / (n - 1.0))
             } else if style.align_content_space_around {
                 (free / n * 0.5, free / n)
+            } else if style.align_content_space_evenly {
+                (free / (n + 1.0), free / (n + 1.0))
             } else {
                 (0.0, 0.0)
             };
@@ -915,6 +917,8 @@ fn wrap_column_lines(
         (0.0, if n_lines > 1 { free_cross / (nl - 1.0) } else { 0.0 }, 0.0)
     } else if style.align_content_space_around {
         (free_cross / nl * 0.5, free_cross / nl, 0.0)
+    } else if style.align_content_space_evenly {
+        (free_cross / (nl + 1.0), free_cross / (nl + 1.0), 0.0)
     } else if style.align_content_start {
         (0.0, 0.0, 0.0)
     } else {

@@ -876,6 +876,7 @@ pub struct ComputedValues {
     pub align_content_start: bool,
     pub align_content_space_between: bool,
     pub align_content_space_around: bool,
+    pub align_content_space_evenly: bool,
     /// `justify-items` (grid only; flexbox ignores it).
     pub justify_items_center: bool,
     pub justify_items_end: bool,
@@ -1399,6 +1400,7 @@ impl Default for ComputedValues {
             align_content_start: false,
             align_content_space_between: false,
             align_content_space_around: false,
+            align_content_space_evenly: false,
             justify_items_center: false,
             justify_items_end: false,
             align_end: false,

@@ -568,13 +568,45 @@ struct SvgPaintState {
     dash: Vec<f32>,
     dash_offset: f32,
     miter_limit: f32,
-    /// Inherited text properties for `<text>`.
-    font_size: f32,
-    font_family: Vec<String>,
-    font_weight: u16,
+    /// Text properties, inherited down the tree like the paints.
+    font: SvgFont,
+}
+
+/// The inherited text properties of an SVG element.
+#[derive(Debug, Clone, PartialEq)]
+struct SvgFont {
+    size: f32,
+    families: Rc<[String]>,
+    weight: u16,
     italic: bool,
+    letter_spacing: f32,
     /// `text-anchor`: 0 start, 1 middle, 2 end.
-    text_anchor: u8,
+    anchor: u8,
+    /// `dominant-baseline` / `alignment-baseline`: where `y` sits on the glyphs.
+    baseline: SvgBaseline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SvgBaseline {
+    Alphabetic,
+    Middle,
+    Hanging,
+    TextTop,
+    TextBottom,
+}
+
+impl Default for SvgFont {
+    fn default() -> Self {
+        Self {
+            size: 16.0,
+            families: Rc::from(vec!["serif".to_string()]),
+            weight: 400,
+            italic: false,
+            letter_spacing: 0.0,
+            anchor: 0,
+            baseline: SvgBaseline::Alphabetic,
+        }
+    }
 }
 
 impl SvgPaintState {
@@ -596,11 +628,7 @@ impl SvgPaintState {
             dash: Vec::new(),
             dash_offset: 0.0,
             miter_limit: 4.0,
-            font_size: 16.0,
-            font_family: Vec::new(),
-            font_weight: 400,
-            italic: false,
-            text_anchor: 0,
+            font: SvgFont::default(),
         }
     }
 
@@ -688,30 +716,68 @@ impl SvgPaintState {
             }
             "visibility" => self.hidden = matches!(val, "hidden" | "collapse"),
             "font-size" => {
-                if let Some(px) = parse_svg_len(val).filter(|v| *v > 0.0) {
-                    self.font_size = px;
+                let parent = self.font.size;
+                let size = match val {
+                    "xx-small" => Some(9.0),
+                    "x-small" => Some(10.0),
+                    "small" => Some(13.0),
+                    "medium" => Some(16.0),
+                    "large" => Some(18.0),
+                    "x-large" => Some(24.0),
+                    "xx-large" => Some(32.0),
+                    "smaller" => Some(parent / 1.2),
+                    "larger" => Some(parent * 1.2),
+                    _ => val
+                        .strip_suffix('%')
+                        .and_then(|p| p.trim().parse::<f32>().ok())
+                        .map(|p| parent * p / 100.0)
+                        .or_else(|| parse_text_len(val, parent)),
+                };
+                if let Some(v) = size.filter(|v| v.is_finite() && *v >= 0.0) {
+                    self.font.size = v;
                 }
             }
             "font-family" => {
-                self.font_family = val
+                let list: Vec<String> = val
                     .split(',')
                     .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
                     .filter(|f| !f.is_empty())
                     .collect();
+                if !list.is_empty() {
+                    self.font.families = Rc::from(list);
+                }
             }
             "font-weight" => {
-                self.font_weight = match val {
-                    "bold" | "bolder" => 700,
-                    "normal" | "lighter" => 400,
-                    v => v.parse::<u16>().map_or(self.font_weight, |w| w.clamp(1, 1000)),
+                self.font.weight = match val {
+                    "normal" => 400,
+                    "bold" => 700,
+                    "bolder" => (self.font.weight + 300).min(900),
+                    "lighter" => self.font.weight.saturating_sub(300).max(100),
+                    _ => val.parse::<u16>().ok().filter(|w| (1..=1000).contains(w)).unwrap_or(self.font.weight),
                 };
             }
-            "font-style" => self.italic = matches!(val, "italic" | "oblique"),
+            "font-style" => self.font.italic = matches!(val, "italic" | "oblique"),
+            "letter-spacing" => {
+                if val == "normal" {
+                    self.font.letter_spacing = 0.0;
+                } else if let Some(v) = parse_text_len(val, self.font.size) {
+                    self.font.letter_spacing = v;
+                }
+            }
             "text-anchor" => {
-                self.text_anchor = match val {
+                self.font.anchor = match val {
                     "middle" => 1,
                     "end" => 2,
                     _ => 0,
+                };
+            }
+            "dominant-baseline" | "alignment-baseline" => {
+                self.font.baseline = match val {
+                    "middle" | "central" => SvgBaseline::Middle,
+                    "hanging" => SvgBaseline::Hanging,
+                    "text-before-edge" | "text-top" | "before-edge" => SvgBaseline::TextTop,
+                    "text-after-edge" | "text-bottom" | "after-edge" | "ideographic" => SvgBaseline::TextBottom,
+                    _ => SvgBaseline::Alphabetic,
                 };
             }
             _ => {}
@@ -969,7 +1035,6 @@ fn render_node(
                 render_node(child, &state, pixmap, doc, child_vw, child_vh, depth + 1);
             }
         }
-        "text" => render_text(node, &state, pixmap, doc, vp_w, vp_h),
         "use" => {
             let href = node.attr("href").or_else(|| node.attr("xlink:href"));
             let Some(target) = href.and_then(|h| doc.lookup(h)) else { return };
@@ -997,6 +1062,12 @@ fn render_node(
                 render_node(target, &state, pixmap, doc, vp_w, vp_h, depth + 1);
             }
         }
+        "text" => {
+            let mut pen = TextPen::default();
+            let mut runs = Vec::new();
+            lay_out_text(node, &state, doc, vp_w, vp_h, &mut pen, &mut runs, depth);
+            paint_text_runs(&runs, pixmap, doc);
+        }
         _ => {
             if let Some(path) = shape_path(node, &tag, vp_w, vp_h) {
                 paint_svg_path(&path, &state, pixmap, doc);
@@ -1005,137 +1076,175 @@ fn render_node(
     }
 }
 
-/// SVG 2 §11: a `<text>` element's characters (and its `<tspan>` children's) drawn as
-/// glyph outlines, filled and stroked like any shape. Whitespace collapses
-/// (`xml:space="default"`); `x`/`y` take the first value of their list; `text-anchor`
-/// moves each chunk (a run that a `<tspan>` with its own `x` does not restart). Before,
-/// `<text>` drew nothing, so chart labels and text in logos were missing.
-fn render_text(node: &XmlNode, state: &SvgPaintState, pixmap: &mut Pixmap, doc: &SvgDoc, vp_w: f32, vp_h: f32) {
-    fn first_len(node: &XmlNode, name: &str, basis: f32) -> Option<f32> {
-        node.attr(name)
-            .and_then(|v| v.split(|c: char| c.is_ascii_whitespace() || c == ',').find(|t| !t.is_empty()))
-            .and_then(|t| parse_svg_len_pct(t, basis))
+/// Where the next character of an SVG `<text>` goes, in user units.
+#[derive(Debug, Default, Clone, Copy)]
+struct TextPen {
+    x: f32,
+    y: f32,
+}
+
+/// One piece of an SVG `<text>`: glyph outlines placed in user units, in the style of the
+/// element that holds the characters.
+struct TextRunPath {
+    path: Path,
+    state: SvgPaintState,
+    /// Index of the text chunk (a run of text that starts at an absolute `x`), which
+    /// `text-anchor` moves as one.
+    chunk: usize,
+    /// The pen's x range across this run, for the chunk's width.
+    x0: f32,
+    x1: f32,
+    anchor: u8,
+}
+
+/// The first number of an SVG coordinate list (`x="10 20 30"` places only the first
+/// character here), in user units.
+fn first_coord(v: &str, font_size: f32, vp: f32) -> Option<f32> {
+    let first = v.split(|c: char| c.is_ascii_whitespace() || c == ',').find(|t| !t.is_empty())?;
+    if let Some(p) = first.strip_suffix('%') {
+        return p.trim().parse::<f32>().ok().map(|p| p * vp / 100.0);
     }
-    // (raw text, state, start x if the piece starts a new chunk, y), in source order.
-    let mut raw: Vec<(String, SvgPaintState, Option<f32>, f32)> = Vec::new();
-    let x0 = first_len(node, "x", vp_w).unwrap_or(0.0) + first_len(node, "dx", vp_w).unwrap_or(0.0);
-    let y0 = first_len(node, "y", vp_h).unwrap_or(0.0) + first_len(node, "dy", vp_h).unwrap_or(0.0);
-    fn walk(
-        n: &XmlNode,
-        st: &SvgPaintState,
-        doc: &SvgDoc,
-        vp: (f32, f32),
-        y: &mut f32,
-        pending_x: &mut Option<f32>,
-        raw: &mut Vec<(String, SvgPaintState, Option<f32>, f32)>,
-        depth: usize,
-    ) {
-        if depth > 8 {
-            return;
-        }
-        for c in &n.children {
-            match local_name(&c.tag).as_str() {
-                "#text" => raw.push((c.text.clone(), st.clone(), pending_x.take(), *y)),
-                "tspan" => {
-                    let mut cs = st.clone();
-                    cs.apply_element(c, doc);
-                    if cs.hidden {
-                        continue;
-                    }
-                    if let Some(x) = first_len(c, "x", vp.0) {
-                        *pending_x = Some(x);
-                    }
-                    if let Some(cy) = first_len(c, "y", vp.1) {
-                        *y = cy;
-                    }
-                    *y += first_len(c, "dy", vp.1).unwrap_or(0.0);
-                    walk(c, &cs, doc, vp, y, pending_x, raw, depth + 1);
-                }
-                _ => {}
+    parse_text_len(first, font_size)
+}
+
+/// A length for text: `em` and `ex` count in the font size at hand.
+fn parse_text_len(v: &str, font_size: f32) -> Option<f32> {
+    let t = v.trim();
+    if let Some(n) = t.strip_suffix("em").filter(|n| !n.ends_with('r')) {
+        return n.trim().parse::<f32>().ok().map(|n| n * font_size);
+    }
+    if let Some(n) = t.strip_suffix("ex") {
+        return n.trim().parse::<f32>().ok().map(|n| n * font_size * 0.5);
+    }
+    parse_svg_len(t)
+}
+
+/// Lays out an SVG `<text>` or `<tspan>` and its character data in document order.
+#[allow(clippy::too_many_arguments)]
+fn lay_out_text(
+    node: &XmlNode,
+    state: &SvgPaintState,
+    doc: &SvgDoc,
+    vp_w: f32,
+    vp_h: f32,
+    pen: &mut TextPen,
+    runs: &mut Vec<TextRunPath>,
+    depth: usize,
+) {
+    let fs = state.font.size;
+    let mut new_chunk = false;
+    if let Some(x) = node.attr("x").and_then(|v| first_coord(v, fs, vp_w)) {
+        pen.x = x;
+        new_chunk = true;
+    }
+    if let Some(y) = node.attr("y").and_then(|v| first_coord(v, fs, vp_h)) {
+        pen.y = y;
+    }
+    if let Some(dx) = node.attr("dx").and_then(|v| first_coord(v, fs, vp_w)) {
+        pen.x += dx;
+    }
+    if let Some(dy) = node.attr("dy").and_then(|v| first_coord(v, fs, vp_h)) {
+        pen.y += dy;
+    }
+    let mut chunk = runs.last().map_or(0, |r| r.chunk + usize::from(new_chunk));
+    for child in &node.children {
+        if child.tag == "#text" {
+            let text = collapse_svg_space(&child.text);
+            if text.is_empty() {
+                continue;
             }
+            let font = &state.font;
+            let resolved = nirvana_font::resolve_font(&font.families, font.weight, font.italic);
+            let tp = nirvana_font::text_path(&resolved, &text, font.size, font.letter_spacing);
+            let shift = match font.baseline {
+                SvgBaseline::Alphabetic => 0.0,
+                SvgBaseline::Middle => (tp.ascent - tp.descent) * 0.5,
+                SvgBaseline::Hanging => tp.ascent * 0.8,
+                SvgBaseline::TextTop => tp.ascent,
+                SvgBaseline::TextBottom => -tp.descent,
+            };
+            let x0 = pen.x;
+            if let Some(path) = tp.path.and_then(|p| p.transform(Transform::from_translate(pen.x, pen.y + shift))) {
+                runs.push(TextRunPath { path, state: state.clone(), chunk, x0, x1: x0 + tp.advance, anchor: state.font.anchor });
+            } else if let Some(last) = runs.last_mut().filter(|r| r.chunk == chunk) {
+                // Spaces draw nothing but still widen their chunk.
+                last.x1 = x0 + tp.advance;
+            }
+            pen.x += tp.advance;
+            continue;
+        }
+        let tag = local_name(&child.tag);
+        if depth + 1 > MAX_SVG_DEPTH || !matches!(tag.as_str(), "tspan" | "a" | "textpath") {
+            continue;
+        }
+        let mut inner = state.clone();
+        inner.apply_element(child, doc);
+        if inner.hidden {
+            continue;
+        }
+        let before = runs.len();
+        lay_out_text(child, &inner, doc, vp_w, vp_h, pen, runs, depth + 1);
+        if let Some(last) = runs[before..].last() {
+            chunk = last.chunk;
         }
     }
-    let mut y = y0;
-    let mut pending_x = Some(x0);
-    walk(node, state, doc, (vp_w, vp_h), &mut y, &mut pending_x, &mut raw, 0);
-    // xml:space="default": runs of whitespace across the pieces become one space, and the
-    // text loses its leading and trailing whitespace.
-    let mut pieces: Vec<(String, SvgPaintState, Option<f32>, f32)> = Vec::new();
-    let mut last_space = true;
-    for (text, st, start, py) in raw {
-        if start.is_some() {
-            last_space = true;
-        }
-        let mut out = String::new();
-        for ch in text.chars() {
-            if ch.is_whitespace() {
-                if !last_space {
+}
+
+/// White space in SVG text (`xml:space="default"`): line breaks go, tabs become spaces
+/// and runs of spaces become one.
+fn collapse_svg_space(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut space = false;
+    for c in s.chars() {
+        match c {
+            '\n' | '\r' => {}
+            c if c.is_whitespace() => space = true,
+            c => {
+                if space && !out.is_empty() {
                     out.push(' ');
                 }
-                last_space = true;
-            } else {
-                out.push(ch);
-                last_space = false;
+                space = false;
+                out.push(c);
             }
         }
-        pieces.push((out, st, start, py));
     }
-    if let Some(last) = pieces.iter_mut().rev().find(|p| !p.0.is_empty()) {
-        let trimmed = last.0.trim_end().to_string();
-        last.0 = trimmed;
+    if space && !out.is_empty() {
+        out.push(' ');
     }
-    // A chunk's start position must survive even when its first piece is empty.
-    let mut carried: Option<f32> = None;
-    pieces.retain_mut(|p| {
-        if p.0.is_empty() {
-            carried = p.2.or(carried);
-            return false;
-        }
-        if p.2.is_none() {
-            p.2 = carried.take();
-        } else {
-            carried = None;
-        }
-        true
-    });
-    // Lay the pieces out chunk by chunk, then move each chunk by its anchor.
-    let mut shaped: Vec<(Option<Path>, f32, f32, SvgPaintState)> = Vec::new(); // (path, x, y, state)
-    let mut chunk_start = 0usize;
-    let mut pen = x0;
-    let mut chunk_anchor = state.text_anchor;
-    let finish_chunk = |shaped: &mut Vec<(Option<Path>, f32, f32, SvgPaintState)>, from: usize, start_x: f32, end_x: f32, anchor: u8| {
-        let shift = match anchor {
-            1 => -(end_x - start_x) * 0.5,
-            2 => -(end_x - start_x),
+    if s.starts_with([' ', '\t']) && !out.is_empty() {
+        out.insert(0, ' ');
+    }
+    out
+}
+
+/// Paints laid-out text runs, moving each chunk by its `text-anchor` first.
+fn paint_text_runs(runs: &[TextRunPath], pixmap: &mut Pixmap, doc: &SvgDoc) {
+    let mut i = 0;
+    while i < runs.len() {
+        let chunk = runs[i].chunk;
+        let end = runs[i..].iter().position(|r| r.chunk != chunk).map_or(runs.len(), |n| i + n);
+        let (x0, x1) = runs[i..end].iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), r| (a.min(r.x0), b.max(r.x1)));
+        let shift = match runs[i].anchor {
+            1 => -(x1 - x0) * 0.5,
+            2 => -(x1 - x0),
             _ => 0.0,
         };
-        for piece in &mut shaped[from..] {
-            piece.1 += shift;
+        for r in &runs[i..end] {
+            let moved;
+            let path = if shift != 0.0 {
+                match r.path.clone().transform(Transform::from_translate(shift, 0.0)) {
+                    Some(p) => {
+                        moved = p;
+                        &moved
+                    }
+                    None => continue,
+                }
+            } else {
+                &r.path
+            };
+            paint_svg_path(path, &r.state, pixmap, doc);
         }
-    };
-    let mut chunk_x = x0;
-    for (text, st, start, py) in pieces {
-        if let Some(sx) = start {
-            if !shaped.is_empty() {
-                finish_chunk(&mut shaped, chunk_start, chunk_x, pen, chunk_anchor);
-            }
-            chunk_start = shaped.len();
-            chunk_x = sx;
-            pen = sx;
-            chunk_anchor = st.text_anchor;
-        }
-        let font = nirvana_font::resolve_font(&st.font_family, st.font_weight, st.italic);
-        let (path, advance) = font.face.font.text_outline(&text, st.font_size);
-        shaped.push((path, pen, py, st));
-        pen += advance;
-    }
-    if !shaped.is_empty() {
-        finish_chunk(&mut shaped, chunk_start, chunk_x, pen, chunk_anchor);
-    }
-    for (path, x, py, st) in shaped {
-        if let Some(p) = path.and_then(|p| p.transform(Transform::from_translate(x, py))) {
-            paint_svg_path(&p, &st, pixmap, doc);
-        }
+        i = end;
     }
 }
 
@@ -1693,8 +1802,15 @@ fn xml_from_dom(
         text: String::new(),
         css: None,
     };
-    if depth > 0 {
-        // The outer <svg> is a CSS box: its own transform is painted by the page.
+    if depth == 0 {
+        // The outer <svg> is a CSS box whose transform the page paints; only the font
+        // it inherits from the page carries inside.
+        for (name, v) in xform(id).decls.into_iter().filter(|(n, _)| n.starts_with("font-")) {
+            if !out.attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(&name)) {
+                out.attrs.push((name, v));
+            }
+        }
+    } else {
         let mut css = xform(id);
         for (name, v) in std::mem::take(&mut css.decls) {
             out.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
@@ -1711,9 +1827,15 @@ fn xml_from_dom(
             out.attrs.push((name.to_string(), v));
         }
     }
+    let holds_text = matches!(local_name(&out.tag).as_str(), "text" | "tspan" | "textpath" | "a");
     for child in dom.children(id) {
         match dom.get_node(child).map(|n| &n.data) {
-            Some(nirvana_dom::node::NodeData::Text(t)) => push_char_data(&mut out, t),
+            Some(nirvana_dom::node::NodeData::Text(t)) => {
+                out.text.push_str(t);
+                if holds_text {
+                    out.children.push(XmlNode::text_node(t));
+                }
+            }
             _ => {
                 if let Some(c) = xml_from_dom(dom, child, depth + 1, paint, xform) {
                     out.children.push(c);
@@ -2153,27 +2275,16 @@ struct XmlNode {
 }
 
 impl XmlNode {
+    /// Character data inside SVG text, kept in order among the child elements.
+    fn text_node(t: &str) -> Self {
+        XmlNode { tag: "#text".to_string(), attrs: Vec::new(), children: Vec::new(), text: t.to_string(), css: None }
+    }
+
     fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
-    }
-}
-
-/// Adds character data to `parent`. Inside `<text>` and `<tspan>` each run also becomes an
-/// ordered `#text` child, so text and `<tspan>`s are drawn in source order.
-fn push_char_data(parent: &mut XmlNode, t: &str) {
-    parent.text.push_str(t);
-    let tag = local_name(&parent.tag);
-    if tag == "text" || tag == "tspan" {
-        parent.children.push(XmlNode {
-            tag: "#text".to_string(),
-            attrs: Vec::new(),
-            children: Vec::new(),
-            text: t.to_string(),
-            css: None,
-        });
     }
 }
 
@@ -2187,7 +2298,11 @@ fn parse_svg_xml(input: &str) -> Vec<XmlNode> {
         if bytes[i] != b'<' {
             let end = input[i..].find('<').map_or(bytes.len(), |e| i + e);
             if let Some(parent) = stack.last_mut() {
-                push_char_data(parent, &decode_xml_entities(&input[i..end]));
+                let t = decode_xml_entities(&input[i..end]);
+                parent.text.push_str(&t);
+                if matches!(local_name(&parent.tag).as_str(), "text" | "tspan" | "textpath" | "a") {
+                    parent.children.push(XmlNode::text_node(&t));
+                }
             }
             i = end;
             continue;
@@ -2196,7 +2311,7 @@ fn parse_svg_xml(input: &str) -> Vec<XmlNode> {
             let start = i + 9;
             let end = input[start..].find("]]>").map_or(bytes.len(), |e| start + e);
             if let Some(parent) = stack.last_mut() {
-                push_char_data(parent, &input[start..end]);
+                parent.text.push_str(&input[start..end]);
             }
             i = (end + 3).min(bytes.len());
             continue;

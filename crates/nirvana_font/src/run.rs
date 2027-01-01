@@ -440,3 +440,96 @@ pub fn font_units(resolved: &ResolvedFont, font_size: f32) -> FontUnits {
         .map_or(font_size * 0.7, |h| h as f32 * scale);
     FontUnits { ch, ex, cap, ic }
 }
+
+/// A run of text as glyph outlines, for text drawn as shapes (SVG `<text>`): the path in
+/// CSS px with the pen starting at (0, 0) on the baseline and y growing downwards.
+#[derive(Debug, Clone)]
+pub struct TextPath {
+    /// The glyph outlines; `None` when the run draws nothing (spaces, missing glyphs).
+    pub path: Option<tiny_skia::Path>,
+    /// How far the pen moves across the run.
+    pub advance: f32,
+    /// The face's ascent above the baseline.
+    pub ascent: f32,
+    /// The face's descent below the baseline (positive).
+    pub descent: f32,
+}
+
+/// Builds glyph outlines for one line of `text` (OpenType-shaped with `rustybuzz`), each
+/// glyph from the face that has it.
+pub fn text_path(resolved: &ResolvedFont, text: &str, font_size: f32, letter_spacing: f32) -> TextPath {
+    let mut out = TextPath { path: None, advance: 0.0, ascent: font_size * 0.8, descent: font_size * 0.2 };
+    if text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
+        return out;
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut pen = 0.0f32;
+    let mut first = true;
+    let spans = {
+        let mut reg = registry();
+        reg.ensure_script_fallbacks(text);
+        let fallback = reg.glyph_fallback_chain();
+        segment_by_face(&resolved.face, fallback, text)
+    };
+    for (face, span) in &spans {
+        let font = &face.font;
+        // The face at its variation coordinates, so a variable font draws the weight asked for.
+        let Some(tf) = font.varied_face() else { continue };
+        let scale = font_size / f32::from(tf.units_per_em()).max(1.0);
+        if first {
+            out.ascent = f32::from(tf.ascender()) * scale;
+            out.descent = -f32::from(tf.descender()) * scale;
+            first = false;
+        }
+        let Some(glyphs) = font.shaped_glyphs(span, false) else { continue };
+        for g in glyphs.iter() {
+            let ox = pen + g.x_offset as f32 * scale;
+            let oy = -(g.y_offset as f32) * scale;
+            let mut sink = OutlineSink { pb: &mut pb, scale, ox, oy };
+            let _ = tf.outline_glyph(ttf_parser::GlyphId(g.glyph_id), &mut sink);
+            pen += g.x_advance as f32 * scale + letter_spacing;
+        }
+    }
+    out.advance = pen;
+    out.path = pb.finish();
+    out
+}
+
+/// Receives a glyph's outline in font units and writes it to a path in CSS px.
+struct OutlineSink<'a> {
+    pb: &'a mut tiny_skia::PathBuilder,
+    scale: f32,
+    ox: f32,
+    oy: f32,
+}
+
+impl OutlineSink<'_> {
+    fn pt(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.ox + x * self.scale, self.oy - y * self.scale)
+    }
+}
+
+impl ttf_parser::OutlineBuilder for OutlineSink<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.pt(x, y);
+        self.pb.move_to(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.pt(x, y);
+        self.pb.line_to(x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (x1, y1) = self.pt(x1, y1);
+        let (x, y) = self.pt(x, y);
+        self.pb.quad_to(x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (x1, y1) = self.pt(x1, y1);
+        let (x2, y2) = self.pt(x2, y2);
+        let (x, y) = self.pt(x, y);
+        self.pb.cubic_to(x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        self.pb.close();
+    }
+}
