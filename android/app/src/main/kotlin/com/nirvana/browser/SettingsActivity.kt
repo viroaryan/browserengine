@@ -54,6 +54,8 @@ class SettingsActivity : AppCompatActivity() {
         const val EXTRA_NEW_AD_RULE = "new_ad_rule"
         const val EXTRA_OPEN_URL = "open_url"
 
+        /** Where row dividers start: past the 16dp padding, 32dp icon well and 16dp gap. */
+        private const val DIVIDER_INSET = 64
         private const val WEBSITE = "https://web.arivna.com"
         private const val SOURCE = "https://github.com/viroaryan/browserengine"
         private const val INSTAGRAM = "https://www.instagram.com/viro.coder.aryan/"
@@ -160,6 +162,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         root.addView(scroll)
 
+        column.addView(heroCard())
         searchSection()
         appearanceSection()
         privacySection()
@@ -232,7 +235,7 @@ class SettingsActivity : AppCompatActivity() {
 
     // ---- building blocks ------------------------------------------------------------------
 
-    private inner class SectionBuilder(title: String) {
+    private inner class SectionBuilder(title: String, val well: Int?) {
         val header: TextView = Ui.text(this@SettingsActivity, TextRole.LABEL, pal.secondaryText, title).apply {
             setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 20), 0, Ui.dp(this@SettingsActivity, 8))
         }
@@ -240,7 +243,7 @@ class SettingsActivity : AppCompatActivity() {
         val entries = mutableListOf<Entry>()
 
         fun add(view: View, words: String) {
-            val divider = if (entries.isEmpty()) null else Ui.insetDivider(this@SettingsActivity, pal, 54).also { card.addView(it) }
+            val divider = if (entries.isEmpty()) null else Ui.insetDivider(this@SettingsActivity, pal, DIVIDER_INSET).also { card.addView(it) }
             card.addView(view)
             entries += Entry(view, words.lowercase(), divider)
         }
@@ -252,8 +255,8 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun section(title: String, body: SectionBuilder.() -> Unit) {
-        SectionBuilder(title).apply(body).done()
+    private fun section(title: String, well: Int? = null, body: SectionBuilder.() -> Unit) {
+        SectionBuilder(title, well).apply(body).done()
     }
 
     private fun SectionBuilder.toggle(
@@ -262,10 +265,11 @@ class SettingsActivity : AppCompatActivity() {
         subtitle: String?,
         get: () -> Boolean,
         set: (Boolean) -> Unit,
-        extraWords: String = ""
+        extraWords: String = "",
+        wellColor: Int? = well
     ) {
         val sw: SwitchCompat = Ui.switch(this@SettingsActivity, pal, get())
-        val row = Ui.row(this@SettingsActivity, pal, icon, title, subtitle, sw) {
+        val row = Ui.row(this@SettingsActivity, pal, icon, title, subtitle, sw, iconWell = wellColor) {
             val next = !get()
             set(next)
             sw.isChecked = next
@@ -282,6 +286,7 @@ class SettingsActivity : AppCompatActivity() {
         color: Int = pal.primaryText,
         external: Boolean = false,
         extraWords: String = "",
+        wellColor: Int? = well,
         onClick: () -> Unit
     ) {
         val trailing = if (external) {
@@ -290,21 +295,23 @@ class SettingsActivity : AppCompatActivity() {
             Ui.valueTrailing(this@SettingsActivity, pal, value)
         }
         val row = Ui.row(this@SettingsActivity, pal, icon, title, subtitle, trailing, titleColor = color,
-            iconTint = color, onClick = onClick)
+            iconTint = color, iconWell = wellColor, onClick = onClick)
         add(row, "$title ${subtitle ?: ""} ${value ?: ""} $extraWords")
     }
 
     // ---- sections -------------------------------------------------------------------------
 
-    private fun searchSection() = section("Search") {
+    private fun searchSection() = section("Search", Ui.Wells.BLUE) {
         val list = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
         fun render() {
             list.removeAllViews()
             for ((i, engine) in SearchEngine.values().withIndex()) {
-                if (i > 0) list.addView(Ui.insetDivider(this@SettingsActivity, pal, 54))
+                if (i > 0) list.addView(Ui.insetDivider(this@SettingsActivity, pal, DIVIDER_INSET))
                 val logo = ImageView(this@SettingsActivity).apply {
-                    layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 22), Ui.dp(this@SettingsActivity, 22)).apply {
-                        marginEnd = Ui.dp(this@SettingsActivity, 16)
+                    // Centred in the same 32dp column as the other rows' icon wells.
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 24), Ui.dp(this@SettingsActivity, 24)).apply {
+                        marginStart = Ui.dp(this@SettingsActivity, 4)
+                        marginEnd = Ui.dp(this@SettingsActivity, 20)
                     }
                 }
                 HomeController.bindEngineLogo(logo, engine, pal)
@@ -352,7 +359,7 @@ class SettingsActivity : AppCompatActivity() {
         ) { showGoogleCustomSearchDialog() }
     }
 
-    private fun appearanceSection() = section("Appearance") {
+    private fun appearanceSection() = section("Appearance", Ui.Wells.VIOLET) {
         add(themePicker(), "theme light dark system paper appearance colour color mode")
         toggle(
             R.drawable.ic_dark_mode,
@@ -378,7 +385,7 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    private fun privacySection() = section("Privacy and security") {
+    private fun privacySection() = section("Privacy and security", Ui.Wells.GREEN) {
         toggle(
             R.drawable.ic_shield,
             "Block ads and trackers",
@@ -412,11 +419,12 @@ class SettingsActivity : AppCompatActivity() {
             "Clear browsing data",
             "History, cookies, site storage, cached images",
             color = pal.dangerColor,
-            extraWords = "delete history cookies cache"
+            extraWords = "delete history cookies cache",
+            wellColor = Ui.Wells.RED
         ) { showClearDataDialog() }
     }
 
-    private fun siteSection() = section("Sites") {
+    private fun siteSection() = section("Sites", Ui.Wells.ORANGE) {
         toggle(
             R.drawable.ic_code,
             "JavaScript",
@@ -433,15 +441,16 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    private fun aboutSection() = section("About") {
+    private fun aboutSection() = section("About", Ui.Wells.SLATE) {
         add(aboutHeader(), "about nirvana version")
         action(R.drawable.ic_info, "How Nirvana works",
-            "Its own HTML parser, CSS, layout, SVG and painting, written in Rust", extraWords = "engine rust") {
+            "Its own HTML parser, CSS, layout, SVG and painting, written in Rust", extraWords = "engine rust",
+            wellColor = Ui.Wells.INDIGO) {
             showHowItWorks()
         }
-        action(R.drawable.ic_globe, "Project website", "web.arivna.com", external = true) { openLink(WEBSITE) }
+        action(R.drawable.ic_globe, "Project website", "web.arivna.com", external = true, wellColor = Ui.Wells.TEAL) { openLink(WEBSITE) }
         action(R.drawable.ic_site_github, "Source code", "github.com/viroaryan/browserengine", external = true) { openLink(SOURCE) }
-        action(R.drawable.ic_instagram, "Instagram", "@viro.coder.aryan", external = true) { openLink(INSTAGRAM) }
+        action(R.drawable.ic_instagram, "Instagram", "@viro.coder.aryan", external = true, wellColor = Ui.Wells.PINK) { openLink(INSTAGRAM) }
         action(R.drawable.ic_scale, "Open-source licences", extraWords = "license notice") { showLicences() }
     }
 
@@ -453,27 +462,23 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 14), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16))
         }
         wrap.addView(Ui.text(this, TextRole.BODY, pal.primaryText, "Theme"))
+        // Each theme as a little picture of the browser in it, so the choice is visual.
         val track = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = Ui.rounded(pal.controlBg, Ui.dp(this@SettingsActivity, 14).toFloat())
-            setPadding(Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@SettingsActivity, 44)).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = Ui.dp(this@SettingsActivity, 12)
             }
         }
-        for ((label, mode) in BrowserTheme.SUPPORTED_MODES) {
+        val modes = BrowserTheme.SUPPORTED_MODES
+        for ((i, pair) in modes.withIndex()) {
+            val (label, mode) = pair
             val selected = prefs.appTheme == mode
-            val seg = Ui.text(this, if (selected) TextRole.BODY_STRONG else TextRole.BODY,
-                if (selected) pal.primaryText else pal.secondaryText, label, 1).apply {
-                gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-                background = if (selected) {
-                    Ui.rounded(if (pal.isDark) pal.borderColor else pal.surfaceBg, Ui.dp(this@SettingsActivity, 10).toFloat())
-                } else {
-                    Ui.ripple(pal, null, Ui.dp(this@SettingsActivity, 10).toFloat())
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i < modes.lastIndex) marginEnd = Ui.dp(this@SettingsActivity, 10)
                 }
-                if (selected) elevation = Ui.dp(this@SettingsActivity, 1).toFloat()
                 isClickable = true
                 contentDescription = "$label theme" + if (selected) ", selected" else ""
                 setOnClickListener {
@@ -483,10 +488,76 @@ class SettingsActivity : AppCompatActivity() {
                     rebuild()
                 }
             }
-            track.addView(seg)
+            val ring = FrameLayout(this).apply {
+                val r = Ui.dp(this@SettingsActivity, 16).toFloat()
+                background = if (selected) {
+                    Ui.rounded(0, r, pal.accentColor, Ui.dp(this@SettingsActivity, 2))
+                } else {
+                    Ui.rounded(0, r, pal.borderColor, maxOf(1, Ui.dp(this@SettingsActivity, 0.8f)))
+                }
+                val pad = Ui.dp(this@SettingsActivity, 3)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@SettingsActivity, 92))
+            }
+            ring.addView(themePreview(mode), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            cell.addView(ring)
+            cell.addView(Ui.text(this, if (selected) TextRole.BODY_STRONG else TextRole.SUPPORTING,
+                if (selected) pal.accentColor else pal.secondaryText, label, 1).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, Ui.dp(this@SettingsActivity, 8), 0, 0)
+            })
+            track.addView(cell)
         }
         wrap.addView(track)
         return wrap
+    }
+
+    /**
+     * A miniature browser in [mode]'s palette: toolbar with an address pill, two lines of
+     * page text and an accent button. "System" shows the light and dark halves side by side.
+     */
+    private fun themePreview(mode: String): View {
+        val r = Ui.dp(this, 13).toFloat()
+        if (mode == "system") {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = Ui.rounded(0, r)
+                clipToOutline = true
+                addView(miniBrowser(BrowserTheme.resolvePalette("light", false), 0f),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                addView(miniBrowser(BrowserTheme.resolvePalette("dark", true), 0f),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            }
+        }
+        return miniBrowser(BrowserTheme.resolvePalette(mode, false), r)
+    }
+
+    private fun miniBrowser(p: com.nirvana.browser.ui.theme.BrowserPalette, radius: Float): View {
+        fun dp(v: Int) = Ui.dp(this, v)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.rounded(p.backdropBase, radius)
+            clipToOutline = true
+            setPadding(dp(6), dp(7), dp(6), dp(6))
+        }
+        box.addView(View(this).apply {
+            background = Ui.rounded(p.omniboxBg, dp(5).toFloat())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10))
+        })
+        for ((i, frac) in listOf(0.9f, 0.6f).withIndex()) {
+            box.addView(View(this).apply {
+                background = Ui.rounded(p.borderColor, dp(2).toFloat())
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5)).apply {
+                    topMargin = dp(if (i == 0) 10 else 5)
+                    marginEnd = ((1f - frac) * dp(48)).toInt()
+                }
+            })
+        }
+        box.addView(View(this).apply {
+            background = Ui.accentGradient(p, dp(5).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(10)).apply { topMargin = dp(9) }
+        })
+        return box
     }
 
     private fun textSizeRow(): View {
@@ -498,8 +569,16 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(Ui.icon(this, R.drawable.ic_text_size, 22, pal.primaryText).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = Ui.dp(this@SettingsActivity, 16)
+        top.addView(FrameLayout(this).apply {
+            background = Ui.rounded(Ui.Wells.VIOLET, Ui.dp(this@SettingsActivity, 9).toFloat())
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 32), Ui.dp(this@SettingsActivity, 32)).apply {
+                marginEnd = Ui.dp(this@SettingsActivity, 16)
+            }
+            addView(ImageView(this@SettingsActivity).apply {
+                setImageResource(R.drawable.ic_text_size)
+                setColorFilter(android.graphics.Color.WHITE)
+                layoutParams = FrameLayout.LayoutParams(Ui.dp(this@SettingsActivity, 18), Ui.dp(this@SettingsActivity, 18), Gravity.CENTER)
+            })
         })
         top.addView(Ui.text(this, TextRole.BODY, pal.primaryText, "Text size").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -510,7 +589,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val sample = Ui.text(this, TextRole.SUPPORTING, pal.secondaryText,
             "Web pages will show text at this size.").apply {
-            setPadding(Ui.dp(this@SettingsActivity, 38), Ui.dp(this@SettingsActivity, 8), 0, 0)
+            setPadding(Ui.dp(this@SettingsActivity, 48), Ui.dp(this@SettingsActivity, 8), 0, 0)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * prefs.textZoomPercent / 100f)
         }
         wrap.addView(sample)
@@ -523,7 +602,7 @@ class SettingsActivity : AppCompatActivity() {
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(pal.borderColor)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = Ui.dp(this@SettingsActivity, 10)
-                marginStart = Ui.dp(this@SettingsActivity, 22)
+                marginStart = Ui.dp(this@SettingsActivity, 32)
             }
             contentDescription = "Text size"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -539,6 +618,62 @@ class SettingsActivity : AppCompatActivity() {
         }
         wrap.addView(seek)
         return wrap
+    }
+
+    /**
+     * The card at the top of Settings: the app in an accent-to-violet gradient, with the
+     * engine it carries and whether ad blocking is on.
+     */
+    private fun heroCard(): View {
+        fun dp(v: Int) = Ui.dp(this, v)
+        val white = android.graphics.Color.WHITE
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.accentGradient(pal, dp(24).toFloat())
+            elevation = dp(6).toFloat()
+            Ui.tintShadow(this, pal)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(4)
+            }
+        }
+        val badge = FrameLayout(this).apply {
+            background = Ui.oval(white)
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(14) }
+            addView(ImageView(this@SettingsActivity).apply {
+                setImageResource(R.drawable.ic_nirvana_emblem)
+                layoutParams = FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER)
+            })
+        }
+        card.addView(badge)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(Ui.text(this, TextRole.HEADLINE, white, "Nirvana Browser"))
+        col.addView(Ui.text(this, TextRole.SUPPORTING, androidx.core.graphics.ColorUtils.setAlphaComponent(white, 0xD9),
+            engineLabel(), 2).apply { setPadding(0, dp(3), 0, 0) })
+        card.addView(col)
+        val on = prefs.adBlockEnabled
+        card.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(white, 0x33), dp(14).toFloat())
+            setPadding(dp(10), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(10)
+            }
+            addView(ImageView(this@SettingsActivity).apply {
+                setImageResource(if (on) R.drawable.ic_shield else R.drawable.ic_shield_off)
+                setColorFilter(white)
+                layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { marginEnd = dp(5) }
+            })
+            addView(Ui.text(this@SettingsActivity, TextRole.CAPTION, white, if (on) "Shield on" else "Shield off", 1))
+            contentDescription = if (on) "Ad and tracker blocking is on" else "Ad and tracker blocking is off"
+        })
+        return card
     }
 
     private fun aboutHeader(): View = LinearLayout(this).apply {
