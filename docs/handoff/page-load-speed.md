@@ -406,6 +406,42 @@ feed unchanged: their hover changes mostly sit in the sticky header, where this 
 Tests: partial_repaint_test.rs (3; a frame that differs from a full repaint fails, and a
 text reach cut to a fifth fails all three).
 
+## Live sites (Jan 1): first measurements
+
+Aryan allowed youtube.com, github.com, google.com, wikipedia.org and amazon.in for this
+machine; the engine reaches them through the proxy support another thread added
+(9f741d8). Subresource hosts that stay blocked here: www.gstatic.com (Google),
+thumb.wikimedia.org (Wikipedia images), images.ctfassets.net and collector.github.com
+(GitHub), images-na.ssl-images-amazon.com and the AWS WAF token host (Amazon).
+
+`pageload_bench` now turns on background image loading, as the app's tabs do
+(`tabs.rs`); `PAGELOAD_BLOCKING_IMAGES=1` restores the old behaviour. Without it, a bare
+engine fetched every image inside the first frame: Wikipedia's India article showed
+`fp_layout` 6.7 s that was 6.6 s of `fetch_and_decode_images` and 71 ms of layout.
+The app never did that.
+
+`pageload_bench --one URL` on the live sites (desktop CPU, two runs, ms):
+| site | html | first paint | scripts | total | nodes |
+|---|---|---|---|---|---|
+| Wikipedia India | 340-480 | 760-1000 | 122-125 | 1198-1447 | 32,770 |
+| Google | 172-196 | 380-479 | 358-407 | 853-902 | 486 |
+| YouTube (m.) | 547-1047 | 954-1798 | 236 | 1247-2093 | 122 |
+| GitHub | 174-371 | 1137-1285 | 1538-1644 | 2866-3115 | 2,900 |
+| Amazon | 1301 | 2165 | 2082 | | 29 |
+
+`live_probe URL [seconds]` (new example) loads a page, runs its timers for a while and
+prints what it shows and its console errors:
+- YouTube: redirects to m.youtube.com; after 6 s, 507 nodes showing the signed-out home
+  ("Try searching to get started").
+- GitHub: content shows, but its scripts hit the script time limit again and again
+  ("RangeError: script terminated: it ran too long", 14 times in 6 s) and one
+  `classList` of null. For the JS engine thread.
+- Amazon: an AWS WAF bot check page (29 nodes); its token script comes from a host
+  this machine cannot reach, so it cannot be judged here.
+
+Wikipedia at 32,770 nodes: first-paint style 106 ms and layout 120 ms are the largest
+engine costs; next to look at.
+
 ## Next candidates (measured, round 1 baseline, warm)
 
 - Scripts: 66 to 107 ms on the pages with a 150 to 210 KB bundle (news, shop, feed,

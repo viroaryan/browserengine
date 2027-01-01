@@ -70,6 +70,12 @@ fn ms(t: Instant) -> f64 {
 
 fn run_one(url: &str, warm: bool, warm_up: bool) -> Result<Vec<(&'static str, f64)>, String> {
     let mut engine = NirvanaEngine::new(WIDTH, HEIGHT);
+    // As the app's tabs do (`tabs.rs`): images not fetched with the page load in the
+    // background, so a page paints before they arrive. `PAGELOAD_BLOCKING_IMAGES=1`
+    // fetches them inside the first frame instead, as a bare engine does.
+    if std::env::var_os("PAGELOAD_BLOCKING_IMAGES").is_none() {
+        engine.set_background_image_loading(true);
+    }
     engine.set_scale_factor(SCALE);
     if warm_up {
         // What the app does on its page thread at start-up, before the first URL.
