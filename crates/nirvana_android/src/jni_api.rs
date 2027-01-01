@@ -904,6 +904,81 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocus
     .unwrap_or(0)
 }
 
+/// Long press on text: selects the word at the screen point. Returns 1 when it did.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSelectWordAt(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.select_word_at(x, y)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
+/// Drags the selection's start (or end) handle to the screen point.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDragSelectionHandle(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    start: jboolean,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.drag_selection_handle(start != 0, x, y)).map_or(0, u8::from)
+    }))
+    .unwrap_or(0)
+}
+
+/// Select all: the page's whole text.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSelectAllText(_env: JNIEnv, _class: JClass, engine_ptr: jlong) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| with_engine_mut(engine_ptr, NirvanaEngine::select_all_text)));
+}
+
+/// Ends the user's text selection.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClearTextSelection(_env: JNIEnv, _class: JClass, engine_ptr: jlong) {
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| with_engine_mut(engine_ptr, NirvanaEngine::clear_text_selection)));
+}
+
+/// The selected text as a reader sees it, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSelectedText(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(text) = with_engine(engine_ptr, NirvanaEngine::selected_text).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Where the selection handles go (JSON, screen px), or null with no selection.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSelectionHandles(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine(engine_ptr, NirvanaEngine::selection_handles).flatten() else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// A file the page asked to save (`<a download>`), once, as JSON, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptDownload(

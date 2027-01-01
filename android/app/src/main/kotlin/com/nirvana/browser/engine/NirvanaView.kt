@@ -211,6 +211,44 @@ class NirvanaView @JvmOverloads constructor(
 
     /** A long press on a link: its resolved address and its text (called on the UI thread). */
     var onLinkLongPressListener: ((url: String, text: String?) -> Unit)? = null
+
+    /** "Web search" on selected text: the app searches for it. */
+    var onWebSearchListener: ((String) -> Unit)? = null
+
+    /** The handles and toolbar of a text selection made with a long press. */
+    private val selectionUi by lazy {
+        TextSelectionUi(this, object : TextSelectionUi.Actions {
+            override fun dragHandle(start: Boolean, x: Float, y: Float): String? = synchronized(engineLock) {
+                val eng = _engine ?: return null
+                eng.dragSelectionHandle(start, x * RENDER_SCALE, y * RENDER_SCALE)
+                drawFrameLocked(eng)
+                eng.selectionHandles()
+            }
+
+            override fun selectedText(): String? = synchronized(engineLock) { _engine?.selectedText() }
+
+            override fun selectAll(): String? = synchronized(engineLock) {
+                val eng = _engine ?: return null
+                eng.selectAllText()
+                drawFrameLocked(eng)
+                eng.selectionHandles()
+            }
+
+            override fun clear() {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return
+                    eng.clearTextSelection()
+                    drawFrameLocked(eng)
+                }
+            }
+
+            override fun webSearch(text: String) {
+                onWebSearchListener?.invoke(text)
+            }
+        })
+    }
+    private var selectionScrollX = Float.NaN
+    private var selectionScrollY = Float.NaN
     /**
      * Called with the page's file chooser request (JSON: accept, multiple, capture) when
      * a tap asks for files. The app answers once with [deliverChosenFiles].
@@ -847,20 +885,41 @@ class NirvanaView @JvmOverloads constructor(
             }
 
             override fun onLongPress(e: MotionEvent) {
-                val listener = onLinkLongPressListener ?: return
                 var base: String? = null
                 val hit = synchronized(engineLock) {
                     val eng = _engine ?: return
                     base = eng.currentUrl
                     eng.hitTest(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
-                } ?: return
-                val href = hit.href
-                if (href.isNullOrBlank() || hit.tag == "embed" || href.trim().startsWith("javascript:", ignoreCase = true)) return
+                }
+                val href = hit?.href
+                val listener = onLinkLongPressListener
+                if (listener != null && hit != null && !href.isNullOrBlank() && hit.tag != "embed" &&
+                    !href.trim().startsWith("javascript:", ignoreCase = true)
+                ) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    listener(resolveUrl(base, href), hit.text)
+                    return
+                }
+                // Text: select the word under the finger (fields keep their own handling).
+                if (hit?.tag == "input" || hit?.tag == "textarea") return
+                val handles = synchronized(engineLock) {
+                    val eng = _engine ?: return
+                    if (!eng.selectWordAt(e.x * RENDER_SCALE, e.y * RENDER_SCALE)) return
+                    drawFrameLocked(eng)
+                    eng.selectionHandles()
+                }
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                listener(resolveUrl(base, href), hit.text)
+                selectionScrollX = cachedScrollX
+                selectionScrollY = cachedScrollY
+                selectionUi.show(handles)
             }
 
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                // A tap while text is selected ends the selection, as in other browsers.
+                if (selectionUi.isActive) {
+                    selectionUi.dismiss()
+                    return true
+                }
                 // Report the tap as a click, so accessibility services see it.
                 performClick()
                 val wasFocused = synchronized(engineLock) { _engine?.isInputFocused == true }
@@ -1235,7 +1294,15 @@ class NirvanaView @JvmOverloads constructor(
     /**
      * Loads HTML content and triggers a re-render at current DPI + user zoom scale.
      */
+    /** Takes a text selection's handles and toolbar away (a new page, a closed tab). */
+    fun dismissTextSelection() {
+        selectionScrollX = Float.NaN
+        selectionScrollY = Float.NaN
+        if (selectionUi.isActive) selectionUi.dismiss(clearSelection = false)
+    }
+
     fun loadHtml(html: String, css: String = "") {
+        dismissTextSelection()
         currentHtml = html
         currentCss = css
         hasLoadedContent = true
@@ -1251,6 +1318,7 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     fun loadUrl(url: String) {
+        dismissTextSelection()
         post { datalistPopup.dismiss() }
         hasLoadedContent = true
         val tabEngine = synchronized(engineLock) {
@@ -1429,6 +1497,13 @@ class NirvanaView @JvmOverloads constructor(
             lastPostedScrollX = sx
             lastPostedScrollY = sy
             post { onPageScrolledListener?.invoke(sx, sy) }
+        }
+        // The selection's handles move with the text when the page scrolls.
+        if ((sx != selectionScrollX || sy != selectionScrollY) && !selectionScrollX.isNaN()) {
+            selectionScrollX = sx
+            selectionScrollY = sy
+            val handles = eng.selectionHandles()
+            post { selectionUi.follow(handles) }
         }
 
         if (vulkanSurfaceAttached && holder.surface.isValid) {

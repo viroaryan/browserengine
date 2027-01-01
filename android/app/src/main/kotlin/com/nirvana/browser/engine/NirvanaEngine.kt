@@ -831,6 +831,49 @@ class NirvanaEngine internal constructor(
         return nativeFindInPage(nativePtr, query, matchIndex)
     }
 
+    /** Long press on text: selects the word at the point. False when it is not on text. */
+    @Synchronized
+    fun selectWordAt(x: Float, y: Float): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeSelectWordAt(nativePtr, x, y)
+    }
+
+    /** Moves the selection's start ([start]) or end handle to the point. */
+    @Synchronized
+    fun dragSelectionHandle(start: Boolean, x: Float, y: Float): Boolean {
+        if (nativePtr == 0L) return false
+        return nativeDragSelectionHandle(nativePtr, start, x, y)
+    }
+
+    /** Selects the page's whole text. */
+    @Synchronized
+    fun selectAllText() {
+        if (nativePtr != 0L) nativeSelectAllText(nativePtr)
+    }
+
+    /** Ends the text selection. */
+    @Synchronized
+    fun clearTextSelection() {
+        if (nativePtr != 0L) nativeClearTextSelection(nativePtr)
+    }
+
+    /** The selected text as a reader sees it, or null. */
+    @Synchronized
+    fun selectedText(): String? {
+        if (nativePtr == 0L) return null
+        return nativeSelectedText(nativePtr)
+    }
+
+    /**
+     * Where the selection's handles go, as JSON in view pixels
+     * (`{"start":[x,y,h],"end":[x,y,h],"box":[l,t,r,b]}`), or null with no selection.
+     */
+    @Synchronized
+    fun selectionHandles(): String? {
+        if (nativePtr == 0L) return null
+        return nativeSelectionHandles(nativePtr)
+    }
+
     /** Ends Find in page: the highlights go. */
     @Synchronized
     fun clearFind() {
@@ -1007,6 +1050,12 @@ class NirvanaEngine internal constructor(
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
+    private external fun nativeSelectWordAt(enginePtr: Long, x: Float, y: Float): Boolean
+    private external fun nativeDragSelectionHandle(enginePtr: Long, start: Boolean, x: Float, y: Float): Boolean
+    private external fun nativeSelectAllText(enginePtr: Long)
+    private external fun nativeClearTextSelection(enginePtr: Long)
+    private external fun nativeSelectedText(enginePtr: Long): String?
+    private external fun nativeSelectionHandles(enginePtr: Long): String?
     private external fun nativeTakeScriptDownload(enginePtr: Long): String?
     private external fun nativeTakeScriptDownloadBytes(enginePtr: Long): ByteArray?
     private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)

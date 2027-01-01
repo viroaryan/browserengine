@@ -1075,6 +1075,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         nirvanaView.onLinkLongPressListener = { url, text -> showLinkActions(url, text) }
+        nirvanaView.onWebSearchListener = { text ->
+            runOnUiThread {
+                createNewTab(currentTab().isIncognito)
+                performSearch(text)
+            }
+        }
         nirvanaView.onEmbedClickListener = { watchUrl, _ ->
             runOnUiThread { openEmbed(watchUrl) }
         }

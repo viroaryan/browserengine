@@ -1163,6 +1163,19 @@
   });
   method(SP, 'toString', function toString() { var r = st(this).range; return r ? r.toString() : ''; });
 
+  // The user's own selection (a long press on text, the selection handles, Select all)
+  // is made through this same Selection, so the page sees selectionchange and
+  // getSelection() as in other browsers.
+  g.__nirvanaUserSelect = function (a, b) {
+    var o = g.__nirvanaSelOffsets || [0, 0];
+    try { selection.setBaseAndExtent(a, o[0], b, o[1]); } catch (e) { return false; }
+    return true;
+  };
+  g.__nirvanaUserSelectAll = function () {
+    var body = doc && (doc.body || doc.documentElement);
+    if (body) selection.selectAllChildren(body);
+  };
+  g.__nirvanaUserClearSelection = function () { selection.removeAllRanges(); };
   Object.defineProperty(g, 'getSelection', { value: function getSelection() { return selection; }, writable: true, configurable: true });
   if (doc) method(doc, 'getSelection', function getSelection() { return selection; });
 })();
