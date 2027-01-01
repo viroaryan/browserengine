@@ -716,7 +716,7 @@ CNAME next);
 
 Aryan said he sees no change in the browser after all the work. Two findings:
 
-- **CI never built the app.** It compiled Kotlin and clippy-checked the phone library, but no job built `libnirvana_engine.so` into an APK, so engine work reached a phone only after a manual local build (`scripts/build_android.ps1` on his machine). New CI job `apk` ("Installable APK (arm64)"): builds the library for aarch64 with the runner's NDK, strips it, runs `assembleRelease` and keeps the APK as a run artifact (`nirvana-browser-<sha>`, 30 days, about 23 MB). It runs on pushes to main and manual runs, not on pull requests. The runner signs with its own debug key, so the APK installs over a locally built one only after that one is uninstalled (which clears the app's data).
+- **The installable APK:** CI's own jobs never build the app, but the UI thread's `.github/workflows/android-apk.yml` (added Jan 1) does: every push to main that touches the engine or the app leaves `nirvana-apk` (the arm64 release APK with the engine library) under that run's Artifacts, plus emulator screenshots. I first added the same job to `ci.yml`, then found that workflow and removed mine as a duplicate. The runner signs with its own debug key, so that APK installs over a locally built one only after the local one is uninstalled (which clears the app's data).
 - The overflow menu's items (reader view, desktop site, dark web pages, find in page, save as PDF, share, add to start, clear data) were checked: each reaches the engine.
 
 **One Public Suffix List (`crates/nirvana_psl`).** Seven places each had their own short suffix list (15 to 300 entries) and disagreed about what one site is:
