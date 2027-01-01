@@ -395,3 +395,16 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
 - Seen, not fixed: in-flow table-internal displays inside a flex container
   are not blockified; a `display: contents` wrapper inside a flex container doesn't pass
   blockification to its children.
+
+## Round 24
+
+- Tables: the UA sheet now gives `caption` `display: table-caption` (it was an inline box
+  inside the table) and `table` `box-sizing: border-box`, as Chromium's html.css does, so
+  a bordered `width: 100%` table fits the screen instead of scrolling sideways by 2px.
+  `table.rs` `hoist_leading_captions` runs after the table's height is final: captions
+  before the rows are laid out again at the border box's width and placed above it, and
+  the border box moves down under them; the space goes into the table's top margin so
+  nothing around the table moves (CSS 2.1 §17.4). `table_caption_test.rs`.
+- Gradient "line" at the top of the Wikipedia flag: the gradient repeats into the 1px
+  border strip and the border is painted 1px lower than the box edge (sub-pixel
+  rounding). Minor; not fixed.

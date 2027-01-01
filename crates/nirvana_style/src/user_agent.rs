@@ -289,6 +289,9 @@ mark {
 table {
     display: table;
     border-spacing: 2px;
+    /* Chromium's html.css: a table's width includes its border, so a bordered
+       `width: 100%` table fits the screen. */
+    box-sizing: border-box;
 }
 
 table[rules] {
@@ -296,6 +299,7 @@ table[rules] {
 }
 
 caption {
+    display: table-caption;
     text-align: center;
 }
 

@@ -349,6 +349,49 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     lbox.table_bottom = (vs > 0.0 && !first_row).then_some(cursor_y);
 }
 
+/// CSS 2.1 §17.4: a table's captions sit outside its border box, in the table wrapper
+/// box, and are as wide as the border box. Layout first flows them inside the content box
+/// like any other child; once the table's height is known this moves each caption that
+/// comes before the rows above the border and the border box down below them. The space
+/// goes into the table's top margin, so the margin box (and everything after the table)
+/// stays where block layout put it.
+pub(crate) fn hoist_leading_captions(table: &mut LayoutBox, style_tree: &StyleTree) {
+    let is_caption = |c: &LayoutBox| {
+        !c.is_out_of_flow()
+            && !matches!(c.display_mode, Display::TableRow | Display::TableRowGroup)
+            && c.node_id().and_then(|id| style_tree.get_style(id)).is_some_and(|s| s.table_group == 3)
+    };
+    let n = table.children.iter().take_while(|c| is_caption(c)).count();
+    if n == 0 {
+        return;
+    }
+    let border_box = table.dimensions.border_box();
+    let old_room: f32 = table.children[..n].iter().map(|c| c.dimensions.margin_box().height()).sum();
+    let mut y = border_box.y();
+    for cap in &mut table.children[..n] {
+        let cb = Dimensions {
+            content: Rect::new(border_box.x(), y, border_box.width(), 0.0),
+            ..Default::default()
+        };
+        cap.layout(&cb, style_tree);
+        y += cap.dimensions.margin_box().height();
+    }
+    let new_room = y - border_box.y();
+    let rows_dy = new_room - old_room;
+    if rows_dy.abs() > 0.001 {
+        for child in &mut table.children[n..] {
+            child.shift_by(0.0, rows_dy);
+        }
+        if let Some(b) = table.table_bottom.as_mut() {
+            *b += rows_dy;
+        }
+    }
+    let d = &mut table.dimensions;
+    d.content.origin.y += new_room;
+    d.content.size.height = (d.content.size.height - old_room).max(0.0);
+    d.margin.top += new_room;
+}
+
 /// CSS 2.1 §17.5.2.1 fixed table layout: a column's width comes from its `<col>` width,
 /// else from the cell in the first row that starts it (split across a `colspan`); the
 /// columns left over share the rest of the table's width equally. When every column has a

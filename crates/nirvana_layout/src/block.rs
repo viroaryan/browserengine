@@ -125,6 +125,9 @@ impl LayoutBox {
 
         // 4. Final height resolution (must precede Pass 2 so `padding_box()` has final height!)
         self.calculate_block_height_with_cb(containing_block.content.height(), style);
+        if self.display_mode == Display::Table {
+            crate::table::hoist_leading_captions(self, style_tree);
+        }
         self.apply_line_relative_offsets(style, style_tree);
 
         // 5. Out-of-flow (`absolute` / `fixed`) descendants are laid out in the document-level
