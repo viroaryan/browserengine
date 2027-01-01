@@ -647,10 +647,21 @@ class MainActivity : AppCompatActivity() {
         tvBlockedBadge.background = Ui.rounded(pal.accentColor, r(8))
         tvBlockedBadge.setTextColor(pal.onAccent)
 
-        findInPageBar.setBackgroundColor(pal.controlBg)
+        // Find bar: the query in its own rounded field, the match count in an accent chip.
+        findInPageBar.setBackgroundColor(barColor)
+        etFindQuery.background = Ui.rounded(pal.controlBg, r(20))
+        etFindQuery.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 12), 0)
+        (etFindQuery.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.let {
+            it.topMargin = Ui.dp(this, 7)
+            it.bottomMargin = Ui.dp(this, 7)
+            it.marginEnd = Ui.dp(this, 8)
+            etFindQuery.layoutParams = it
+        }
+        tvFindCount.background = Ui.rounded(pal.accentSoftBg, r(11))
+        tvFindCount.setPadding(Ui.dp(this, 9), Ui.dp(this, 3), Ui.dp(this, 9), Ui.dp(this, 3))
         etFindQuery.setTextColor(primaryText)
         etFindQuery.setHintTextColor(secondaryText)
-        tvFindCount.setTextColor(secondaryText)
+        tvFindCount.setTextColor(pal.accentColor)
         btnFindPrev.setColorFilter(primaryText)
         btnFindNext.setColorFilter(primaryText)
         btnFindClose.setColorFilter(primaryText)

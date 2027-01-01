@@ -39,35 +39,68 @@ object PageDialogs {
         val head = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(activity, 20), 0, Ui.dp(activity, 20), Ui.dp(activity, 8))
+            setPadding(Ui.dp(activity, 20), 0, Ui.dp(activity, 20), Ui.dp(activity, 12))
         }
-        val logo = ImageView(activity).apply {
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
-                marginEnd = Ui.dp(activity, 10)
+        val tile = android.widget.FrameLayout(activity).apply {
+            background = Ui.rounded(p.controlBg, Ui.dp(activity, 12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40)).apply {
+                marginEnd = Ui.dp(activity, 12)
             }
         }
+        val logo = ImageView(activity).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(Ui.dp(activity, 22), Ui.dp(activity, 22), Gravity.CENTER)
+        }
         SiteIcons.bind(logo, tab.url, null, tab.title, p, fetch = false)
-        head.addView(logo)
-        head.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, tab.title.ifBlank { host }, 1))
+        tile.addView(logo)
+        head.addView(tile)
+        head.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, tab.title.ifBlank { host }, 2).apply {
+            layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
         f.body.addView(head)
 
-        f.body.addView(Ui.row(
-            activity, p,
-            if (isHttps) R.drawable.ic_lock else R.drawable.ic_lock_open,
-            if (isHttps) "Connection is secure" else "Connection is not secure",
+        // The connection's state as a coloured banner: green when encrypted, red when not.
+        val ok = p.shieldColor
+        val tint = if (isHttps) ok else p.dangerColor
+        val banner = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, if (p.isDark) 0x2E else 0x1C), Ui.dp(activity, 20).toFloat())
+            setPadding(Ui.dp(activity, 14), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 14))
+            layoutParams = LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 8))
+            }
+        }
+        banner.addView(android.widget.FrameLayout(activity).apply {
+            background = Ui.oval(tint)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40)).apply { marginEnd = Ui.dp(activity, 14) }
+            addView(ImageView(activity).apply {
+                setImageResource(if (isHttps) R.drawable.ic_lock else R.drawable.ic_lock_open)
+                setColorFilter(android.graphics.Color.WHITE)
+                layoutParams = android.widget.FrameLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20), Gravity.CENTER)
+            })
+        })
+        val bannerText = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bannerText.addView(Ui.text(activity, TextRole.BODY_STRONG, if (isHttps) p.primaryText else p.dangerColor,
+            if (isHttps) "Connection is secure" else "Connection is not secure"))
+        bannerText.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText,
             if (isHttps) "Information you send to this site is encrypted in transit."
-            else "Don't enter passwords or payment details on this site.",
-            iconTint = if (isHttps) p.primaryText else p.dangerColor,
-            titleColor = if (isHttps) p.primaryText else p.dangerColor
-        ))
+            else "Don't enter passwords or payment details on this site.").apply { setPadding(0, Ui.dp(activity, 3), 0, 0) })
+        banner.addView(bannerText)
+        f.body.addView(banner)
+
         f.body.addView(Ui.row(
             activity, p, R.drawable.ic_code,
             if (jsEnabled) "JavaScript is on" else "JavaScript is off",
-            "Change this in Settings, under Sites."
+            "Change this in Settings, under Sites.",
+            iconWell = Ui.Wells.ORANGE
         ))
         f.body.addView(Ui.row(
             activity, p, R.drawable.ic_desktop,
-            if (tab.desktopMode) "Showing the desktop site" else "Showing the mobile site"
+            if (tab.desktopMode) "Showing the desktop site" else "Showing the mobile site",
+            iconWell = Ui.Wells.BLUE
         ))
         if (metrics != null) {
             f.body.addView(Ui.row(
@@ -75,17 +108,18 @@ object PageDialogs {
                 "How Nirvana drew this page",
                 "Parse %.0f ms · Style %.0f ms · Layout %.0f ms · Paint %.0f ms".format(
                     metrics.parseMs, metrics.styleMs, metrics.layoutMs, metrics.rasterMs
-                )
+                ),
+                iconWell = Ui.Wells.INDIGO
             ))
         }
         f.body.addView(Ui.insetDivider(activity, p, 0).apply {
             (layoutParams as LinearLayout.LayoutParams).setMargins(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 6))
         })
-        f.body.addView(Ui.row(activity, p, R.drawable.ic_shield, "Ad and tracker blocking", trailing = Ui.valueTrailing(activity, p, null)) {
+        f.body.addView(Ui.row(activity, p, R.drawable.ic_shield, "Ad and tracker blocking", trailing = Ui.valueTrailing(activity, p, null), iconWell = Ui.Wells.GREEN) {
             f.dialog.dismiss()
             onOpenShield()
         })
-        f.body.addView(Ui.row(activity, p, R.drawable.ic_share, "Copy link") {
+        f.body.addView(Ui.row(activity, p, R.drawable.ic_copy, "Copy link", iconWell = Ui.Wells.SLATE) {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
             Toast.makeText(activity, "Link copied", Toast.LENGTH_SHORT).show()
@@ -110,8 +144,33 @@ object PageDialogs {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(Ui.dp(activity, 24), Ui.dp(activity, 8), Ui.dp(activity, 24), Ui.dp(activity, 16))
         }
-        val count = Ui.text(activity, TextRole.DISPLAY, p.primaryText, blockedCount.toString())
-        hero.addView(count)
+        // The count inside a shield badge: a green ring when blocking is on, grey when off.
+        val ringColor = if (adBlockEnabled) p.shieldColor else p.secondaryText
+        val badge = android.widget.FrameLayout(activity).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(ringColor, if (p.isDark) 0x2A else 0x18))
+                setStroke(Ui.dp(activity, 3), ringColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 132), Ui.dp(activity, 132)).apply {
+                bottomMargin = Ui.dp(activity, 10)
+            }
+        }
+        val badgeCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            )
+        }
+        badgeCol.addView(Ui.icon(activity, if (adBlockEnabled) R.drawable.ic_shield else R.drawable.ic_shield_off, 22, ringColor))
+        val count = Ui.text(activity, TextRole.DISPLAY, p.primaryText, blockedCount.toString()).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(activity, 2), 0, 0)
+        }
+        badgeCol.addView(count)
+        badge.addView(badgeCol)
+        hero.addView(badge)
         hero.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText,
             if (blockedCount == 1L) "request blocked on this tab" else "requests blocked on this tab").apply {
             setPadding(0, Ui.dp(activity, 4), 0, 0)
@@ -122,12 +181,12 @@ object PageDialogs {
         val sw = Ui.switch(activity, p, enabled)
         f.body.addView(Ui.row(activity, p, R.drawable.ic_shield, "Block ads and trackers",
             "Nirvana checks each request against its filter list before downloading it, and hides ad slots on the page.",
-            sw) {
+            sw, iconWell = Ui.Wells.GREEN) {
             enabled = !enabled
             sw.isChecked = enabled
             onToggleAdBlock(enabled)
         })
-        f.body.addView(Ui.row(activity, p, R.drawable.ic_refresh, "Reset the count") {
+        f.body.addView(Ui.row(activity, p, R.drawable.ic_refresh, "Reset the count", iconWell = Ui.Wells.SLATE) {
             onResetCount()
             count.text = "0"
         })
