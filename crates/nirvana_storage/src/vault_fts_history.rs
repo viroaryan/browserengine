@@ -3592,17 +3592,6 @@ impl EncryptedVaultEntry {
 // Origin & eTLD+1 Registrable Domain Matcher
 // ----------------------------------------------------------------------------
 
-/// Multi-part public suffixes for accurate eTLD+1 registrable domain extraction.
-const MULTI_PART_PUBLIC_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "com.au", "net.au", "org.au",
-    "edu.au", "gov.au", "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp", "co.nz", "net.nz", "org.nz",
-    "govt.nz", "com.br", "net.br", "org.br", "gov.br", "com.cn", "net.cn", "org.cn", "gov.cn",
-    "co.in", "net.in", "org.in", "gov.in", "ac.in", "co.kr", "or.kr", "go.kr", "com.sg", "org.sg",
-    "gov.sg", "com.mx", "org.mx", "gob.mx", "co.za", "org.za", "gov.za", "com.hk", "org.hk",
-    "gov.hk", "com.tw", "org.tw", "gov.tw", "co.il", "org.il", "gov.il", "github.io", "pages.dev",
-    "vercel.app", "netlify.app", "appspot.com", "herokuapp.com", "cloudfront.net",
-];
-
 /// Parsed URL origin components for credential autofill matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedOrigin {
@@ -3688,27 +3677,10 @@ impl OriginMatcher {
     /// Computes the eTLD+1 registrable domain for a lowercase `host`.
     pub fn registrable_domain(host: &str) -> String {
         let clean = host.trim_end_matches('.').to_ascii_lowercase();
-        if clean.is_empty()
-            || clean == "localhost"
-            || clean.starts_with('[')
-            || clean.chars().all(|c| c.is_ascii_digit() || c == '.')
-        {
+        if clean.is_empty() || clean.starts_with('[') {
             return clean;
         }
-
-        let labels: Vec<&str> = clean.split('.').collect();
-        if labels.len() <= 2 {
-            return clean;
-        }
-
-        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-        if MULTI_PART_PUBLIC_SUFFIXES.contains(&last_two.as_str()) {
-            if labels.len() >= 3 {
-                return format!("{}.{}", labels[labels.len() - 3], last_two);
-            }
-            return clean;
-        }
-        last_two
+        nirvana_psl::site(&clean)
     }
 
     /// Evaluates how well `stored_origin` matches `page_url`.
@@ -3723,8 +3695,8 @@ impl OriginMatcher {
         if stored.host == page.host {
             return Some(OriginMatchQuality::SameHost);
         }
-        // Prevent matching bare public suffixes (e.g., `co.uk`).
-        if MULTI_PART_PUBLIC_SUFFIXES.contains(&stored.registrable_domain.as_str()) {
+        // Never match across a bare public suffix (`co.uk`, `github.io`).
+        if nirvana_psl::is_public_suffix(&stored.registrable_domain) {
             return None;
         }
         if stored.registrable_domain == page.registrable_domain {
@@ -3743,7 +3715,9 @@ impl OriginMatcher {
         if rp == host {
             return true;
         }
-        if MULTI_PART_PUBLIC_SUFFIXES.contains(&rp.as_str()) {
+        // An RP ID may not be a public suffix: `com` or `github.io` would cover every
+        // site under it.
+        if nirvana_psl::is_public_suffix(&rp) {
             return false;
         }
         host.ends_with(&format!(".{rp}"))

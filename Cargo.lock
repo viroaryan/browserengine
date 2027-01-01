@@ -1367,6 +1367,7 @@ dependencies = [
 name = "nirvana_adblock"
 version = "0.1.0"
 dependencies = [
+ "nirvana_psl",
  "nirvana_url",
 ]
 
@@ -1393,6 +1394,7 @@ dependencies = [
  "nirvana_media",
  "nirvana_net",
  "nirvana_pdf",
+ "nirvana_psl",
  "nirvana_storage",
  "nirvana_style",
  "nirvana_sw",
@@ -1511,6 +1513,7 @@ name = "nirvana_ipc"
 version = "0.1.0"
 dependencies = [
  "nirvana_dom",
+ "nirvana_psl",
  "nirvana_url",
 ]
 
@@ -1560,6 +1563,7 @@ version = "0.1.0"
 dependencies = [
  "native-tls",
  "nirvana_core",
+ "nirvana_psl",
  "nirvana_url",
  "rustls",
  "webpki-roots",
@@ -1577,6 +1581,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nirvana_psl"
+version = "0.1.0"
+
+[[package]]
 name = "nirvana_shader"
 version = "0.1.0"
 
@@ -1585,6 +1593,7 @@ name = "nirvana_storage"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
+ "nirvana_psl",
  "nirvana_url",
  "nirvana_workers",
  "priti12",

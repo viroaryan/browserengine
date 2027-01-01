@@ -711,3 +711,27 @@ CNAME next);
 - Test: `nirvana_android/tests/style_length_and_key_which_test.rs` (3).
 - Checked and left for later (big jobs): the JS `URL` class and `nirvana_url` are not WHATWG (no IDNA, no percent-encoding, credentials dropped, hex IPv4 kept); the Navigation API (`window.navigation`) is absent; WebGL `texImage2D` takes only typed arrays; `:valid`/`:invalid` don't match in the Rust style matcher (validity lives only in JS); `OffscreenCanvas`, `createImageBitmap` and `AudioContext` are missing.
 - Stopped here on Aryan's word (Dec 31). Suggested next round when work restarts: the engine has 6 separate "same site?" functions, each with its own public-suffix list (cookies, process isolation, adblock can disagree). Fold them into one.
+
+## Round 39 (Jan 1, restart)
+
+Aryan said he sees no change in the browser after all the work. Two findings:
+
+- **CI never built the app.** It compiled Kotlin and clippy-checked the phone library, but no job built `libnirvana_engine.so` into an APK, so engine work reached a phone only after a manual local build (`scripts/build_android.ps1` on his machine). New CI job `apk` ("Installable APK (arm64)"): builds the library for aarch64 with the runner's NDK, strips it, runs `assembleRelease` and keeps the APK as a run artifact (`nirvana-browser-<sha>`, 30 days, about 23 MB). It runs on pushes to main and manual runs, not on pull requests. The runner signs with its own debug key, so the APK installs over a locally built one only after that one is uninstalled (which clears the app's data).
+- The overflow menu's items (reader view, desktop site, dark web pages, find in page, save as PDF, share, add to start, clear data) were checked: each reaches the engine.
+
+**One Public Suffix List (`crates/nirvana_psl`).** Seven places each had their own short suffix list (15 to 300 entries) and disagreed about what one site is:
+
+| Where | Used for | Missing before (examples) |
+|---|---|---|
+| `nirvana_net` `web_security::registrable_domain` | SameSite and partitioned-cookie keys | github.io, everything but 18 two-label suffixes |
+| `nirvana_net` `chrome_net_zstd::PublicSuffixTable` | `Sec-Fetch-Site`, cookie jar's public-suffix refusal | ~300 curated rules only |
+| `nirvana_ipc` `isolation` / `extensions_mv3` | which sites share a process; extension host permissions | com.ng, web.app, blogspot.com |
+| `nirvana_adblock` `cosmetic_rules` / `privacy_shield` | `$third-party` and `$domain` checks | cosmetic: github.io (15 suffixes) |
+| `nirvana_storage` vault `OriginMatcher` | which saved logins fill on a page; WebAuthn RP IDs | web.app, blogspot.com, com.ng; any single label (`com`) |
+| `nirvana_android` `autofill_media_ux::is_public_suffix` | WebAuthn RP ID check | ~90 entries |
+
+- `nirvana_psl` compiles in the full list from publicsuffix.org (fetched from its official GitHub repository, comments removed, MPL-2.0 header kept, listed in NOTICE): 10,646 lines, ICANN and private sections, indexed on first use. It passes the list's own checkPublicSuffix vectors (wildcards, exceptions, Japan, `*.ck`/`!www.ck`, K12, IDN in Unicode).
+- Every function above now asks `nirvana_psl` (`site`, `registrable_domain(_in)`, `is_public_suffix(_in)`); the old lists are deleted. `PublicSuffixTable` is a thin wrapper (its unused `add_rule` is gone).
+- Real bugs this fixed (each test fails on the old code): a saved login for `shop.com.ng` filled on `evil.com.ng`, and one for `alice.web.app` on `bob.web.app`; a WebAuthn RP ID of `com` matched every .com site; `shop.com.ng` and `evil.com.ng` shared a process; adblock's cosmetic rules treated every github.io site as first-party to every other.
+- Tests: `nirvana_psl/tests/psl_test.rs` (3), `nirvana_storage/tests/vault_public_suffix_test.rs` (2), `nirvana_ipc/tests/isolation_public_suffix_test.rs` (1), `nirvana_adblock/tests/third_party_public_suffix_test.rs` (1). Suite: 3937 pass, 1 known failure (Hindi PDF).
+- Left: hosts in `xn--` form match only ASCII rules (no punycode decoding); the JS `URL` class and `nirvana_url` are still not WHATWG (next round).

@@ -40,6 +40,13 @@ engine's own PNG/JPEG/WebP/GIF, Brotli and WOFF2 decoders are checked against).
 The Android application also uses AndroidX and Material Components libraries
 (Apache-2.0).
 
+DATA
+
+  Public Suffix List  which part of a host name is one site      MPL-2.0
+  (publicsuffix.org)  (cookies, SameSite, process isolation,
+                      adblock third-party checks, history)
+                      crates/nirvana_psl/data (comments removed)
+
 FONTS
 
   Font    Where                                        License

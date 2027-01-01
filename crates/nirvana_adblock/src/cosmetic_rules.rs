@@ -79,21 +79,8 @@ pub fn host_matches_domain(host: &str, domain: &str) -> bool {
 
 /// Lightweight eTLD+1 registrable domain extractor for `$third-party` evaluation.
 pub fn registrable_domain(host: &str) -> String {
-    const TWO_LABEL_TLDS: &[&str] = &[
-        "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp",
-        "co.nz", "com.br", "com.cn", "co.in", "com.sg", "co.kr",
-    ];
-    let h = normalize_host(host);
-    let labels: Vec<&str> = h.split('.').collect();
-    if labels.len() <= 2 {
-        return h;
-    }
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    if TWO_LABEL_TLDS.contains(&last_two.as_str()) {
-        format!("{}.{}", labels[labels.len() - 3], last_two)
-    } else {
-        last_two
-    }
+    // The engine-wide Public Suffix List, so `$third-party` agrees with the cookie jar.
+    nirvana_psl::site(&normalize_host(host))
 }
 
 /// Domain inclusion/exclusion predicate (`$domain=a.com|~b.com` or `a.com,~b.com##...`).

@@ -27,6 +27,7 @@ mimalloc = ["dep:mimalloc"]
 mimalloc = { version = "0.1", default-features = false, optional = true }
 nirvana_core = { path = "../nirvana_core" }
 nirvana_url = { path = "../nirvana_url" }
+nirvana_psl = { path = "../nirvana_psl" }
 nirvana_dom = { path = "../nirvana_dom" }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_css = { path = "../nirvana_css" }

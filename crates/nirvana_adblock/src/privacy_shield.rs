@@ -311,122 +311,26 @@ pub fn is_ip_literal(host: &str) -> bool {
     count == 4
 }
 
-/// Embedded Public Suffix / eTLD+1 matcher covering country-code multi-label TLDs,
-/// standard multi-label registry suffixes, and common platform hosting suffixes.
-#[derive(Debug, Clone)]
-pub struct PublicSuffixMatcher {
-    multi_label_suffixes: HashSet<&'static str>,
-}
-
-impl Default for PublicSuffixMatcher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// Registrable-domain (eTLD+1) lookups for the shield, backed by the engine's one copy
+/// of the Public Suffix List ([`nirvana_psl`]), so the shield's idea of a site matches
+/// the cookie jar's and process isolation's.
+#[derive(Debug, Clone, Default)]
+pub struct PublicSuffixMatcher;
 
 impl PublicSuffixMatcher {
-    /// Constructs a `PublicSuffixMatcher` populated with multi-label public suffixes.
+    /// A matcher. The list itself is shared and indexed on first use.
     pub fn new() -> Self {
-        const SUFFIXES: &[&str] = &[
-            // UK / Australia / NZ / JP / KR / CN / TW / HK / SG / IN / BR / ZA / IL / TR
-            "co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk", "me.uk", "ltd.uk", "plc.uk",
-            "sch.uk", "mod.uk", "nhs.uk", "police.uk",
-            "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
-            "co.nz", "net.nz", "org.nz", "govt.nz", "ac.nz", "geek.nz", "kiwi.nz",
-            "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ad.jp", "ed.jp", "gr.jp", "lg.jp",
-            "co.kr", "ne.kr", "or.kr", "re.kr", "pe.kr", "go.kr", "ac.kr",
-            "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
-            "com.tw", "net.tw", "org.tw", "edu.tw", "gov.tw", "idv.tw",
-            "com.hk", "net.hk", "org.hk", "edu.hk", "gov.hk", "idv.hk",
-            "com.sg", "net.sg", "org.sg", "edu.sg", "gov.sg", "per.sg",
-            "co.in", "net.in", "org.in", "firm.in", "gen.in", "ind.in", "ac.in", "edu.in", "gov.in",
-            "com.br", "net.br", "org.br", "gov.br", "edu.br", "mil.br", "art.br", "tv.br",
-            "co.za", "org.za", "net.za", "gov.za", "ac.za", "web.za",
-            "co.il", "org.il", "net.il", "ac.il", "gov.il", "muni.il",
-            "com.tr", "net.tr", "org.tr", "biz.tr", "info.tr", "gen.tr", "web.tr", "gov.tr", "edu.tr",
-            // Europe / Americas / Asia / Africa
-            "com.mx", "org.mx", "net.mx", "edu.mx", "gob.mx",
-            "com.ar", "org.ar", "net.ar", "gob.ar", "edu.ar",
-            "com.co", "org.co", "net.co", "gov.co", "edu.co",
-            "com.pe", "org.pe", "net.pe", "gob.pe", "edu.pe",
-            "com.ve", "org.ve", "net.ve", "gob.ve", "edu.ve",
-            "com.ec", "org.ec", "net.ec", "gob.ec", "edu.ec",
-            "com.uy", "org.uy", "net.uy", "gub.uy", "edu.uy",
-            "com.py", "org.py", "net.py", "gov.py", "edu.py",
-            "com.bo", "org.bo", "net.bo", "gob.bo", "edu.bo",
-            "com.ua", "org.ua", "net.ua", "kiev.ua", "in.ua", "gov.ua", "edu.ua",
-            "com.pl", "net.pl", "org.pl", "info.pl", "waw.pl", "gov.pl", "edu.pl",
-            "co.id", "or.id", "ac.id", "go.id", "web.id", "my.id", "sch.id",
-            "com.my", "net.my", "org.my", "gov.my", "edu.my",
-            "co.th", "in.th", "or.th", "ac.th", "go.th", "net.th",
-            "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn",
-            "com.ph", "net.ph", "org.ph", "gov.ph", "edu.ph",
-            "com.pk", "net.pk", "org.pk", "edu.pk", "gov.pk",
-            "com.bd", "net.bd", "org.bd", "edu.bd", "gov.bd",
-            "com.eg", "net.eg", "org.eg", "edu.eg", "gov.eg",
-            "com.sa", "net.sa", "org.sa", "edu.sa", "gov.sa",
-            "com.ng", "net.ng", "org.ng", "edu.ng", "gov.ng",
-            "co.ke", "or.ke", "ne.ke", "go.ke", "ac.ke",
-            "co.tz", "or.tz", "ne.tz", "go.tz", "ac.tz",
-            "co.ug", "or.ug", "ne.ug", "go.ug", "ac.ug",
-            "com.gh", "org.gh", "edu.gh", "gov.gh",
-            "co.ma", "net.ma", "org.ma", "ac.ma", "gov.ma",
-            "com.ru", "net.ru", "org.ru", "pp.ru", "spb.ru", "msk.ru",
-            "asso.fr", "nom.fr", "tm.fr", "gouv.fr",
-            "co.at", "or.at", "gv.at", "ac.at",
-            "co.hu", "org.hu", "gov.hu", "edu.hu",
-            "co.rs", "org.rs", "in.rs", "edu.rs", "gov.rs",
-            "com.gr", "net.gr", "org.gr", "edu.gr", "gov.gr",
-            "com.pt", "net.pt", "org.pt", "edu.pt", "gov.pt",
-            "com.es", "nom.es", "org.es", "gob.es", "edu.es",
-            "co.it", "edu.it", "gov.it",
-            "co.de", "com.de",
-            // Private/Platform public suffixes (PSL private section)
-            "github.io", "gitlab.io", "bitbucket.io", "pages.dev", "workers.dev",
-            "r2.dev", "vercel.app", "netlify.app", "netlify.com", "herokuapp.com",
-            "appspot.com", "web.app", "firebaseapp.com", "cloudfront.net",
-            "s3.amazonaws.com", "s3-us-west-2.amazonaws.com", "s3-eu-west-1.amazonaws.com",
-            "execute-api.us-east-1.amazonaws.com", "azurewebsites.net", "blob.core.windows.net",
-            "blogspot.com", "wordpress.com", "tumblr.com", "wixsite.com", "webflow.io",
-            "glitch.me", "repl.co", "fly.dev", "render.com", "onrender.com", "surge.sh",
-            "deno.dev", "ngrok.io", "trycloudflare.com", "duckdns.org", "ddns.net",
-            "eu.org", "us.org", "uk.com", "eu.com", "us.com", "de.com", "co.com",
-        ];
-        let mut set = HashSet::with_capacity(SUFFIXES.len() * 2);
-        for &s in SUFFIXES {
-            set.insert(s);
-        }
-        Self {
-            multi_label_suffixes: set,
-        }
+        Self
     }
 
-    /// Computes the registrable domain (eTLD+1) for a hostname.
+    /// The registrable domain (eTLD+1) of a hostname, or the normalized host itself when
+    /// it has none (an IP address, `localhost`, a public suffix).
     pub fn registrable_domain(&self, host: &str) -> String {
         let norm = normalize_hostname(host);
         if norm.is_empty() || is_ip_literal(&norm) {
             return norm;
         }
-        let labels: Vec<&str> = norm.split('.').filter(|l| !l.is_empty()).collect();
-        if labels.len() <= 2 {
-            return labels.join(".");
-        }
-        if labels.len() >= 4 {
-            let last_three = format!(
-                "{}.{}.{}",
-                labels[labels.len() - 3],
-                labels[labels.len() - 2],
-                labels[labels.len() - 1]
-            );
-            if self.multi_label_suffixes.contains(last_three.as_str()) {
-                return format!("{}.{}", labels[labels.len() - 4], last_three);
-            }
-        }
-        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-        if self.multi_label_suffixes.contains(last_two.as_str()) {
-            return format!("{}.{}", labels[labels.len() - 3], last_two);
-        }
-        last_two
+        nirvana_psl::site(&norm)
     }
 
     /// Returns `true` when `request_host` and `document_host` have different registrable domains.

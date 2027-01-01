@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 nirvana_url = { path = "../nirvana_url" }
+nirvana_psl = { path = "../nirvana_psl" }
 nirvana_workers = { path = "../nirvana_workers" }
 priti12 = { path = "../priti12" }
 # OS randomness for vault salts, nonces and keys (already in the tree through rustls/ring).

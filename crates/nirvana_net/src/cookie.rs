@@ -174,16 +174,10 @@ impl Cookie {
 }
 
 /// Parses a `Set-Cookie` header value into a `Cookie`.
-/// Whether `domain` is a public suffix (the ICANN and private sections of the list in
-/// [`crate::chrome_net_zstd::PublicSuffixTable`], plus the implicit `*` rule for an unknown TLD).
+/// Whether `domain` is a public suffix (the engine-wide list in [`nirvana_psl`]: ICANN
+/// and private sections, plus the implicit `*` rule for an unknown TLD).
 fn is_public_suffix(domain: &str) -> bool {
-    static TABLE: std::sync::OnceLock<crate::chrome_net_zstd::PublicSuffixTable> = std::sync::OnceLock::new();
-    let d = domain.trim_end_matches('.');
-    if d.is_empty() || d.parse::<std::net::IpAddr>().is_ok() {
-        return false;
-    }
-    let labels = d.split('.').count();
-    TABLE.get_or_init(Default::default).public_suffix_label_count(d) >= labels
+    nirvana_psl::is_public_suffix(domain)
 }
 
 pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) -> Option<Cookie> {

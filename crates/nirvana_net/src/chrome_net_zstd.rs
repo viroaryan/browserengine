@@ -369,15 +369,11 @@ fn is_ipv6_loopback(s: &str) -> bool {
     false
 }
 
-/// Curated Public Suffix List (PSL) engine for accurate `eTLD+1` registrable domain computation.
-///
-/// Supports standard rules (`co.uk`, `com.au`), wildcard rules (`*.ck`, `*.bd`),
-/// exception rules (`!www.ck`), and common private hosting suffixes (`github.io`, `appspot.com`).
+/// `eTLD+1` lookups on the engine-wide Public Suffix List ([`nirvana_psl`]): the whole
+/// list, with its wildcard (`*.ck`) and exception (`!www.ck`) rules, and the private
+/// section (`github.io`, `vercel.app`) unless it is switched off.
 #[derive(Debug, Clone)]
 pub struct PublicSuffixTable {
-    exact_rules: HashSet<String>,
-    wildcard_parents: HashSet<String>,
-    exception_rules: HashSet<String>,
     include_private: bool,
 }
 
@@ -388,38 +384,9 @@ impl Default for PublicSuffixTable {
 }
 
 impl PublicSuffixTable {
-    /// Creates a new `PublicSuffixTable` populated with standard ICANN and optionally private suffixes.
+    /// A table over the ICANN section and, when `include_private`, the private one.
     pub fn new(include_private: bool) -> Self {
-        let mut table = Self {
-            exact_rules: HashSet::with_capacity(256),
-            wildcard_parents: HashSet::with_capacity(32),
-            exception_rules: HashSet::with_capacity(16),
-            include_private,
-        };
-        for &rule in ICANN_PUBLIC_SUFFIXES {
-            table.add_rule(rule);
-        }
-        if include_private {
-            for &rule in PRIVATE_PUBLIC_SUFFIXES {
-                table.add_rule(rule);
-            }
-        }
-        table
-    }
-
-    /// Adds a single PSL rule (`example`, `*.example`, or `!sub.example`).
-    pub fn add_rule(&mut self, raw_rule: &str) {
-        let trimmed = raw_rule.trim().to_ascii_lowercase();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
-            return;
-        }
-        if let Some(exc) = trimmed.strip_prefix('!') {
-            self.exception_rules.insert(exc.to_string());
-        } else if let Some(wild) = trimmed.strip_prefix("*.") {
-            self.wildcard_parents.insert(wild.to_string());
-        } else {
-            self.exact_rules.insert(trimmed);
-        }
+        Self { include_private }
     }
 
     /// Returns whether private suffixes (e.g. `github.io`, `vercel.app`) are active.
@@ -427,151 +394,29 @@ impl PublicSuffixTable {
         self.include_private
     }
 
-    /// Finds the matching public suffix length (in labels) for `domain`.
+    /// The number of labels in `domain`'s public suffix (1 for an unknown TLD, by the
+    /// implicit `*` rule; 0 for an empty name or an IP address).
     pub fn public_suffix_label_count(&self, domain: &str) -> usize {
-        let clean = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        if clean.is_empty() {
-            return 0;
+        let labels = domain.trim().trim_end_matches('.').split('.').count();
+        match nirvana_psl::registrable_domain_in(domain, self.include_private) {
+            Some(reg) => reg.split('.').count() - 1,
+            None if nirvana_psl::is_public_suffix_in(domain, self.include_private) => labels,
+            None => 0,
         }
-        let labels: Vec<&str> = clean.split('.').collect();
-        let n = labels.len();
-        let mut best_len = 1usize; // Implicit `*` prevailing rule per PSL spec
-
-        for start in 0..n {
-            let candidate = labels[start..].join(".");
-            let cand_len = n - start;
-
-            if self.exception_rules.contains(&candidate) {
-                // Exception rule always wins and strips the leftmost label of the exception.
-                return cand_len.saturating_sub(1).max(1);
-            }
-            if self.exact_rules.contains(&candidate) && cand_len >= best_len {
-                best_len = cand_len;
-            }
-            if start > 0 {
-                // Check wildcard `*.candidate` which matches `labels[start-1].candidate`
-                if self.wildcard_parents.contains(&candidate) && (cand_len + 1) > best_len {
-                    best_len = cand_len + 1;
-                }
-            }
-        }
-        best_len
     }
 
     /// Computes the registrable domain (`eTLD+1`) for a DNS hostname.
     ///
     /// Returns `None` if `domain` is itself a public suffix, an IP address, or empty.
     pub fn etld_plus_one(&self, domain: &str) -> Option<String> {
-        let clean = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        if clean.is_empty() || is_valid_ipv4_literal(&clean) || is_valid_ipv6_literal(&clean) {
-            return None;
-        }
-        let labels: Vec<&str> = clean.split('.').collect();
-        if labels.iter().any(|l| l.is_empty()) {
-            return None;
-        }
-        let suffix_labels = self.public_suffix_label_count(&clean);
-        if labels.len() <= suffix_labels {
-            return None;
-        }
-        let start = labels.len() - suffix_labels - 1;
-        Some(labels[start..].join("."))
+        nirvana_psl::registrable_domain_in(domain, self.include_private)
     }
 }
 
 /// Convenience helper computing `eTLD+1` with the default [`PublicSuffixTable`].
 pub fn etld_plus_one(domain: &str) -> Option<String> {
-    PublicSuffixTable::default().etld_plus_one(domain)
+    nirvana_psl::registrable_domain(domain)
 }
-
-/// Curated ICANN Public Suffix List entries covering major single- and multi-label TLDs.
-const ICANN_PUBLIC_SUFFIXES: &[&str] = &[
-    // Generic & sponsored TLDs
-    "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name", "pro",
-    "io", "dev", "app", "page", "ai", "co", "me", "tv", "cc", "gg", "xyz", "tech",
-    "cloud", "site", "online", "store", "blog", "news", "media", "design", "live",
-    "studio", "digital", "network", "systems", "solutions", "services", "agency",
-    // Country-code TLDs and major multi-label SLDs
-    "uk", "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "plc.uk", "ltd.uk", "sch.uk",
-    "au", "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
-    "nz", "co.nz", "net.nz", "org.nz", "govt.nz", "ac.nz", "school.nz", "geek.nz",
-    "jp", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp", "gr.jp", "lg.jp", "ad.jp",
-    "in", "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in", "nic.in", "ac.in", "edu.in", "res.in", "gov.in", "mil.in",
-    "cn", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
-    "hk", "com.hk", "edu.hk", "gov.hk", "idv.hk", "net.hk", "org.hk",
-    "tw", "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw", "idv.tw",
-    "kr", "co.kr", "ne.kr", "or.kr", "re.kr", "pe.kr", "go.kr", "mil.kr", "ac.kr", "hs.kr", "ms.kr", "es.kr", "sc.kr", "kg.kr",
-    "sg", "com.sg", "net.sg", "org.sg", "gov.sg", "edu.sg",
-    "br", "com.br", "net.br", "org.br", "gov.br", "edu.br", "ind.br", "inf.br",
-    "mx", "com.mx", "org.mx", "gob.mx", "edu.mx", "net.mx",
-    "ar", "com.ar", "net.ar", "org.ar", "gob.ar", "edu.ar",
-    "za", "co.za", "org.za", "net.za", "gov.za", "ac.za", "edu.za", "web.za",
-    "il", "co.il", "org.il", "net.il", "ac.il", "gov.il", "muni.il", "idf.il",
-    "tr", "com.tr", "net.tr", "org.tr", "gov.tr", "edu.tr", "gen.tr", "biz.tr",
-    "ua", "com.ua", "net.ua", "org.ua", "gov.ua", "edu.ua", "kiev.ua",
-    "pl", "com.pl", "net.pl", "org.pl", "gov.pl", "edu.pl", "info.pl", "waw.pl",
-    "de", "fr", "nl", "be", "ch", "at", "it", "es", "com.es", "nom.es", "org.es", "gob.es", "edu.es",
-    "pt", "com.pt", "edu.pt", "gov.pt", "int.pt", "net.pt", "nome.pt", "org.pt",
-    "se", "no", "dk", "fi", "is", "ie", "ca", "us", "ru", "com.ru", "net.ru", "org.ru",
-    "my", "com.my", "net.my", "org.my", "gov.my", "edu.my",
-    "id", "co.id", "or.id", "ac.id", "go.id", "web.id", "my.id", "sch.id",
-    "th", "co.th", "or.th", "ac.th", "go.th", "in.th", "mi.th", "net.th",
-    "vn", "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn", "int.vn", "ac.vn", "biz.vn",
-    "ph", "com.ph", "net.ph", "org.ph", "gov.ph", "edu.ph",
-    "pk", "com.pk", "net.pk", "org.pk", "gov.pk", "edu.pk",
-    "eg", "com.eg", "edu.eg", "eun.eg", "gov.eg", "mil.eg", "name.eg", "net.eg", "org.eg", "sci.eg",
-    "ng", "com.ng", "org.ng", "gov.ng", "edu.ng", "net.ng",
-    "ke", "co.ke", "or.ke", "ne.ke", "go.ke", "ac.ke", "sc.ke", "me.ke",
-    // Wildcard and exception PSL examples (RFC / Mozilla PSL standard)
-    "*.ck", "!www.ck",
-    "*.bd", "*.kh", "*.kw", "*.mm", "*.np", "*.pg", "*.ye",
-    "*.kawasaki.jp", "!city.kawasaki.jp",
-    "*.kobe.jp", "!city.kobe.jp",
-    "*.nagoya.jp", "!city.nagoya.jp",
-    "*.sapporo.jp", "!city.sapporo.jp",
-    "*.sendai.jp", "!city.sendai.jp",
-    "*.yokohama.jp", "!city.yokohama.jp",
-];
-
-/// Private hosting suffixes recognized by Chrome's Public Suffix List.
-const PRIVATE_PUBLIC_SUFFIXES: &[&str] = &[
-    "github.io",
-    "gitlab.io",
-    "githubusercontent.com",
-    "appspot.com",
-    "blogspot.com",
-    "firebaseapp.com",
-    "web.app",
-    "run.app",
-    "cloudfunctions.net",
-    "googleusercontent.com",
-    "cloudfront.net",
-    "amazonaws.com",
-    "s3.amazonaws.com",
-    "s3-us-west-2.amazonaws.com",
-    "execute-api.us-east-1.amazonaws.com",
-    "pages.dev",
-    "workers.dev",
-    "r2.dev",
-    "vercel.app",
-    "now.sh",
-    "netlify.app",
-    "netlify.com",
-    "herokuapp.com",
-    "herokudns.com",
-    "azurewebsites.net",
-    "azurestaticapps.net",
-    "blob.core.windows.net",
-    "fly.dev",
-    "onrender.com",
-    "railway.app",
-    "surge.sh",
-    "glitch.me",
-    "repl.co",
-    "deno.dev",
-    "fastly.net",
-    "akamaized.net",
-];
 
 // ============================================================================
 // SECTION 2: FETCH METADATA (`Sec-Fetch-*`) (G-02)

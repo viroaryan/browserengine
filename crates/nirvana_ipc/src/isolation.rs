@@ -153,94 +153,17 @@ impl fmt::Display for SiteOrigin {
     }
 }
 
-/// Common multi-label public suffixes for accurate eTLD+1 extraction without
-/// requiring an external Public Suffix List crate.
-const MULTI_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
-    "co.uk",
-    "org.uk",
-    "gov.uk",
-    "ac.uk",
-    "me.uk",
-    "net.uk",
-    "com.au",
-    "net.au",
-    "org.au",
-    "edu.au",
-    "gov.au",
-    "co.jp",
-    "ne.jp",
-    "or.jp",
-    "go.jp",
-    "ac.jp",
-    "co.in",
-    "net.in",
-    "org.in",
-    "gov.in",
-    "ac.in",
-    "com.br",
-    "org.br",
-    "gov.br",
-    "net.br",
-    "com.cn",
-    "net.cn",
-    "org.cn",
-    "gov.cn",
-    "edu.cn",
-    "co.nz",
-    "org.nz",
-    "govt.nz",
-    "co.za",
-    "org.za",
-    "gov.za",
-    "co.kr",
-    "or.kr",
-    "go.kr",
-    "com.sg",
-    "org.sg",
-    "gov.sg",
-    "com.mx",
-    "org.mx",
-    "gob.mx",
-    "com.tr",
-    "org.tr",
-    "gov.tr",
-    "co.il",
-    "org.il",
-    "gov.il",
-    "github.io",
-    "pages.dev",
-    "vercel.app",
-    "netlify.app",
-    "herokuapp.com",
-];
-
 /// Computes the registrable eTLD+1 domain for a normalized lowercase hostname.
 ///
 /// IP literals (IPv4 / bracketed IPv6) and `localhost` are returned unchanged.
 pub fn registrable_domain(host: &str) -> String {
     let trimmed = host.trim_end_matches('.');
-    if trimmed.is_empty()
-        || trimmed == "localhost"
-        || trimmed.starts_with('[')
-        || trimmed.parse::<std::net::Ipv4Addr>().is_ok()
-    {
+    if trimmed.is_empty() || trimmed.starts_with('[') {
         return trimmed.to_string();
     }
-
-    let labels: Vec<&str> = trimmed.split('.').collect();
-    if labels.len() <= 2 {
-        return trimmed.to_string();
-    }
-
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    if MULTI_LABEL_PUBLIC_SUFFIXES.contains(&last_two.as_str()) {
-        if labels.len() >= 3 {
-            return format!("{}.{}", labels[labels.len() - 3], last_two);
-        }
-        return trimmed.to_string();
-    }
-
-    last_two
+    // The engine-wide Public Suffix List: `alice.github.io` and `bob.github.io` get
+    // separate processes, as they get separate cookies.
+    nirvana_psl::site(trimmed)
 }
 
 // ============================================================================

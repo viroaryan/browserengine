@@ -253,26 +253,10 @@ pub fn base64_encode(input: &[u8]) -> String {
 // 1. CHIPS Partitioned Cookies (Double-Keyed `(top_level_site, host)` Jar)
 // ============================================================================
 
-/// Common two-label public suffixes for lightweight eTLD+1 site computation.
-const MULTI_LABEL_PSL: &[&str] = &[
-    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp",
-    "or.jp", "co.nz", "com.br", "com.cn", "com.mx", "co.in", "com.sg", "co.kr", "com.tw",
-];
-
 /// Compute the registrable domain (eTLD+1) for a hostname.
 pub fn registrable_domain(host: &str) -> String {
-    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if h.parse::<IpAddr>().is_ok() || !h.contains('.') {
-        return h;
-    }
-    let labels: Vec<&str> = h.split('.').collect();
-    if labels.len() >= 3 {
-        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-        if MULTI_LABEL_PSL.contains(&last_two.as_str()) {
-            return format!("{}.{}", labels[labels.len() - 3], last_two);
-        }
-    }
-    format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1])
+    // The engine-wide Public Suffix List: the same answer the cookie jar gives.
+    nirvana_psl::site(host)
 }
 
 /// Schemeful site key `(scheme, registrable_domain)` used for CHIPS partitioning and SameSite checks.

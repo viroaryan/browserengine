@@ -451,33 +451,11 @@ pub fn is_public_suffix(domain: &str) -> bool {
     if d.is_empty() {
         return true;
     }
-    // Single-label domains (except localhost) are TLDs/public suffixes.
-    if !d.contains('.') {
-        return d != "localhost";
+    // `localhost` is a valid relying party ID for local development.
+    if d == "localhost" {
+        return false;
     }
-    const MULTI_PART_PUBLIC_SUFFIXES: &[&str] = &[
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au",
-        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-        "co.in", "net.in", "org.in", "gov.in", "ac.in", "nic.in",
-        "com.br", "net.br", "org.br", "gov.br",
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-        "co.kr", "or.kr", "ne.kr", "go.kr",
-        "com.mx", "org.mx", "gob.mx",
-        "com.sg", "org.sg", "edu.sg", "gov.sg",
-        "com.hk", "org.hk", "edu.hk", "gov.hk",
-        "com.tw", "org.tw", "edu.tw", "gov.tw",
-        "co.nz", "net.nz", "org.nz", "govt.nz",
-        "co.za", "org.za", "gov.za", "ac.za",
-        "com.tr", "org.tr", "gov.tr", "edu.tr",
-        "com.ar", "org.ar", "gov.ar",
-        "com.pl", "net.pl", "org.pl",
-        "github.io", "gitlab.io", "pages.dev", "workers.dev",
-        "vercel.app", "netlify.app", "herokuapp.com", "appspot.com",
-        "firebaseapp.com", "web.app", "cloudfront.net", "s3.amazonaws.com",
-        "azurewebsites.net", "blogspot.com", "wordpress.com",
-    ];
-    MULTI_PART_PUBLIC_SUFFIXES.contains(&d.as_str())
+    nirvana_psl::is_public_suffix(&d)
 }
 
 /// Normalizes an origin string to its canonical `scheme://host[:port]` form,

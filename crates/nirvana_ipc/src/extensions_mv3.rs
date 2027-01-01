@@ -1065,39 +1065,10 @@ pub fn host_matches_domain(host: &str, domain: &str) -> bool {
 /// public suffixes like `.co.uk`, `.com.au`, `.co.jp`, `.org.uk`, `.gov.uk`).
 pub fn registrable_domain(host: &str) -> String {
     let clean = host.trim_end_matches('.').to_ascii_lowercase();
-    if clean.is_empty() || clean.starts_with('[') || clean.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+    if clean.is_empty() || clean.starts_with('[') {
         return clean;
     }
-    let labels: Vec<&str> = clean.split('.').filter(|s| !s.is_empty()).collect();
-    if labels.len() <= 2 {
-        return labels.join(".");
-    }
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    let is_two_part_tld = matches!(
-        last_two.as_str(),
-        "co.uk"
-            | "org.uk"
-            | "gov.uk"
-            | "ac.uk"
-            | "com.au"
-            | "net.au"
-            | "org.au"
-            | "co.jp"
-            | "or.jp"
-            | "ne.jp"
-            | "co.in"
-            | "org.in"
-            | "com.br"
-            | "com.cn"
-            | "co.nz"
-            | "co.kr"
-            | "com.sg"
-    );
-    if is_two_part_tld && labels.len() >= 3 {
-        format!("{}.{last_two}", labels[labels.len() - 3])
-    } else {
-        last_two
-    }
+    nirvana_psl::site(&clean)
 }
 
 // ============================================================================

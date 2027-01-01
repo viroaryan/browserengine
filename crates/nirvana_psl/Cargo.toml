@@ -1,0 +1,12 @@
+[package]
+name = "nirvana_psl"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The Public Suffix List: one answer to which part of a host name is the site"
+
+[lints]
+workspace = true
+
+[dependencies]
