@@ -10,7 +10,8 @@
 //! - cookies are attached and stored only for same-origin requests (or `credentials:
 //!   "include"` to the same site), so a cross-origin read never carries the user's session;
 //! - the host's request filter (ad blocker, sandbox gate) can veto any URL;
-//! - at most [`MAX_REQUESTS_PER_PAGE`] requests per page and [`MAX_BODY_BYTES`] per body.
+//! - at most [`MAX_REQUESTS_PER_MINUTE`] requests started in any minute (a guard against a
+//!   runaway loop, never reached by a page in use) and [`MAX_BODY_BYTES`] per body.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -31,7 +32,11 @@ use nirvana_url::Url;
 use crate::host::{arg, arg_str, array, eval_cached_prelude, get, global_get, global_set, host_fn, js_str, plain_object, to_str};
 use crate::ws::WsBridge;
 
-pub const MAX_REQUESTS_PER_PAGE: usize = 400;
+/// Requests a page may start in any 60 seconds. It used to be 400 for the page's whole
+/// life, so a page used for a while (YouTube's endless feed, a chat, a dashboard that
+/// polls) had every later `fetch` fail with "request limit reached". Browsers set no
+/// total; this only stops a script that fires requests in a tight loop.
+pub const MAX_REQUESTS_PER_MINUTE: usize = 1200;
 pub const MAX_IN_FLIGHT: usize = 12;
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -152,7 +157,8 @@ fn preflight(http: &HttpHandler, eval: &Mutex<CorsEvaluator>, ctx: &CorsCtx, url
 #[derive(Clone)]
 pub struct NetBridge {
     next_id: Rc<Cell<u32>>,
-    started: Rc<Cell<usize>>,
+    /// When each request of the last minute started, oldest first.
+    started: Rc<RefCell<std::collections::VecDeque<std::time::Instant>>>,
     in_flight: Rc<Cell<usize>>,
     queued: Rc<RefCell<Vec<Pending>>>,
     done: Arc<Mutex<Vec<Finished>>>,
@@ -180,12 +186,27 @@ struct Pending {
 }
 
 impl NetBridge {
+    /// Whether another request may start at `now`: fewer than [`MAX_REQUESTS_PER_MINUTE`]
+    /// began in the minute before it.
+    pub fn may_start_request(&self, now: std::time::Instant) -> bool {
+        let mut recent = self.started.borrow_mut();
+        while recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= std::time::Duration::from_secs(60)) {
+            recent.pop_front();
+        }
+        recent.len() < MAX_REQUESTS_PER_MINUTE
+    }
+
+    /// Records a request started at `at` (for tests of the rate guard).
+    pub fn note_request_started(&self, at: std::time::Instant) {
+        self.started.borrow_mut().push_back(at);
+    }
+
     pub fn new(cookie_jar: Rc<RefCell<CookieJar>>, current_url: Rc<RefCell<String>>) -> Self {
         let cookie_jar = Rc::new(RefCell::new(cookie_jar));
         let filter: Rc<RefCell<Option<RequestFilter>>> = Rc::new(RefCell::new(None));
         Self {
             next_id: Rc::new(Cell::new(1)),
-            started: Rc::new(Cell::new(0)),
+            started: Rc::new(RefCell::new(std::collections::VecDeque::new())),
             in_flight: Rc::new(Cell::new(0)),
             queued: Rc::new(RefCell::new(Vec::new())),
             done: Arc::new(Mutex::new(Vec::new())),
@@ -574,7 +595,7 @@ fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pend
         ) {
             return Err(vm.type_error("Failed to fetch: unsupported method"));
         }
-        if bridge.started.get() >= MAX_REQUESTS_PER_PAGE {
+        if !bridge.may_start_request(std::time::Instant::now()) {
             return Err(vm.type_error("Failed to fetch: request limit reached"));
         }
         if let Some(filter) = bridge.filter.borrow().as_ref()
@@ -679,7 +700,7 @@ fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pend
 
         let id = bridge.next_id.get();
         bridge.next_id.set(id + 1);
-        bridge.started.set(bridge.started.get() + 1);
+        bridge.started.borrow_mut().push_back(std::time::Instant::now());
         Ok(Pending { id, method, url, headers, body, store_cookies: send_cookies, cors })
     }
 }

@@ -1377,3 +1377,18 @@ What was fake or unused, and what it is now:
   release build does not log it. Still open for the JS/GitHub threads: `Cannot read
   properties of null (reading 'classList')` at core-….js 3:26747 on every GitHub page,
   and "script terminated: it ran too long" on Issues pages in release.
+
+## Round 65: a page keeps its network for a long session (Jan 1)
+- **Forced-in limit:** `net::MAX_REQUESTS_PER_PAGE` let a page start 400 `fetch`/XHR
+  requests in its whole life; the 401st and every later one failed with "request limit
+  reached". YouTube's endless feed (each scroll, plus its stats and logging calls), a
+  chat or a dashboard that polls passes that within minutes of use, and then stops
+  loading anything new. Browsers set no total.
+- Now `MAX_REQUESTS_PER_MINUTE` (1200 started in any 60 seconds): a guard against a
+  script that fires requests in a tight loop, never reached by a page in use.
+  `NetBridge::may_start_request` keeps the start times of the last minute;
+  `MAX_IN_FLIGHT` (12 at once) is unchanged.
+- Tests: `long_session_requests_test.rs` (450 requests in one page all succeed; a burst
+  of 1200 in a minute is refused, and allowed again a minute later). Suite 4175 pass,
+  1 known; clippy clean.
+- No screenshot: the fix shows only after a page has been used for a while.
