@@ -135,6 +135,7 @@ fi
 
 # 4. Overflow menu.
 tap id btnMenu && shot 05_menu 2 && back
+tap id btnMenu && sleep 2 && tap text "Downloads" && shot 05b_downloads 2 && back
 
 # 5. Tab switcher.
 tap id btnTabs && shot 06_tabs 2 && back
@@ -148,6 +149,10 @@ if tap id btnMenu && sleep 2 && tap text "Settings"; then
     sleep 1
     if tap_scrolling text "Dark"; then
         shot 09_settings_dark 3
+    fi
+    # The accent picker sits under the theme chooser; the dark shots after this use teal.
+    if tap_scrolling text "Teal accent"; then
+        shot 09b_accent_teal 3
     fi
     back
 fi

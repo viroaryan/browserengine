@@ -20,13 +20,17 @@ import com.nirvana.browser.ui.theme.TextRole
 object WhatsNewSheet {
 
     /** The set of changes the sheet describes; it shows once per edition. */
-    const val EDITION = 1
+    const val EDITION = 2
     private const val PREFS = "nirvana_ui"
     private const val KEY = "whats_new_seen"
 
     class Item(val icon: Int, val well: Int, val title: String, val body: String)
 
     fun items(): List<Item> = listOf(
+        Item(R.drawable.ic_sparkle_search, Ui.Wells.PINK, "Pick your colour",
+            "Settings, Appearance: six accent colours. Bars, buttons, dialogs and the start page follow it."),
+        Item(R.drawable.ic_download, Ui.Wells.TEAL, "Downloads in the menu",
+            "Every file you saved, with live progress, ready to open with a tap."),
         Item(R.drawable.ic_home, Ui.Wells.INDIGO, "A new start page",
             "Soft moving colours, a greeting, raised shortcuts and Jump back in to your recent pages."),
         Item(R.drawable.ic_refresh, Ui.Wells.GREEN, "Pull down to reload",
@@ -36,9 +40,7 @@ object WhatsNewSheet {
         Item(R.drawable.ic_share, Ui.Wells.BLUE, "Long-press any link",
             "Open it in a new or private tab, copy it, share it or add it to your start page."),
         Item(R.drawable.ic_more, Ui.Wells.ORANGE, "A quicker menu",
-            "Everything in one grid, with Reader, Desktop and Dark pages as one-tap switches."),
-        Item(R.drawable.ic_settings, Ui.Wells.SLATE, "Fresh settings",
-            "Coloured icons and a theme chooser that shows what each theme looks like.")
+            "Everything in one grid, with Reader, Desktop and Dark pages as one-tap switches.")
     )
 
     fun shouldShow(context: Context): Boolean =
