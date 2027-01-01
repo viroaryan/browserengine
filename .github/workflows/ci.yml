@@ -184,3 +184,58 @@ jobs:
           ./gradlew :app:lintDebug --no-daemon || status=$?
           cat app/build/reports/lint-results-debug.txt 2>/dev/null || true
           exit ${status:-0}
+
+  # The app people install: the engine library built for phones (as
+  # scripts/build_android.sh does) packed into the release APK, so every push to main
+  # leaves an installable build under this run's Artifacts. It is signed with the
+  # runner's debug key, so it installs beside a build from another computer only after
+  # that one is uninstalled.
+  apk:
+    name: Installable APK (arm64)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-linux-android-apk
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Build the engine library for arm64 phones
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          cargo build --release --target aarch64-linux-android -p nirvana_android --lib
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libnirvana_engine.so android/app/src/main/jniLibs/arm64-v8a/
+          "$NDK_BIN/llvm-strip" --strip-unneeded android/app/src/main/jniLibs/arm64-v8a/libnirvana_engine.so
+
+      - name: Build the release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+          ls -l app/build/outputs/apk/release/
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nirvana-browser-${{ github.sha }}
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 30
+          if-no-files-found: error
