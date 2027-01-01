@@ -17,6 +17,35 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 59 (Jan 1 2027): real taps are real events
+
+- runtime.rs `dispatch_event_impl`: events the engine delivers were plain objects, so
+  `e instanceof MouseEvent` was false and `composedPath` / `getModifierState` were
+  missing. Turbo (GitHub's link handling) ignores a click that is not a MouseEvent, so a
+  tap on a GitHub tab did a full page load from the app instead of the site's own
+  navigation. The new prelude hook `__nirvanaAdoptEvent` gives each native event its
+  interface by type (click / auxclick / contextmenu and pointer* PointerEvent, mouse*
+  MouseEvent, key* KeyboardEvent, focus/blur FocusEvent, input InputEvent, touch*
+  TouchEvent, wheel WheelEvent, else Event), `view = window` and `_path` for
+  composedPath. MouseEvent has `which` (button + 1) and MouseEvent / KeyboardEvent have
+  getModifierState.
+- runtime.rs `step_timers_inner`: the microtask checkpoint after a timer callback ran
+  inside the callback's small slice (1.2 s / TIMER_LOOP_LIMIT), so promise jobs a timer
+  started (an `import()` evaluating a big chunk) were cut off half way: GitHub's random
+  "u.l is not a function". It now runs with `flush_microtasks`' allowance.
+- New example `nirvana_android/examples/site_steps.rs`: load a URL, then `js:`, `wait:`,
+  `tap:` (follows a link the page let through, as the app does), `tapstay:`, `scroll:`,
+  `shot:` steps.
+- Checked live: YouTube search -> tap a video opens the watch page in place (same window,
+  pushState, title updated); GitHub menu opens; GitHub tab tap is handled by the site
+  (it then loads the page itself). GitHub code view, search, pull requests, profile,
+  trending and YouTube Shorts load with 0 script errors.
+- Not engine bugs: GitHub's "Cannot retrieve latest commit" on file pages is this
+  workspace's proxy refusing that GitHub path; Wikipedia search answered 429 (too many
+  requests from this address).
+
+Tests: `nirvana_js/tests/native_event_interface_test.rs`.
+
 ## Round 58 (Jan 1 2027): live GitHub, YouTube, Wikipedia
 
 Tested on the live sites through this workspace's proxy (Aryan allowed YouTube, GitHub,

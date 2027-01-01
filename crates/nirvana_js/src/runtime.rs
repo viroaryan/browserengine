@@ -1135,11 +1135,15 @@ impl JsRuntime {
             let started = Instant::now();
             let vm = &mut self.vm;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let r = vm.call_toplevel(&cb_val, Value::Undefined, &args).map_err(|e| vm.describe_error(&e));
-                let _ = vm.run_jobs_toplevel();
-                r
+                vm.call_toplevel(&cb_val, Value::Undefined, &args).map_err(|e| vm.describe_error(&e))
             }));
             self.disarm();
+            // The microtask checkpoint after the task runs with the normal drain allowance,
+            // not the callback's small slice: promise jobs a timer starts (an `import()`
+            // evaluating a large chunk, a framework's render) were cut off half way.
+            if !matches!(&outcome, Ok(Err(err)) if is_budget_abort(err)) && outcome.is_ok() {
+                self.flush_microtasks();
+            }
             if let Ok(Err(err)) = &outcome {
                 self.report_error(&format!("timer: {err}"));
             }
@@ -1365,6 +1369,12 @@ impl JsRuntime {
             });
         }
         let _pin_event = self.roots.pin([ev]);
+        // Give the event the interface its type has (MouseEvent, KeyboardEvent, ...).
+        let adopt = crate::host::global_get(&mut self.vm, "__nirvanaAdoptEvent");
+        if self.vm.is_callable(&adopt) {
+            let _pin_a = self.roots.pin(adopt.as_object());
+            let _ = self.call_host(&adopt, Value::Undefined, &[event.clone(), js_str(event_type)]);
+        }
         let inline_attr = format!("on{event_type}");
 
         let fire = |rt: &mut Self, target: EventTargetId, phase: i32, capture: Option<bool>, run_inline: bool| -> Result<(), String> {

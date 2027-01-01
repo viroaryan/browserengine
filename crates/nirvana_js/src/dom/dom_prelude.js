@@ -98,6 +98,53 @@
   ev('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
   ev('SubmitEvent', Event, { submitter: null });
   ev('PageTransitionEvent', Event, { persisted: false });
+  // Legacy `which` on mouse events is the button plus one (UI Events §B.2).
+  Object.defineProperty(MouseEvent.prototype, 'which', { get: function () { return (this.button | 0) + 1; }, configurable: true });
+  function getModifierState(key) {
+    switch (String(key)) {
+      case 'Alt': return !!this.altKey;
+      case 'Control': return !!this.ctrlKey;
+      case 'Meta': return !!this.metaKey;
+      case 'Shift': return !!this.shiftKey;
+      default: return false;
+    }
+  }
+  MouseEvent.prototype.getModifierState = getModifierState;
+  g.KeyboardEvent.prototype.getModifierState = getModifierState;
+  // Events the engine itself delivers (taps, keys, focus) are built natively as plain
+  // objects; this gives each the interface its type has, so `e instanceof MouseEvent`,
+  // `e.composedPath()` and the prototype's getters work as in browsers (Turbo, GitHub's
+  // link handling, ignores clicks that are not a MouseEvent).
+  function nativeEventClass(type) {
+    if (type.lastIndexOf('pointer', 0) === 0 || type === 'gotpointercapture' || type === 'lostpointercapture') return g.PointerEvent;
+    if (type === 'click' || type === 'dblclick' || type === 'auxclick' || type === 'contextmenu' || type.lastIndexOf('mouse', 0) === 0) return g.PointerEvent && (type === 'click' || type === 'auxclick' || type === 'contextmenu') ? g.PointerEvent : MouseEvent;
+    if (type === 'wheel') return g.WheelEvent;
+    if (type.lastIndexOf('touch', 0) === 0) return g.TouchEvent;
+    if (type.lastIndexOf('key', 0) === 0) return g.KeyboardEvent;
+    if (type === 'focus' || type === 'blur' || type === 'focusin' || type === 'focusout') return g.FocusEvent;
+    if (type === 'input' || type === 'beforeinput') return g.InputEvent;
+    if (type.lastIndexOf('composition', 0) === 0) return g.CompositionEvent;
+    if (type === 'submit') return g.SubmitEvent;
+    return Event;
+  }
+  g.__nirvanaAdoptEvent = function (e, type) {
+    var C = nativeEventClass(String(type)) || Event;
+    try { Object.setPrototypeOf(e, C.prototype); } catch (_) {}
+    if (C !== Event && C.prototype instanceof UIEvent) {
+      if (!('view' in e)) e.view = g;
+      if (!('detail' in e)) e.detail = 0;
+    }
+    if (!('_stop' in e)) { e._stop = false; e._stopNow = false; }
+    var t = e.target, path = [];
+    while (t) {
+      path.push(t);
+      if (t === doc || t.nodeType === 9) { path.push(g); break; }
+      var p = t.parentNode;
+      if (!p && t.nodeType === 11 && t.host) p = t.host;
+      t = p;
+    }
+    if (path.length) e._path = path;
+  };
 
   function callListener(cb, target, event) {
     try {
