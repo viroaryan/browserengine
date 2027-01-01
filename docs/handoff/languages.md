@@ -398,6 +398,16 @@ atomics, so faces stay shareable); astral characters still look up each time.
 `remembered_coverage_matches_the_cmap` checks it against the lookup, twice over.
 Hindi test page: layout 62 -> 57 ms, first paint 85 -> 78 ms; Latin unchanged.
 
+## Round 19 (Jan 1): bidi only where direction can change
+
+`build_visual_bidi_runs` ran the full Unicode bidi algorithm for any text with a character
+at or above U+0590, so every Devanagari, CJK or typographic-punctuation run paid for it.
+It now runs only when the text has a character that can be R, AL or AN, or an explicit
+direction control (`may_be_rtl`); otherwise a left-to-right paragraph is one run, as
+the old ASCII shortcut already assumed. `every_character_outside_the_shortcut_is_left_to_right_safe`
+checks all 1.1M code points against unicode-bidi's classes. Hindi test page layout
+57 -> 48 ms (first paint about 70 ms, from 133 before round 17); accented Latin 37 -> 35 ms.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm

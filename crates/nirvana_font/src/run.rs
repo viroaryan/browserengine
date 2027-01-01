@@ -100,11 +100,31 @@ pub fn line_break_opportunities(text: &str) -> Vec<(usize, bool)> {
 }
 
 /// Segments text into visual BiDi runs `(text_slice_owned, is_rtl)`.
+/// Characters whose bidi class is R, AL or AN, or an explicit embedding, override,
+/// isolate or mark (the Arabic letter mark U+061C is inside the first range): the ones
+/// that can start a right-to-left run.
+fn may_be_rtl(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0590..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFF
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF
+            | 0x200E..=0x200F
+            | 0x202A..=0x202E
+            | 0x2066..=0x2069
+    )
+}
+
 fn build_visual_bidi_runs(text: &str, base_rtl: bool) -> Vec<(String, bool)> {
     if text.is_empty() {
         return Vec::new();
     }
-    let needs_bidi = base_rtl || text.chars().any(|c| (c as u32) >= 0x0590);
+    // Only right-to-left letters, Arabic digits and explicit direction controls can make a
+    // left-to-right paragraph anything but one left-to-right run; Devanagari, CJK and the
+    // rest skip the bidi algorithm.
+    let needs_bidi = base_rtl || text.chars().any(may_be_rtl);
     if !needs_bidi {
         return vec![(text.to_string(), false)];
     }
@@ -531,5 +551,40 @@ impl ttf_parser::OutlineBuilder for OutlineSink<'_> {
     }
     fn close(&mut self) {
         self.pb.close();
+    }
+}
+
+#[cfg(test)]
+mod bidi_shortcut_tests {
+    use super::{build_visual_bidi_runs, may_be_rtl};
+    use unicode_bidi::{BidiClass, bidi_class};
+
+    #[test]
+    fn every_character_outside_the_shortcut_is_left_to_right_safe() {
+        // No character the shortcut lets through may be R, AL, AN or an explicit control.
+        for cp in 0..=0x10FFFu32 {
+            let Some(c) = char::from_u32(cp) else { continue };
+            if may_be_rtl(c) {
+                continue;
+            }
+            let class = bidi_class(c);
+            assert!(
+                !matches!(
+                    class,
+                    BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI
+                        | BidiClass::LRE | BidiClass::LRO | BidiClass::LRI | BidiClass::FSI | BidiClass::PDF | BidiClass::PDI
+                ),
+                "U+{cp:04X} is {class:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn devanagari_and_cjk_stay_one_left_to_right_run() {
+        for text in ["नमस्ते दुनिया 123", "漢字かな交じり文", "naïve — “quoted”"] {
+            assert_eq!(build_visual_bidi_runs(text, false), vec![(text.to_string(), false)]);
+        }
+        let mixed = build_visual_bidi_runs("abc مرحبا def", false);
+        assert!(mixed.len() >= 3 && mixed.iter().any(|(_, rtl)| *rtl));
     }
 }
