@@ -40,70 +40,127 @@ object TabSwitcherSheet {
     ) {
         val title = if (tabs.size == 1) "1 tab" else "${tabs.size} tabs"
         val f = BrowserListsSheet.frame(activity, palette, title, fullHeight = tabs.size > 2)
-        f.action.visibility = View.VISIBLE
-        f.action.text = activity.getString(R.string.new_private_tab)
-        f.action.setOnClickListener {
-            f.dialog.dismiss()
-            callbacks.onNewTab(true)
-        }
+        val privateCount = tabs.count { it.isIncognito }
+        var showPrivate = tabs.getOrNull(activeIndex)?.isIncognito == true
+        fun dp(v: Int) = Ui.dp(activity, v)
 
-        val gap = Ui.dp(activity, 12)
+        // Normal and private tabs on two sides of a segmented switch, like other browsers.
+        val segTrack = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = Ui.rounded(palette.controlBg, dp(22).toFloat())
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
+                setMargins(dp(16), 0, dp(16), dp(12))
+            }
+        }
+        f.body.addView(segTrack)
+
+        val gap = dp(12)
         val grid = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 6), Ui.dp(activity, 16), 0)
+            setPadding(dp(16), dp(2), dp(16), 0)
             // Cards cast shadows past their rows.
             clipChildren = false
             clipToPadding = false
         }
-        for (start in tabs.indices step 2) {
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    .apply { bottomMargin = gap }
-                clipChildren = false
-            }
-            val dismiss = { f.dialog.dismiss() }
-            row.addView(card(activity, tabs[start], start, start == activeIndex, palette, callbacks, dismiss)
-                .also { (it.layoutParams as LinearLayout.LayoutParams).marginEnd = gap / 2 })
-            if (start + 1 < tabs.size) {
-                row.addView(card(activity, tabs[start + 1], start + 1, start + 1 == activeIndex, palette, callbacks, dismiss)
-                    .also { (it.layoutParams as LinearLayout.LayoutParams).marginStart = gap / 2 })
-            } else {
-                row.addView(View(activity).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = gap / 2 }
-                })
-            }
-            grid.addView(row)
-        }
         f.body.addView(grid)
 
+        val radius = dp(26).toFloat()
+        val newTabLabel = Ui.text(activity, TextRole.BODY_STRONG, palette.onAccent, "New tab")
         // New tab: a gradient pill with a plus, the one primary action of the sheet.
-        val radius = Ui.dp(activity, 26).toFloat()
         val newTab = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = Ui.ripple(palette, Ui.accentGradient(palette, radius), radius)
-            elevation = Ui.dp(activity, 4).toFloat()
+            elevation = dp(4).toFloat()
             Ui.tintShadow(this, palette)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 52)).apply {
-                setMargins(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
+                setMargins(dp(16), dp(8), dp(16), dp(6))
             }
             isClickable = true
-            contentDescription = "New tab"
             setOnClickListener {
                 f.dialog.dismiss()
-                callbacks.onNewTab(false)
+                callbacks.onNewTab(showPrivate)
             }
             addView(ImageView(activity).apply {
                 setImageResource(R.drawable.ic_add)
                 setColorFilter(palette.onAccent)
-                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
-                    marginEnd = Ui.dp(activity, 8)
-                }
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(8) }
             })
-            addView(Ui.text(activity, TextRole.BODY_STRONG, palette.onAccent, "New tab"))
+            addView(newTabLabel)
         }
+        Ui.pressScale(newTab, 0.97f)
         f.body.addView(newTab)
+
+        lateinit var render: () -> Unit
+        fun segment(label: String, count: Int, icon: Int, isPrivate: Boolean): View {
+            val selected = showPrivate == isPrivate
+            val ink = if (selected) palette.primaryText else palette.secondaryText
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                if (selected) {
+                    background = Ui.rounded(if (palette.isDark) palette.borderColor else palette.surfaceBg, dp(18).toFloat())
+                    elevation = dp(1).toFloat()
+                }
+                isClickable = true
+                contentDescription = "$label, $count" + if (selected) ", selected" else ""
+                setOnClickListener {
+                    if (showPrivate != isPrivate) {
+                        showPrivate = isPrivate
+                        render()
+                    }
+                }
+                addView(ImageView(activity).apply {
+                    setImageResource(icon)
+                    setColorFilter(ink)
+                    layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+                })
+                addView(Ui.text(activity, if (selected) TextRole.BODY_STRONG else TextRole.BODY, ink, "$label  $count", 1))
+            }
+        }
+
+        render = {
+            segTrack.removeAllViews()
+            segTrack.addView(segment("Tabs", tabs.size - privateCount, R.drawable.ic_grid, false))
+            segTrack.addView(segment("Private", privateCount, R.drawable.ic_incognito, true))
+            newTabLabel.text = if (showPrivate) activity.getString(R.string.new_private_tab) else "New tab"
+            newTab.contentDescription = newTabLabel.text
+            grid.removeAllViews()
+            val shown = tabs.withIndex().filter { it.value.isIncognito == showPrivate }
+            if (shown.isEmpty()) {
+                grid.addView(Ui.text(activity, TextRole.SUPPORTING, palette.secondaryText,
+                    if (showPrivate) "No private tabs open. History, cookies and site data from a private tab are forgotten when you close it."
+                    else "No tabs open.").apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(24), dp(28), dp(24), dp(28))
+                })
+            }
+            val dismiss = { f.dialog.dismiss() }
+            for (start in shown.indices step 2) {
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { bottomMargin = gap }
+                    clipChildren = false
+                }
+                val a = shown[start]
+                row.addView(card(activity, a.value, a.index, a.index == activeIndex, palette, callbacks, dismiss)
+                    .also { (it.layoutParams as LinearLayout.LayoutParams).marginEnd = gap / 2 })
+                if (start + 1 < shown.size) {
+                    val b = shown[start + 1]
+                    row.addView(card(activity, b.value, b.index, b.index == activeIndex, palette, callbacks, dismiss)
+                        .also { (it.layoutParams as LinearLayout.LayoutParams).marginStart = gap / 2 })
+                } else {
+                    row.addView(View(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = gap / 2 }
+                    })
+                }
+                grid.addView(row)
+            }
+        }
+        render()
         f.dialog.show()
     }
 
