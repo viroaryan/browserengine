@@ -216,6 +216,7 @@ fn test_display_list_export_multipage_pagination_and_y_flip() {
         },
         encoding: StreamEncoding::None,
         max_pages: 50,
+        links: Vec::new(),
     };
 
     let (doc, stats) = export_display_list_to_document(&dl, &opts).expect("export should succeed");

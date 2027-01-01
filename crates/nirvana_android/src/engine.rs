@@ -6780,6 +6780,10 @@ impl NirvanaEngine {
             // URLs are ASCII on the wire, so the PDF footer font can always show them.
             hf.footer_left = Some(url.chars().take(90).collect());
         }
+        if let (Some(root), Some(dom)) = (&self.layout_root, &self.dom) {
+            let base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok());
+            options.links = print_links(root, dom, base.as_ref());
+        }
         nirvana_pdf::export_display_list_to_pdf(list, &options).map_err(|e| format!("{e:?}"))
     }
 
@@ -8856,6 +8860,83 @@ pub(crate) fn paint_document_selection(list: &mut nirvana_gfx::display_list::Dis
             None => list.push(cmd),
         }
     }
+}
+
+/// The link areas of a laid-out page, for Save as PDF: every line of text, picture or
+/// block inside an `<a href>` with a web or mail address, in document CSS px, with the
+/// pieces of one link on one line joined.
+pub(crate) fn print_links(root: &LayoutBox, dom: &DomTree, base: Option<&Url>) -> Vec<nirvana_pdf::PdfExportLink> {
+    fn link_of(dom: &DomTree, id: NodeId, base: Option<&Url>, memo: &mut HashMap<NodeId, Option<String>>) -> Option<String> {
+        if let Some(found) = memo.get(&id) {
+            return found.clone();
+        }
+        let own = (dom.node_type(id) == Some(NodeType::Element)
+            && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("a") || t.eq_ignore_ascii_case("area")))
+        .then(|| dom.get_attribute(id, "href"))
+        .flatten()
+        .and_then(|href| match base {
+            Some(b) => b.join(href.trim()).ok(),
+            None => Url::parse(href.trim()).ok(),
+        })
+        .filter(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
+        .map(|u| u.as_str());
+        let found = own.or_else(|| dom.parent(id).and_then(|p| link_of(dom, p, base, memo)));
+        memo.insert(id, found.clone());
+        found
+    }
+    fn walk(
+        b: &LayoutBox,
+        dom: &DomTree,
+        base: Option<&Url>,
+        memo: &mut HashMap<NodeId, Option<String>>,
+        out: &mut Vec<nirvana_pdf::PdfExportLink>,
+    ) {
+        let node = match b.box_type {
+            nirvana_layout::box_type::BoxType::PseudoElement { host, .. } => Some(host),
+            _ => b.node_id(),
+        };
+        if let Some(uri) = node.and_then(|id| link_of(dom, id, base, memo)) {
+            let mut push = |rect: Rect| {
+                if rect.size.width > 0.0 && rect.size.height > 0.0 {
+                    out.push(nirvana_pdf::PdfExportLink { rect, uri: uri.clone() });
+                }
+            };
+            if !b.text_runs.is_empty() {
+                b.text_runs.iter().for_each(|run| push(run.rect));
+            } else if b.children.is_empty() || matches!(b.box_type, nirvana_layout::box_type::BoxType::BlockNode(_)) {
+                // A picture, a button-like leaf, or a whole block that is one link.
+                push(b.dimensions.border_box());
+                if !b.children.is_empty() {
+                    return;
+                }
+            }
+        }
+        for c in &b.children {
+            walk(c, dom, base, memo, out);
+        }
+    }
+    let mut pieces = Vec::new();
+    walk(root, dom, base, &mut HashMap::new(), &mut pieces);
+    // Join the pieces of one link that sit side by side on one line.
+    let mut joined: Vec<nirvana_pdf::PdfExportLink> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        let r = piece.rect;
+        if let Some(prev) = joined.iter_mut().rev().take(8).find(|l| {
+            let p = l.rect;
+            l.uri == piece.uri
+                && (p.origin.y - r.origin.y).abs() < 1.0
+                && (p.size.height - r.size.height).abs() < 1.0
+                && r.origin.x <= p.origin.x + p.size.width + 4.0
+                && p.origin.x <= r.origin.x + r.size.width + 4.0
+        }) {
+            let x0 = prev.rect.origin.x.min(r.origin.x);
+            let x1 = (prev.rect.origin.x + prev.rect.size.width).max(r.origin.x + r.size.width);
+            prev.rect = Rect::new(x0, prev.rect.origin.y, x1 - x0, prev.rect.size.height);
+        } else {
+            joined.push(piece);
+        }
+    }
+    joined
 }
 
 pub(crate) fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {

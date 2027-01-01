@@ -4901,6 +4901,7 @@ impl PrintDocumentConfig {
             metadata,
             encoding: self.encoding,
             max_pages: self.max_pages.min(max_pages_cap).max(1),
+            links: Vec::new(),
         }
     }
 }

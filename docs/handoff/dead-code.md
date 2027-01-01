@@ -904,3 +904,23 @@ What was fake or unused, and what it is now:
   borders sit half a line off the cell text (poppler shows the same, so it is the
   exporter). No download for other binary types (`octet-stream` still falls through to
   the page parser).
+
+## Round 44: Save as PDF puts text in place and keeps links (Jan 1)
+- **Every line of text in a saved PDF sat about one line too high.** The exporter used
+  the display list's text origin as the PDF baseline, but that origin is the top of the
+  run's line box (the engine paints the baseline one font ascent below it). Table cell
+  text crossed the cell's top border and headings overlapped the line above
+  (`browserengine-shots/round44-save-as-pdf-before-after.png`; poppler showed the same,
+  so it was the exporter). `nirvana_pdf/src/renderer.rs` `render_text` now adds the
+  run's font ascent, like `nirvana_gfx::Canvas::draw_text`.
+- **Saved PDFs had no links**, though the writer could write link annotations
+  (`PdfPage::add_link`, unused by the exporter). `PdfExportOptions::links`
+  (`PdfExportLink { rect, uri }`, document CSS px) is new; the exporter clips each link
+  to the pages it reaches. `engine.rs` `print_links` walks the layout tree: every text
+  run, picture or block inside an `<a>`/`<area>` whose `href` resolves to http(s) or
+  mailto (javascript: and others are dropped), with a link's pieces on one line joined.
+- Tests: `nirvana_android/tests/print_to_pdf_layout_test.rs` (2; both fail on the old
+  code). Suite: 4018 pass, 1 known failure (the Devanagari print test needs a
+  Devanagari font, which this machine lacks; CI installs one).
+- Left: links inside CSS transforms use their untransformed boxes; `<base href>` is not
+  applied (the engine's link clicks don't apply it either).

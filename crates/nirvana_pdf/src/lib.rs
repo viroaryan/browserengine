@@ -20,7 +20,7 @@ pub use pdf_reader_renderer::{
 };
 pub use renderer::{
     CSS_PX_TO_PDF_PT, HeaderFooterConfig, PDF_PT_TO_CSS_PX, PageMargins, PageSize,
-    PdfExportOptions, PdfExportStats, compute_display_list_height_px,
+    PdfExportLink, PdfExportOptions, PdfExportStats, compute_display_list_height_px,
     export_display_list_to_document, export_display_list_to_pdf, map_resolved_font,
     render_display_list_to_pdf_default,
 };

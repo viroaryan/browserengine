@@ -162,6 +162,16 @@ pub struct PdfExportOptions {
     pub encoding: StreamEncoding,
     /// Safety cap on generated pages (default `500`).
     pub max_pages: usize,
+    /// Links on the page, in document CSS px: each becomes a link annotation on every
+    /// PDF page its rectangle reaches.
+    pub links: Vec<PdfExportLink>,
+}
+
+/// A link area of the printed page: a rectangle in document CSS px and its address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfExportLink {
+    pub rect: Rect,
+    pub uri: String,
 }
 
 impl Default for PdfExportOptions {
@@ -176,6 +186,7 @@ impl Default for PdfExportOptions {
             metadata: PdfMetadata::default(),
             encoding: StreamEncoding::Flate,
             max_pages: 500,
+            links: Vec::new(),
         }
     }
 }
@@ -285,6 +296,20 @@ pub fn export_display_list_to_document(
         }
 
         page.stream.restore_state(); // end printable margin clip
+
+        // Link annotations for the links this page shows, clipped to its printable area.
+        for link in &options.links {
+            let top = link.rect.origin.y.max(page_top_px);
+            let bottom = (link.rect.origin.y + link.rect.size.height).min(page_bottom_px);
+            let left = link.rect.origin.x.max(0.0);
+            let right = (link.rect.origin.x + link.rect.size.width).min(content_w_pt / px_to_pt);
+            if bottom - top < 0.5 || right - left < 0.5 {
+                continue;
+            }
+            let x = options.margins.left_pt + left * px_to_pt;
+            let y_bottom = page_h_pt - options.margins.top_pt - (bottom - page_top_px) * px_to_pt;
+            page.add_link(x, y_bottom, (right - left) * px_to_pt, (bottom - top) * px_to_pt, link.uri.clone());
+        }
 
         // 3. Running header & footer
         if let Some(hf) = &options.header_footer {
@@ -1098,7 +1123,10 @@ fn render_text(
     if text.is_empty() || font_size <= 0.0 {
         return;
     }
-    let p = ctx.map_point_css(origin);
+    // A display-list text origin is the top of the run's line box; the PDF text origin
+    // is the baseline, which the engine places one ascent of the run's font below it.
+    let baseline = Point::new(origin.x, origin.y + resolved.face.font.ascent(font_size));
+    let p = ctx.map_point_css(baseline);
     let (_, sy) = ctx.effective_scale();
     let scaled_font_px = font_size * sy;
     if !ctx.overlaps_page(p.y - scaled_font_px, p.y + scaled_font_px * 0.35) {
