@@ -215,6 +215,77 @@ impl TextGeometry {
         out.trim().to_string()
     }
 
+    /// Find in page: every occurrence of `query` in the page's painted text, ignoring case
+    /// (see [`find_fold`]), in document order. Text runs together across inline elements
+    /// (`en<b>gine</b>`) and line wraps, with white space collapsed as shown; it does not
+    /// run across blocks. Each match is its pieces' boxes, in page px.
+    pub fn find(&self, dom: &DomTree, query: &str) -> Vec<Vec<Rect>> {
+        let q: Vec<char> = query.trim().chars().map(find_fold).collect();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        // The page's text as one string per block, with each character's DOM position.
+        let mut flat: Vec<char> = Vec::new();
+        let mut at: Vec<Option<(NodeId, usize)>> = Vec::new();
+        let mut last_block: Option<NodeId> = None;
+        for text in text_descendants(dom, dom.root_id()) {
+            if !self.runs.contains_key(&text) {
+                // White space between two inline elements (`<b>a</b> <a>b</a>`) paints no
+                // run of its own but still separates their words.
+                let blank = dom.character_data(text).is_some_and(|d| !d.is_empty() && d.chars().all(char::is_whitespace));
+                if blank && last_block == Some(block_of(dom, text)) && flat.last().is_some_and(|&p| p != ' ' && p != '\n') {
+                    flat.push(' ');
+                    at.push(None);
+                }
+                continue;
+            }
+            let block = block_of(dom, text);
+            if last_block.is_some() && last_block != Some(block) {
+                flat.push('\n');
+                at.push(None);
+            }
+            last_block = Some(block);
+            for (i, c) in dom.character_data(text).unwrap_or("").chars().enumerate() {
+                let folded = if c.is_whitespace() && c != '\u{a0}' { ' ' } else { find_fold(c) };
+                if folded == ' ' && flat.last().is_some_and(|&p| p == ' ' || p == '\n') {
+                    continue;
+                }
+                flat.push(folded);
+                at.push(Some((text, i)));
+            }
+        }
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + q.len() <= flat.len() {
+            if flat[i..i + q.len()] != *q {
+                i += 1;
+                continue;
+            }
+            // The match's pieces: runs of characters in one Text node.
+            let mut rects = Vec::new();
+            let mut piece: Option<(NodeId, usize, usize)> = None;
+            for pos in at[i..i + q.len()].iter().flatten() {
+                match piece {
+                    Some((node, from, _)) if node == pos.0 => piece = Some((node, from, pos.1 + 1)),
+                    _ => {
+                        if let Some((node, from, to)) = piece {
+                            rects.extend(self.text_rects(dom, node, from, to));
+                        }
+                        piece = Some((pos.0, pos.1, pos.1 + 1));
+                    }
+                }
+            }
+            if let Some((node, from, to)) = piece {
+                rects.extend(self.text_rects(dom, node, from, to));
+            }
+            if !rects.is_empty() {
+                out.push(rects);
+            }
+            i += q.len();
+        }
+        out
+    }
+
     fn caret_rect(&self, mapped: &[MappedRun<'_>], at: usize) -> Option<Rect> {
         let m = mapped.iter().find(|m| m.offsets.last().is_some_and(|&end| at <= end)).or(mapped.last())?;
         let x = m.boundary_x(m.index_at(at));
@@ -278,6 +349,33 @@ impl TextGeometry {
         }
         Some((text, m.offsets[k]))
     }
+}
+
+/// One character as Find in page compares it: lower case (the first character of the
+/// lower-case form, so positions stay one to one), no-break space as a space.
+pub fn find_fold(c: char) -> char {
+    if c == '\u{a0}' {
+        return ' ';
+    }
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// The nearest ancestor of `node` that is not an inline element: text under one block
+/// reads as one string.
+fn block_of(dom: &DomTree, node: NodeId) -> NodeId {
+    const INLINE: &[&str] = &[
+        "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "kbd", "label", "mark", "q",
+        "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "del", "ins",
+    ];
+    let mut cur = dom.parent(node);
+    while let Some(p) = cur {
+        let inline = dom.tag_name(p).is_some_and(|t| INLINE.iter().any(|i| t.eq_ignore_ascii_case(i)));
+        if !inline {
+            return p;
+        }
+        cur = dom.parent(p);
+    }
+    node
 }
 
 /// How far `v` lies outside `[lo, hi]` (0 inside).

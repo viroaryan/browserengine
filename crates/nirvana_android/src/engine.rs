@@ -271,8 +271,8 @@ pub struct NirvanaEngine {
     /// The word the keyboard is still composing (a predictive keyboard's underlined
     /// word): the field, and its start and length in characters.
     composition: Option<(NodeId, usize, usize)>,
-    /// Find in page's highlights, while the find bar is searching.
-    find_paint: Option<nirvana_gfx::builder::FindPaint>,
+    /// Find in page, while the find bar is searching: the words and the current match.
+    find_state: Option<(String, usize)>,
     open_value_picker: Option<(NodeId, &'static str)>,
     /// A slider being dragged, with its value when the drag started (for `change`).
     slider_drag: Option<(NodeId, String)>,
@@ -628,7 +628,7 @@ impl NirvanaEngine {
             pending_file_chooser: None,
             pending_value_picker: None,
             composition: None,
-            find_paint: None,
+            find_state: None,
             open_value_picker: None,
             slider_drag: None,
             wake_lock_on: false,
@@ -1387,32 +1387,25 @@ impl NirvanaEngine {
     /// case), highlights them all (the `match_index`th brighter, wrapping around) and
     /// scrolls that one into view. An empty query clears the highlights. Returns the count.
     pub fn find_in_page(&mut self, query: &str, match_index: usize) -> usize {
-        let q: Vec<char> = query.trim().chars().map(nirvana_gfx::builder::find_fold).collect();
-        if q.is_empty() {
-            if self.find_paint.take().is_some() {
+        let query = query.trim();
+        if query.is_empty() {
+            if self.find_state.take().is_some() {
                 self.render_guarded();
             }
             return 0;
         }
-        let (Some(root), Some(dom)) = (self.layout_root.as_ref(), self.dom.as_ref()) else {
-            return 0;
-        };
-        let mut found = Vec::new();
-        collect_find_matches(root, dom, &q, &mut found);
-        let count = found.len();
-        let active = (count > 0).then(|| found[match_index % count]);
-        self.find_paint = Some(nirvana_gfx::builder::FindPaint {
-            query: q,
-            active: active.map(|m| (m.node, m.run, m.start)),
-        });
-        if let Some(m) = active {
+        let matches = self.with_page_text(|geometry, dom| geometry.find(dom, query)).unwrap_or_default();
+        let count = matches.len();
+        let active = if count > 0 { match_index % count } else { 0 };
+        self.find_state = Some((query.to_string(), active));
+        if let Some(first) = matches.get(active).and_then(|m| m.first()) {
             // Scroll only when the match is not already in the part of the screen the
             // keyboard and the find bar leave free, and then put it near the top.
             let (_, vh) = self.css_viewport();
             let top = self.scroll_y;
             let bottom = self.scroll_y + vh * 0.45;
-            if m.y < top || m.y + m.height > bottom {
-                self.scroll_to(self.scroll_x, (m.y - vh * 0.2).max(0.0));
+            if first.y() < top || first.y() + first.height() > bottom {
+                self.scroll_to(self.scroll_x, (first.y() - vh * 0.2).max(0.0));
             }
         }
         self.render_guarded();
@@ -2190,7 +2183,7 @@ impl NirvanaEngine {
         self.csp_policy = None;
         self.focused_element = None;
         self.composition = None;
-        self.find_paint = None;
+        self.find_state = None;
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
@@ -2645,7 +2638,7 @@ impl NirvanaEngine {
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
         self.composition = None;
-        self.find_paint = None;
+        self.find_state = None;
         self.script_focus_seen = None;
         self.hovered_element = None;
         self.target_element = None;
@@ -3329,7 +3322,6 @@ impl NirvanaEngine {
             inputs: self.input_buffers.clone(),
             scroll_offsets: self.element_scroll.clone(),
             composition: self.composition,
-            find: self.find_paint.clone(),
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
@@ -3357,6 +3349,9 @@ impl NirvanaEngine {
                 nirvana_core::geometry::Size::new(vw, vh),
             );
             paint_document_selection(&mut list, root, &dom);
+            if let Some((query, active)) = self.find_state.as_ref() {
+                paint_find_matches(&mut list, root, &dom, query, *active);
+            }
             if auto_dark {
                 nirvana_gfx::dark_mode::apply(&mut list);
             }
@@ -7631,7 +7626,6 @@ impl NirvanaEngine {
                     inputs: self.input_buffers.clone(),
                     scroll_offsets: HashMap::new(),
                     composition: None,
-                    find: None,
                 };
                 let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images.borrow(), &form_state, Size::new(css_w, doc_h));
                 strip_viewport_clips(&mut list, css_h, doc_h);
@@ -8395,34 +8389,6 @@ fn discover_scripts(dom: &DomTree) -> Vec<DiscoveredScript> {
         });
     }
     scripts
-}
-
-/// One Find in page match: the text node, its line run, the first character, and where
-/// the line is on the page.
-#[derive(Clone, Copy)]
-struct FindHit {
-    node: NodeId,
-    run: usize,
-    start: usize,
-    y: f32,
-    height: f32,
-}
-
-/// Every match of `query` in the page's text, in layout order (each occurrence, also
-/// several in one line), as the painter highlights them.
-fn collect_find_matches(layout_box: &LayoutBox, dom: &DomTree, query: &[char], out: &mut Vec<FindHit>) {
-    if let nirvana_layout::BoxType::InlineNode(id) = layout_box.box_type
-        && dom.node_type(id) == Some(NodeType::Text)
-    {
-        for (run_index, run) in layout_box.text_runs.iter().enumerate() {
-            for start in nirvana_gfx::builder::find_matches(&run.text, query) {
-                out.push(FindHit { node: id, run: run_index, start, y: run.rect.origin.y, height: run.rect.height() });
-            }
-        }
-    }
-    for child in &layout_box.children {
-        collect_find_matches(child, dom, query, out);
-    }
 }
 
 fn collect_visible_text(dom: &DomTree, node_id: NodeId, buf: &mut String, max_chars: usize) {
@@ -9866,21 +9832,40 @@ pub(crate) fn paint_document_selection(list: &mut nirvana_gfx::display_list::Dis
     let text = nirvana_layout::text_geometry::TextGeometry::collect(root, dom);
     let color = nirvana_css::parser::SYSTEM_HIGHLIGHT;
     for rect in text.range_rects(dom, range) {
-        // Behind the first text run it overlaps: above the backgrounds painted before that
-        // text, below the glyphs.
-        let at = list.commands.iter().position(|c| match c {
-            DisplayCommand::Text { origin, font_size, .. } => {
-                // The glyphs' top can sit above the line box (a line height smaller
-                // than the font), so match on their middle.
-                origin.x < rect.right() && origin.y + font_size * 0.5 >= rect.y() && origin.y - font_size * 0.5 <= rect.bottom()
-            }
-            _ => false,
-        });
-        let cmd = DisplayCommand::TextSelection { rect, color };
-        match at {
-            Some(i) => list.commands.insert(i, cmd),
-            None => list.push(cmd),
+        insert_behind_text(list, rect, DisplayCommand::TextSelection { rect, color });
+    }
+}
+
+/// Find in page's highlights: every match yellow behind its glyphs, the current one
+/// orange, as in Chrome.
+fn paint_find_matches(list: &mut nirvana_gfx::display_list::DisplayList, root: &LayoutBox, dom: &DomTree, query: &str, active: usize) {
+    use nirvana_gfx::display_list::DisplayCommand;
+    const MATCH: nirvana_core::color::Rgba = nirvana_core::color::Rgba::new(255, 235, 59, 255);
+    const CURRENT: nirvana_core::color::Rgba = nirvana_core::color::Rgba::new(255, 150, 50, 255);
+    let text = nirvana_layout::text_geometry::TextGeometry::collect(root, dom);
+    for (i, rects) in text.find(dom, query).into_iter().enumerate() {
+        let color = if i == active { CURRENT } else { MATCH };
+        for rect in rects {
+            insert_behind_text(list, rect, DisplayCommand::SolidColor { rect, color });
         }
+    }
+}
+
+/// Puts `cmd` (a highlight over `rect`) just before the first text it overlaps: above
+/// the backgrounds painted before that text, below the glyphs.
+fn insert_behind_text(list: &mut nirvana_gfx::display_list::DisplayList, rect: Rect, cmd: nirvana_gfx::display_list::DisplayCommand) {
+    use nirvana_gfx::display_list::DisplayCommand;
+    let at = list.commands.iter().position(|c| match c {
+        DisplayCommand::Text { origin, font_size, .. } => {
+            // The glyphs' top can sit above the line box (a line height smaller than the
+            // font), so match on their middle.
+            origin.x < rect.right() && origin.y + font_size * 0.5 >= rect.y() && origin.y - font_size * 0.5 <= rect.bottom()
+        }
+        _ => false,
+    });
+    match at {
+        Some(i) => list.commands.insert(i, cmd),
+        None => list.push(cmd),
     }
 }
 

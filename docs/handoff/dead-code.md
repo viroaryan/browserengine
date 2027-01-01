@@ -1200,3 +1200,19 @@ What was fake or unused, and what it is now:
 - Tests: `image_actions_test.rs` (2). Suite 4118 pass, 1 known; Kotlin CI and aarch64
   clippy pass.
 - Left: Share image (needs a file provider for the picture's bytes).
+
+## Round 57: Find in page across markup and line wraps (Jan 1)
+- Round 53's find matched inside one painted line run: a word split by markup
+  (`en<b>gine</b>`), a phrase across a link or italics (`the <b>search</b> <a>box</a>`)
+  or across a line wrap was not found.
+- New `TextGeometry::find(dom, query)`: the painted text of each block as one string
+  (Text nodes in document order, white space collapsed as shown, white-space-only nodes
+  between inline elements as a space, a break between blocks), `find_fold` (moved here),
+  each match mapped back to its DOM pieces and their boxes with `text_rects`.
+- Painting moved next to the selection painter (`paint_find_matches`, shared
+  `insert_behind_text`); `FormState::find`, `FindPaint`, `find_matches` and the builder's
+  find code are removed, and `collect_find_matches`/`FindHit` with them.
+- Tests: `find_in_page_test.rs` +1 (markup, link phrase, line wrap, not across
+  paragraphs, not in scripts or hidden text, space between elements). Suite 4119 pass,
+  1 known.
+- Screenshot: /mnt/project-files/browserengine-shots/round57-find-across-markup.png.
