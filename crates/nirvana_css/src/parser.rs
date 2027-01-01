@@ -1978,6 +1978,57 @@ impl CssParser {
                 return;
             }
         }
+        if prop_lower == "grid-area" && !tokens_have_var(clean_tokens) {
+            // `grid-area: <row-start> / <column-start> / <row-end> / <column-end>`
+            // (CSS Grid §8.4). A lone area name stays a name for the template lookup.
+            let mut groups: Vec<Vec<Token>> = vec![Vec::new()];
+            let mut depth = 0usize;
+            for tok in clean_tokens {
+                match tok {
+                    Token::Function(_) | Token::OpenParen => depth += 1,
+                    Token::CloseParen => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if matches!(tok, Token::Slash) && depth == 0 {
+                    groups.push(Vec::new());
+                } else {
+                    groups.last_mut().expect("groups starts non-empty").push(tok.clone());
+                }
+            }
+            let is_name = |g: &[Token]| {
+                g.len() == 1
+                    && matches!(&g[0], Token::Ident(s) if !s.eq_ignore_ascii_case("span") && !s.eq_ignore_ascii_case("auto"))
+            };
+            let lone_name = groups.len() == 1 && is_name(&groups[0]);
+            if !lone_name && groups.len() <= 4 && groups.iter().all(|g| !g.is_empty()) {
+                // An omitted end takes the start's name, or `auto` (§8.4).
+                let end_for = |start: &[Token], end: Option<&Vec<Token>>| -> Vec<Token> {
+                    match end {
+                        Some(e) => e.clone(),
+                        None if is_name(start) => start.to_vec(),
+                        None => vec![Token::Ident("auto".into())],
+                    }
+                };
+                let row_start = groups[0].clone();
+                let col_start = groups.get(1).cloned().unwrap_or_else(|| end_for(&row_start, None));
+                let row_end = end_for(&row_start, groups.get(2));
+                let col_end = end_for(&col_start, groups.get(3));
+                for (prop, start, end) in [("grid-row", row_start, row_end), ("grid-column", col_start, col_end)] {
+                    let mut toks = start;
+                    toks.push(Token::Slash);
+                    toks.extend(end);
+                    let names_line = toks.iter().any(|t| {
+                        matches!(t, Token::Ident(s) if !s.eq_ignore_ascii_case("span") && !s.eq_ignore_ascii_case("auto"))
+                    });
+                    if names_line {
+                        push(prop, PropertyValue::Keyword(format_tokens(&toks)), decls);
+                    } else {
+                        push(prop, PropertyValue::GridLine(grid_area_side_placement(&toks)), decls);
+                    }
+                }
+                return;
+            }
+        }
         if prop_lower == "grid-column" || prop_lower == "grid-row" {
             // Named lines (`grid-column: content`, `full-start / full-end`) stay as text
             // for the style system to resolve against the container's line names.
@@ -2605,6 +2656,32 @@ fn parse_grid_template_areas(tokens: &[Token]) -> Vec<Vec<String>> {
         }
     }
     rows
+}
+
+/// One axis of a numeric `grid-area` (`<start> / <end>`), where either side may be
+/// `auto`. Unlike `parse_grid_line_placement`, `auto / auto` stays auto-placed.
+fn grid_area_side_placement(tokens: &[Token]) -> GridPlacement {
+    let slash = tokens.iter().position(|t| matches!(t, Token::Slash)).unwrap_or(tokens.len());
+    let side = |part: &[Token]| -> (Option<i16>, Option<u16>) {
+        match part {
+            [Token::Ident(s), Token::Number(n)] if s.eq_ignore_ascii_case("span") => {
+                (None, Some((*n as u16).clamp(1, 64)))
+            }
+            [Token::Number(n)] if *n as i16 != 0 => (Some(*n as i16), None),
+            _ => (None, None),
+        }
+    };
+    let (start, s_span) = side(&tokens[..slash]);
+    let (end, e_span) = side(tokens.get(slash + 1..).unwrap_or(&[]));
+    let mut placement = GridPlacement { start, end, span: s_span.or(e_span) };
+    if placement.span.is_none()
+        && let (Some(s), Some(e)) = (start, end)
+        && e > s
+        && s > 0
+    {
+        placement.span = Some((e - s) as u16);
+    }
+    placement
 }
 
 fn parse_grid_line_placement(tokens: &[Token]) -> GridPlacement {

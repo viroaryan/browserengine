@@ -56,7 +56,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                     && !c.is_replaced()
                     && c.text_content
                         .as_deref()
-                        .is_some_and(|t| t.trim().is_empty()))
+                        .is_some_and(crate::block_flow_text::is_css_blank))
         })
         .map(|(i, c)| {
             let ord = c
@@ -319,7 +319,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
 
     for p in &placed {
         let idx = p.child_idx;
-        let area_w = span_extent(&col_offsets, &col_widths, p.col, p.col_span).max(1.0);
+        let area_w = span_extent(&col_offsets, &col_widths, p.col, p.col_span).max(0.0);
         let cb_w = area_w;
         let q_w = cb_w.round() as i32;
         let item_justify = match p.cs.justify_self {
@@ -400,7 +400,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         let idx = p.child_idx;
         let area_x = col_offsets[p.col];
         let area_y = row_offsets[p.row];
-        let area_w = span_extent(&col_offsets, &col_widths, p.col, p.col_span).max(1.0);
+        let area_w = span_extent(&col_offsets, &col_widths, p.col, p.col_span).max(0.0);
         let area_h = span_extent(&row_offsets, &row_heights, p.row, p.row_span).max(0.0);
         let (ml, mr) = h_margins[idx];
         let (mt, mb) = v_margins[idx];

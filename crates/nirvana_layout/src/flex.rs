@@ -2,7 +2,7 @@
 //! shrink-to-fit natural widths, `flex-grow`/`shrink`/`basis`, `space-between`/`space-around`/`space-evenly`,
 //! `align-items`, `align-self`, separate `row-gap`/`column-gap`, and horizontal carousels.
 
-use crate::block_flow_text::flow_text_node;
+use crate::block_flow_text::{flow_text_node, is_css_blank, is_css_space};
 use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
 use crate::inline::InlineFlowCursor;
@@ -69,7 +69,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let is_ws_only_text = |c: &LayoutBox| -> bool {
         c.children.is_empty()
             && !c.is_replaced()
-            && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+            && c.text_content.as_deref().is_some_and(is_css_blank)
     };
 
     // Build visual item order honoring CSS `order` + `*-reverse`
@@ -152,12 +152,42 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             };
             lbox.children[idx].forced_width = None;
             lbox.children[idx].forced_height = None;
+            // A stretched form control with `width: auto` fills the line's cross size
+            // (CSS Flexbox §9.4 step 11). It has no natural ratio, so block layout alone
+            // would keep its intrinsic width: 13px for a check box, 160px for a text field.
+            if stretched
+                && lbox.children[idx].no_natural_ratio
+                && let Some(cs) = lbox.children[idx].effective_style(style_tree)
+                && cs.width == Length::Auto
+                && cs.margin_left != Length::Auto
+                && cs.margin_right != Length::Auto
+                && !matches!(
+                    cs.position,
+                    nirvana_style::values::Position::Absolute | nirvana_style::values::Position::Fixed
+                )
+            {
+                let chrome = resolve_px_nonneg(&cs.padding_left, container_w)
+                    + resolve_px_nonneg(&cs.padding_right, container_w)
+                    + cs.border_left_width.max(0.0)
+                    + cs.border_right_width.max(0.0);
+                let to_border = |v: f32| if cs.box_sizing_border_box { v.max(chrome) } else { v.max(0.0) + chrome };
+                let margins = length_to_px_or_pct(&cs.margin_left, container_w).max(0.0)
+                    + length_to_px_or_pct(&cs.margin_right, container_w).max(0.0);
+                let mut target = (container_w - margins).max(chrome);
+                if let Some(max) = resolve_optional_length(&cs.max_width, container_w).map(to_border) {
+                    target = target.min(max);
+                }
+                if let Some(min) = resolve_optional_length(&cs.min_width, container_w).map(to_border) {
+                    target = target.max(min);
+                }
+                lbox.children[idx].forced_width = Some(target);
+            }
             if let Some(ref text) = lbox.children[idx].text_content.clone()
                 && lbox.children[idx].children.is_empty()
                 && !lbox.children[idx].is_replaced()
             {
                 let mut tc = InlineFlowCursor::new(origin_x, cursor_y, container_w, style.text_align);
-                flow_text_node(&mut lbox.children[idx], text.trim().to_string(), &mut tc, style);
+                flow_text_node(&mut lbox.children[idx], text.trim_matches(is_css_space).to_string(), &mut tc, style);
             } else if lbox.children[idx].is_inline_level() {
                 lbox.children[idx].layout_block(&child_cb, style_tree);
             } else {
@@ -374,7 +404,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             if text {
                 if let Some(t) = child.text_content.clone() {
                     let mut tc = InlineFlowCursor::new(cursor_x, cursor_y, target.max(1.0), style.text_align);
-                    flow_text_node(child, t.trim().to_string(), &mut tc, style);
+                    flow_text_node(child, t.trim_matches(is_css_space).to_string(), &mut tc, style);
                 }
             } else {
                 child.forced_width = Some(target);
@@ -463,13 +493,22 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     // each one's first baseline sits below its margin-box top (CSS Flexbox §8.3). An item
     // with no line of text uses its bottom margin edge.
     let baseline_off = |c: &LayoutBox| -> Option<f32> {
-        let auto = c
-            .pseudo_style()
-            .or_else(|| c.node_id().and_then(|id| style_tree.get_style(id)))
-            .is_none_or(|s| s.align_self == AlignSelf::Auto);
+        let cs = c.pseudo_style().or_else(|| c.node_id().and_then(|id| style_tree.get_style(id)));
+        let auto = cs.is_none_or(|s| s.align_self == AlignSelf::Auto);
+        // Layout containment leaves an item with no baseline (CSS Containment §3.2), so
+        // one is synthesized from its border box, like an item with no text.
+        let contained = cs.is_some_and(|s| s.contain_layout);
         (style.align_items_baseline && auto).then(|| {
             let mb = c.dimensions.margin_box();
-            crate::inline::line_baseline(c, true).map_or(mb.height(), |b| b - mb.y())
+            let synthesized = || {
+                let bb = c.dimensions.border_box();
+                bb.y() + bb.height() - mb.y()
+            };
+            if contained {
+                synthesized()
+            } else {
+                crate::inline::line_baseline(c, true).map_or(mb.height(), |b| b - mb.y())
+            }
         })
     };
     for (li, line) in lines.iter().enumerate() {
@@ -1345,7 +1384,7 @@ pub(crate) fn estimate_flex_item_natural_width(
     if let Some(ref text) = lbox.text_content
         && lbox.children.is_empty()
     {
-        let trimmed = text.trim();
+        let trimmed = text.trim_matches(is_css_space);
         if trimmed.is_empty() {
             // Inter-element whitespace renders as one space inside an inline flow; account for
             // its advance so inline icon groups (e.g. two `<a>` icons separated by whitespace)
@@ -1367,7 +1406,7 @@ pub(crate) fn estimate_flex_item_natural_width(
             // Exact: the spaces around the run are part of the line; the caller drops the
             // ones at the very start and end of the line.
             let sp = nirvana_font::measure_run(&style.font, " ", style.font_size, style.letter_spacing);
-            let edges = u8::from(text.starts_with(char::is_whitespace)) + u8::from(text.ends_with(char::is_whitespace));
+            let edges = u8::from(text.starts_with(is_css_space)) + u8::from(text.ends_with(is_css_space));
             return (tw + sp * f32::from(edges) + h_chrome).min(max_w);
         }
         return (tw + 2.0 + h_chrome).min(max_w);
@@ -1403,7 +1442,7 @@ pub(crate) fn estimate_flex_item_natural_width(
             if !c_has_size
                 && c.children.is_empty()
                 && !c.is_replaced()
-                && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+                && c.text_content.as_deref().is_some_and(is_css_blank)
             {
                 continue;
             }
@@ -1430,7 +1469,7 @@ pub(crate) fn estimate_flex_item_natural_width(
         // Collapsible spaces at the start and end of a line, and runs of them, take no
         // room (CSS Text §4.1.2), so `<span> <b>x</b> </span>` is only as wide as `x`.
         let is_space = |c: &LayoutBox| {
-            c.children.is_empty() && !c.is_replaced() && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+            c.children.is_empty() && !c.is_replaced() && c.text_content.as_deref().is_some_and(is_css_blank)
         };
         let mut line_sum = 0.0f32;
         let mut max_line = 0.0f32;
@@ -1540,14 +1579,14 @@ fn estimate_min_word_width_inner(
     if let Some(ref txt) = lbox.text_content
         && lbox.children.is_empty()
     {
-        if txt.trim().is_empty() {
+        if is_css_blank(txt) {
             if honor_px_width || lbox.pseudo_style().is_some() {
                 return specified.unwrap_or(0.0);
             }
             return 0.0;
         }
         if nowrap {
-            let norm: String = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+            let norm: String = txt.split(is_css_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
             let w = nirvana_font::measure_run(
                 &style.font,
                 &norm,
@@ -1557,7 +1596,7 @@ fn estimate_min_word_width_inner(
             return w.min(260.0);
         }
         let mut widest = 0.0f32;
-        for word in txt.split_whitespace() {
+        for word in txt.split(is_css_space).filter(|w| !w.is_empty()) {
             let w = nirvana_font::measure_run(
                 &style.font,
                 word,

@@ -458,3 +458,33 @@ with `nirvana-harness shot <file> <png> 412 <h>`. Screenshots, before and after,
   in 262ms. Not a freeze a real site causes.
 - Checked with no bugs: tapping into email, password, search and message boxes focuses
   them, typing fills them, a password is masked.
+- Four WPT reftests the rendering thread saw failing on main (checkbox and radio stretch,
+  contain-layout-baseline-002, contain-size-064). Causes and fixes:
+  - Round 23 took the 1:1 ratio away from check boxes (correct), which had been the only
+    reason a `height:100%` check box grew to full width in a column flex box. Column
+    flex never stretched a form control's width (`flex.rs`, before laying out a stretched
+    column item: a `no_natural_ratio` box with `width:auto` gets `forced_width` of the
+    line, capped by min/max-width). This also makes text fields and buttons in a stacked
+    sign-in form fill the card, as in Chrome.
+  - Round 24's flex baseline alignment ignored `contain: layout`; such an item now gets
+    a baseline synthesized from its border box (`baseline_off` in `flex.rs`).
+  - `grid-area: 2 / 2` was parsed as the number 2 and dropped, so the item was
+    auto-placed. `nirvana_css::parser` now expands numeric `grid-area` into `grid-row`
+    and `grid-column` (`grid_area_side_placement`; `auto / auto` stays auto).
+  - Rust's `trim()` and `split_whitespace()` treat U+00A0 as white space, CSS does not.
+    A cell holding only `&nbsp;` measured 0 wide and `10&nbsp;km` could break between
+    number and unit. `block_flow_text::{is_css_space, is_css_blank}` now decide this in
+    `block_flow_text.rs`, `flex.rs` and `grid.rs`. Other layout files still use `trim()`
+    on text in about 50 places; not audited.
+  - Grid laid out every item in an area at least 1px wide, so an empty item in a
+    0-wide track painted a 1px strip (`grid.rs`, two `.max(1.0)` → `.max(0.0)`).
+  - contain-size-064 still differs by 2px: grid caps a `max-content` track at the
+    container's width (the size-contained inner grid is 0 wide), where Chrome lets it
+    overflow. Changing that touches how every grid fits a phone screen; left for the
+    rendering thread.
+  - Tests: `nirvana_layout/tests/wpt_regression_fixes_test.rs` (7, 6 fail without the
+    fixes). Reftests on grid, flexbox, contain and align (partial local checkout):
+    966 → 975 pass, none lost.
+- The missing-image `error` event test the languages thread reported does not fail on
+  main 53a8fa9: `image_lifecycle_test`, `image_navigation_test` and every image or
+  error test in the app, DOM and JS crates pass in debug and release.

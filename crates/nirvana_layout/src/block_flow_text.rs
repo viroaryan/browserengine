@@ -125,7 +125,19 @@ fn segment_breakable_tokens(segment: &str, preserve: bool, break_all: bool) -> V
         }
         return out;
     }
-    segment.split_whitespace().map(|s| (s.to_string(), true)).collect()
+    // Only CSS white space separates words (CSS Text §4.1): a no-break space joins them.
+    segment.split(is_css_space).filter(|s| !s.is_empty()).map(|s| (s.to_string(), true)).collect()
+}
+
+/// CSS document white space (CSS Text §4.1): space, tab, line feed, carriage return and
+/// form feed. Unlike `char::is_whitespace` it leaves out the no-break space.
+pub(crate) fn is_css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')
+}
+
+/// Text made only of CSS white space, which collapses away; `&nbsp;` is kept.
+pub(crate) fn is_css_blank(text: &str) -> bool {
+    text.chars().all(is_css_space)
 }
 
 pub(crate) fn flow_text_node(
@@ -153,7 +165,7 @@ pub(crate) fn flow_text_node(
         }
     }
 
-    if text.trim().is_empty() {
+    if is_css_blank(&text) {
         let space_w = measure_styled(font, " ", font_size, letter_spacing, rtl) + word_spacing;
         if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + space_w <= cursor.max_right {
             lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, space_w, line_h);
@@ -268,7 +280,7 @@ pub(crate) fn flow_text_node(
         let mut emitted_word = false;
         let break_all = style.word_break == WordBreak::BreakAll;
         for (word, space_before) in words {
-            if word.trim().is_empty() && !preserve {
+            if is_css_blank(&word) && !preserve {
                 continue;
             }
             let need_space = if break_all {
