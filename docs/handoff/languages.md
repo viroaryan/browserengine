@@ -131,6 +131,42 @@ it is (Aryan's `--release` and `dist` builds keep full optimisation); set
 `CARGO_INCREMENTAL=1` in the shell while iterating, and compare benchmark numbers only
 between builds made the same way. The lld linker gave no measurable gain here.
 
+## Round 8 (Jan 1): assembly for the AVIF decoder on phones
+
+Image decoders, one 1920x1080 photo each, best of 5, release, this x86 box, against the
+`image` crate (the usual Rust decoders):
+
+| Format | engine | image crate |
+|---|---|---|
+| AVIF | 368 ms | (no AVIF) |
+| JPEG baseline / progressive | 23 / 39 ms | 10 / 24 ms |
+| PNG | 38 ms | 22 ms |
+| WebP lossless / lossy | 42 / 85 ms | 33 / 87 ms |
+| GIF | 22 ms | 21 ms |
+
+AVIF is the outlier: a third of its instructions were `memset` inside rav1d's Rust
+inverse transform (`itx::inv_txfm_add`, a zeroed scratch buffer per block), plus CDEF
+and entropy decoding, all with no SIMD. rav1d carries dav1d's hand-written assembly
+behind its `asm` feature, which the engine had off.
+
+- x86-64 with the assembly: 368 -> 176 ms (instructions 8.9G -> 1.8G).
+- ARM64 (the phone build): the published `sqzer-rav1d` 0.1.0 package could not build it
+  at all, since its `exclude = ["*.h"]` left out `src/arm/asm-offsets.h`. The crate is now
+  vendored in `third_party/sqzer-rav1d` with that header from upstream rav1d at the same
+  commit, used through `[patch.crates-io]`; x86 and 32-bit ARM assembly removed
+  (`third_party/README.md`). `nirvana_gfx` turns `asm` on for `target_arch = "aarch64"`
+  only, so nothing needs nasm. It is assembled by the C toolchain `ring` already uses for
+  Android (checked here: `cargo build -p nirvana_gfx --target aarch64-linux-android`).
+- Same pixels: 14 AVIF files (the five test fixtures plus 4:2:0, 4:2:2, 4:4:4, 10-bit,
+  grey, alpha, PIL-encoded and the 1080p photo) decode byte-identical on ARM64 with and
+  without the assembly, and identical to x86 (ARM64 run in qemu-user).
+- Speed on ARM64: 1,767 -> 1,260 ms in qemu, which emulates NEON slowly, so this
+  understates a phone. Needs a check on a real phone.
+
+Next in this area: AVIF's own YUV to RGB conversion in `codec/avif.rs` (float per pixel,
+sampled through closures) is now about 20% of an AVIF decode; an integer path for the
+common 8-bit SDR case. Then JPEG and PNG, about 2x slower than the `image` crate.
+
 ## Next candidates
 
 1. Property IDs instead of strings in `Declaration.name` (style dispatch is a ~300-arm
