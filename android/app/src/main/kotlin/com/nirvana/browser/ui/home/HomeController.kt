@@ -3,6 +3,7 @@ package com.nirvana.browser.ui.home
 import android.app.Activity
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -181,6 +182,88 @@ object HomeController {
         cell.addView(tile)
         cell.addView(label)
         return cell
+    }
+
+    /** Search result pages aren't worth jumping back to; real pages are. */
+    fun isSearchResultsUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return ("?q=" in u || "&q=" in u) &&
+            listOf("google.", "duckduckgo.com", "bing.com", "search.brave.com", "ecosia.org").any { it in u }
+    }
+
+    /** Up to [max] recently visited pages, newest first, one per address, no search results. */
+    fun recentPages(history: List<com.nirvana.browser.data.HistoryItem>, max: Int = 6): List<com.nirvana.browser.data.HistoryItem> {
+        val seen = HashSet<String>()
+        return history.asSequence()
+            .filter { it.url.startsWith("http") && !isSearchResultsUrl(it.url) }
+            .filter { seen.add(it.url.substringBefore('#')) }
+            .take(max)
+            .toList()
+    }
+
+    /**
+     * "Jump back in": a sideways row of cards for recently visited pages, each with the
+     * site's logo, the page title and the site. Hidden when there is nothing to show.
+     */
+    fun renderRecent(
+        activity: Activity,
+        section: LinearLayout,
+        pages: List<com.nirvana.browser.data.HistoryItem>,
+        palette: BrowserPalette,
+        onOpenUrl: (String) -> Unit
+    ) {
+        section.removeAllViews()
+        if (pages.isEmpty()) {
+            section.visibility = View.GONE
+            return
+        }
+        section.visibility = View.VISIBLE
+        fun dp(v: Int) = Ui.dp(activity, v)
+        section.addView(Ui.text(activity, TextRole.LABEL, palette.secondaryText, "Jump back in").apply {
+            setPadding(dp(4), 0, 0, dp(10))
+        })
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, dp(8), dp(8))
+            clipToPadding = false
+            clipChildren = false
+        }
+        for (item in pages) {
+            val host = SiteIcons.hostOf(item.url) ?: item.url
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                val r = dp(18).toFloat()
+                background = Ui.ripple(palette, Ui.rounded(palette.surfaceBg, r, palette.borderColor, maxOf(1, Ui.dp(activity, 0.7f))), r)
+                elevation = dp(2).toFloat()
+                Ui.tintShadow(this, palette)
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                layoutParams = LinearLayout.LayoutParams(dp(168), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(10)
+                }
+                isClickable = true
+                contentDescription = "${item.title}, $host"
+                setOnClickListener { onOpenUrl(item.url) }
+            }
+            Ui.pressScale(card)
+            val logo = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+            }
+            SiteIcons.bind(logo, item.url, null, item.title, palette, fetch = false)
+            card.addView(logo)
+            card.addView(Ui.text(activity, TextRole.BODY_STRONG, palette.primaryText, item.title.ifBlank { host }, 2).apply {
+                setPadding(0, dp(10), 0, dp(2))
+                minLines = 2
+            })
+            card.addView(Ui.text(activity, TextRole.CAPTION, palette.secondaryText, host, 1))
+            row.addView(card)
+        }
+        section.addView(android.widget.HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            clipChildren = false
+            addView(row)
+        })
     }
 
     fun inferShortcutColorHex(url: String, storage: BrowserStorage): String =

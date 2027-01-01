@@ -17,3 +17,17 @@ class HomeGreetingTest {
         assertEquals(R.string.greeting_night, HomeController.greetingRes(23))
     }
 }
+
+class RecentPagesTest {
+    @Test
+    fun recentPagesSkipSearchResultsAndRepeats() {
+        val h = listOf(
+            com.nirvana.browser.data.HistoryItem("Q", "https://www.google.com/search?q=taj", 5),
+            com.nirvana.browser.data.HistoryItem("Taj Mahal", "https://en.wikipedia.org/wiki/Taj_Mahal", 4),
+            com.nirvana.browser.data.HistoryItem("Taj Mahal", "https://en.wikipedia.org/wiki/Taj_Mahal#History", 3),
+            com.nirvana.browser.data.HistoryItem("GitHub", "https://github.com/", 2)
+        )
+        val r = HomeController.recentPages(h)
+        assertEquals(listOf("https://en.wikipedia.org/wiki/Taj_Mahal", "https://github.com/"), r.map { it.url })
+    }
+}

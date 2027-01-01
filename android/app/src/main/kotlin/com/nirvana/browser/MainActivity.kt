@@ -113,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeBackdrop: com.nirvana.browser.ui.AuroraBackdropView
     private lateinit var homeEmblemHalo: FrameLayout
     private lateinit var tvHomeGreeting: TextView
+    private lateinit var recentSection: LinearLayout
     private lateinit var btnHomePrivateToggle: LinearLayout
     private lateinit var ivPrivateToggleIcon: ImageView
     private lateinit var tvPrivateToggleLabel: TextView
@@ -329,7 +330,10 @@ class MainActivity : AppCompatActivity() {
         setupBackDispatcher()
         initFirstTab()
         applyPrefsToUiAndEngine()
-        if (currentTab().isOnHome) animateHomeIn()
+        if (currentTab().isOnHome) {
+            renderRecentPages()
+            animateHomeIn()
+        }
         if (!siteRequests.onNotificationIntent(intent)) handleIncomingIntent(intent)
     }
 
@@ -408,6 +412,7 @@ class MainActivity : AppCompatActivity() {
         homeBackdrop = findViewById(R.id.homeBackdrop)
         homeEmblemHalo = findViewById(R.id.homeEmblemHalo)
         tvHomeGreeting = findViewById(R.id.tvHomeGreeting)
+        recentSection = findViewById(R.id.recentSection)
         btnHomePrivateToggle = findViewById(R.id.btnHomePrivateToggle)
         ivPrivateToggleIcon = findViewById(R.id.ivPrivateToggleIcon)
         tvPrivateToggleLabel = findViewById(R.id.tvPrivateToggleLabel)
@@ -1450,7 +1455,14 @@ class MainActivity : AppCompatActivity() {
         toolbarScrollBehavior.resetVisible()
         updateTabUiState()
         updateShieldBadge()
+        renderRecentPages()
         animateHomeIn()
+    }
+
+    /** "Jump back in" cards on the start page; never in private tabs. */
+    private fun renderRecentPages() {
+        val pages = if (currentTab().isIncognito) emptyList() else HomeController.recentPages(storage.getHistory())
+        HomeController.renderRecent(this, recentSection, pages, currentPalette()) { url -> navigateTo(url) }
     }
 
     /**

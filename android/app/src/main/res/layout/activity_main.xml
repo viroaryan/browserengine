@@ -395,6 +395,15 @@
                             android:orientation="vertical" />
                     </LinearLayout>
 
+                    <!-- Recently visited pages, a row of cards (filled in code) -->
+                    <LinearLayout
+                        android:id="@+id/recentSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:orientation="vertical"
+                        android:visibility="gone" />
+
                     <LinearLayout
                         android:id="@+id/cardShieldStatus"
                         android:layout_width="match_parent"
