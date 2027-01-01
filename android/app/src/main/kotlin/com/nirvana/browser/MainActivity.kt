@@ -330,6 +330,7 @@ class MainActivity : AppCompatActivity() {
         setupBackDispatcher()
         initFirstTab()
         applyPrefsToUiAndEngine()
+        applyWideLayout(resources.configuration.screenWidthDp)
         if (currentTab().isOnHome) {
             renderRecentPages()
             animateHomeIn()
@@ -637,6 +638,23 @@ class MainActivity : AppCompatActivity() {
         // Night mode can change while the browser is open (system theme, or a theme picked in
         // Settings); restyle in place instead of recreating and losing tab state.
         if (tabs.isNotEmpty()) applyPrefsToUiAndEngine()
+        applyWideLayout(newConfig.screenWidthDp)
+    }
+
+    /**
+     * On tablets, foldables and in landscape the start page keeps a readable column (560dp)
+     * and the floating bottom bar a thumb-sized width (520dp), centred, instead of stretching
+     * across the whole screen.
+     */
+    private fun applyWideLayout(screenWidthDp: Int) {
+        val column = homeLayout.getChildAt(0) ?: return
+        val side = ((screenWidthDp - 560) / 2).coerceAtLeast(20)
+        column.setPadding(Ui.dp(this, side), column.paddingTop, Ui.dp(this, side), column.paddingBottom)
+        (bottomNavBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = if (screenWidthDp > 560) Ui.dp(this, 520) else android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            bottomNavBar.layoutParams = lp
+        }
     }
 
     override fun onResume() {
