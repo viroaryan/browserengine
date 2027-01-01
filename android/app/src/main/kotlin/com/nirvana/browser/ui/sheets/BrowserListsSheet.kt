@@ -307,6 +307,38 @@ object BrowserListsSheet {
     fun emptyState(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
         empty(activity, p, icon, title, body)
 
+    /** One step of a tab's back history: what the page was called and where it was. */
+    class BackStep(val title: String, val url: String, val isSearch: Boolean)
+
+    /**
+     * The tab's back history, newest first (long-press on Back). [onPick] gets how many steps
+     * back the tapped page is: 1 for the previous page.
+     */
+    fun showBackHistory(activity: Activity, p: BrowserPalette, current: BackStep?, steps: List<BackStep>, onPick: (Int) -> Unit) {
+        val f = frame(activity, p, "Back history", fullHeight = steps.size > 6)
+        if (current != null) {
+            f.body.addView(Ui.text(activity, TextRole.LABEL, p.secondaryText, "You're on").apply {
+                setPadding(Ui.dp(activity, 20), Ui.dp(activity, 4), Ui.dp(activity, 20), Ui.dp(activity, 2))
+            })
+            f.body.addView(linkRow(activity, p, current.title, current.url, if (current.isSearch) "Search" else null,
+                fetchIcon = false, onOpen = { f.dialog.dismiss() }, onDelete = null).apply {
+                background = Ui.rounded(p.activeRowBg, Ui.dp(activity, 16).toFloat())
+                (layoutParams as? LinearLayout.LayoutParams)?.setMargins(Ui.dp(activity, 8), 0, Ui.dp(activity, 8), 0)
+            })
+            f.body.addView(Ui.text(activity, TextRole.LABEL, p.secondaryText, "Go back to").apply {
+                setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 2))
+            })
+        }
+        for ((i, step) in steps.withIndex()) {
+            f.body.addView(linkRow(activity, p, step.title, step.url, if (step.isSearch) "Search" else null,
+                fetchIcon = false, onOpen = {
+                    f.dialog.dismiss()
+                    onPick(i + 1)
+                }, onDelete = null))
+        }
+        f.dialog.show()
+    }
+
     private fun empty(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -337,7 +369,7 @@ object BrowserListsSheet {
         meta: String?,
         fetchIcon: Boolean,
         onOpen: () -> Unit,
-        onDelete: () -> Unit
+        onDelete: (() -> Unit)?
     ): View {
         val host = SiteIcons.hostOf(url) ?: url
         val remove = ImageView(activity).apply {
@@ -348,10 +380,10 @@ object BrowserListsSheet {
             layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40))
             background = Ui.ripple(p, null, Ui.dp(activity, 20).toFloat())
             contentDescription = "Remove $host"
-            setOnClickListener { onDelete() }
+            setOnClickListener { onDelete?.invoke() }
         }
         val subtitle = if (meta != null) "$host  ·  $meta" else host
-        val row = Ui.row(activity, p, null, title.ifBlank { host }, subtitle, remove, onClick = onOpen)
+        val row = Ui.row(activity, p, null, title.ifBlank { host }, subtitle, if (onDelete != null) remove else null, onClick = onOpen)
         row.setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 6), Ui.dp(activity, 8))
         // The site's logo on a small rounded tile, like the start page shortcuts.
         val tile = android.widget.FrameLayout(activity).apply {

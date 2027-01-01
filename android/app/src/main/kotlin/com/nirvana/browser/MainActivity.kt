@@ -911,6 +911,12 @@ class MainActivity : AppCompatActivity() {
         cardShieldStatus.setOnClickListener { showShieldDialog() }
 
         btnBack.setOnClickListener { navigateBack() }
+        btnBack.setOnLongClickListener {
+            if (currentTab().backStack.isEmpty()) return@setOnLongClickListener false
+            btnBack.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            showBackHistorySheet()
+            true
+        }
         btnForward.setOnClickListener { navigateForward() }
         btnHome.setOnClickListener {
             stopLoading()
@@ -1556,6 +1562,37 @@ class MainActivity : AppCompatActivity() {
             }
             showHomeScreen()
         }
+    }
+
+    /** Long-press on Back: the tab's earlier pages, to jump several steps at once. */
+    private fun showBackHistorySheet() {
+        val tab = currentTab()
+        val titles = storage.getHistory().associate { it.url to it.title }
+        fun stepOf(url: String, isSearch: Boolean, query: String, title: String?) = BrowserListsSheet.BackStep(
+            title = when {
+                isSearch && query.isNotEmpty() -> query
+                !title.isNullOrBlank() -> title
+                else -> SiteIcons.hostOf(url) ?: url
+            },
+            url = url,
+            isSearch = isSearch
+        )
+        val current = if (tab.isOnHome) null else stepOf(tab.url, tab.isSearchSerp, tab.searchQuery, tab.title)
+        val steps = tab.backStack.asReversed().take(25).map { stepOf(it.url, it.isSearchSerp, it.searchQuery, titles[it.url]) }
+        BrowserListsSheet.showBackHistory(this, currentPalette(), current, steps) { n -> jumpBack(n) }
+    }
+
+    /** Goes [stepsBack] pages back at once; the pages passed over move to Forward in order. */
+    private fun jumpBack(stepsBack: Int) {
+        val tab = currentTab()
+        if (stepsBack < 1 || stepsBack > tab.backStack.size) return
+        stopLoading()
+        tab.readerModeActive = false
+        if (!tab.isOnHome && tab.url.isNotEmpty()) {
+            tab.forwardStack.add(HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml))
+        }
+        repeat(stepsBack - 1) { tab.forwardStack.add(tab.backStack.removeAt(tab.backStack.lastIndex)) }
+        restoreHistoryStep(tab.backStack.removeAt(tab.backStack.lastIndex))
     }
 
     private fun navigateForward() {
