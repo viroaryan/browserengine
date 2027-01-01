@@ -2195,6 +2195,10 @@ fn paint_box_self(
                 if let Some(find) = form_state.find.as_ref()
                     && !rtl
                 {
+                    // The font's box, not the whole line, as browsers highlight.
+                    let f = &run.font.face.font;
+                    let content_h = (f.ascent(run.font_size) - f.descent(run.font_size)).max(run.font_size).min(run.rect.height());
+                    let top = run.rect.origin.y + (run.rect.height() - content_h) * 0.5;
                     for start in find_matches(&run.text, &find.query) {
                         let before: String = run.text.chars().take(start).collect();
                         let word: String = run.text.chars().skip(start).take(find.query.len()).collect();
@@ -2202,7 +2206,7 @@ fn paint_box_self(
                         let w = nirvana_font::measure_run(&run.font, &word, run.font_size, run.letter_spacing);
                         let active = find.active == Some((id, run_index, start));
                         list.push(DisplayCommand::SolidColor {
-                            rect: Rect::new(x, run.rect.origin.y, w.max(1.0), run.rect.height()),
+                            rect: Rect::new(x, top, w.max(1.0), content_h),
                             color: if active { FIND_ACTIVE } else { FIND_MATCH },
                         });
                     }
