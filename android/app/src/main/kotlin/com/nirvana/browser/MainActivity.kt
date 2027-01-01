@@ -2016,7 +2016,54 @@ class MainActivity : AppCompatActivity() {
             if (count >= 7) break
         }
 
+        if (!isUrl) suggestionsPanel.addView(buildOtherEnginesRow(query))
+
         suggestionsScroll.visibility = if (count > 0) View.VISIBLE else View.GONE
+    }
+
+    /** "Search with": one-tap chips that run this search once on another engine. */
+    private fun buildOtherEnginesRow(query: String): View {
+        val pal = currentPalette()
+        fun dp(v: Int) = Ui.dp(this, v)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(10))
+        }
+        row.addView(Ui.text(this, TextRole.LABEL, pal.secondaryText, "Search with", 1).apply {
+            setPadding(0, 0, dp(10), 0)
+        })
+        for (engine in SearchEngine.entries) {
+            if (engine == prefs.searchEngine) continue
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val r = dp(16).toFloat()
+                background = Ui.ripple(pal, Ui.rounded(pal.controlBg, r), r)
+                setPadding(dp(10), dp(6), dp(12), dp(6))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = dp(8) }
+                contentDescription = "Search ${engine.displayName} for $query"
+                isClickable = true
+                setOnClickListener {
+                    hideKeyboard()
+                    suggestionsScroll.visibility = View.GONE
+                    navigateTo(engine.searchUrl + URLEncoder.encode(query, "UTF-8"))
+                }
+            }
+            chip.addView(ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(6) }
+                SiteIcons.bind(this, engine.homeUrl, null, engine.displayName, pal, fetch = false)
+            })
+            chip.addView(Ui.text(this, TextRole.SUPPORTING, pal.primaryText, engine.displayName, 1))
+            Ui.pressScale(chip, 0.94f)
+            row.addView(chip)
+        }
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(row)
+        }
     }
 
     private fun buildSuggestionRow(
