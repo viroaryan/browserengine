@@ -71,7 +71,7 @@ jobs:
           chmod +x gradlew
           # Kotlin and Gradle errors also become annotations on the run, readable from the API.
           set -o pipefail
-          ./gradlew :app:assembleRelease :app:testDebugUnitTest -PnirvanaEngine=prebuilt --no-daemon 2>&1 | tee ../gradle.log || {
+          ./gradlew :app:assembleRelease :app:testDebugUnitTest :app:lintDebug -PnirvanaEngine=prebuilt --no-daemon 2>&1 | tee ../gradle.log || {
             grep -E -A3 '^e: |What went wrong' ../gradle.log | grep -v '^--' | head -60 | while IFS= read -r l; do echo "::error::$l"; done
             # Failed unit tests: class, test and the first line of the failure.
             python3 - <<'PY' || true
@@ -82,6 +82,8 @@ jobs:
                       msg = (fail.get("message") or fail.text or "").strip().splitlines()[:1]
                       print(f"::error::test {tc.get('classname')}.{tc.get('name')}: {msg[0] if msg else ''}")
           PY
+            # Lint errors (such as a call newer than minSdk), one line each.
+            grep -E ': Error: ' app/build/reports/lint-results-debug.txt 2>/dev/null | head -20 | while IFS= read -r l; do echo "::error::lint: $l"; done
             exit 1
           }
           mkdir -p ../out
