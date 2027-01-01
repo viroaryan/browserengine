@@ -551,6 +551,9 @@ object SmartSearchService {
     /**
      * Detects whether a loaded search page hit a JS-challenge or anti-bot wall rather than real results.
      */
+    /** Below this much visible text a google.com page holds no results (a bare shell). */
+    const val GOOGLE_EMPTY_PAGE_CHARS = 40
+
     fun isSearchWallOrEmpty(engine: SearchEngine, loadedUrl: String, pageText: String): Boolean {
         if (loadedUrl.contains("/enablejs") ||
             loadedUrl.contains("google.com/sorry") ||
@@ -575,7 +578,9 @@ object SmartSearchService {
             return true
         }
         return when (engine) {
-            SearchEngine.GOOGLE -> loadedUrl.contains("google.") && pageText.trim().length < 550
+            // Only a page with next to no text: the app reads at most 512 characters, so a
+            // longer bar ruled out every real results page.
+            SearchEngine.GOOGLE -> loadedUrl.contains("google.") && pageText.trim().length < GOOGLE_EMPTY_PAGE_CHARS
             SearchEngine.BRAVE, SearchEngine.ECOSIA -> pageText.trim().length < 220 || lower.contains("429") || lower.contains("403 forbidden")
             else -> false
         }

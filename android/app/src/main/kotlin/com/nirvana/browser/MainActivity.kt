@@ -178,6 +178,9 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         /** The largest file a page's file input takes. */
         const val MAX_UPLOAD_BYTES = 100L * 1024 * 1024
+
+        /** How long a search check's own script may run before the app judges its page. */
+        const val SEARCH_CHECK_WAIT_MS = 3000L
     }
 
     // The page's file inputs: one document, or several for `multiple`.
@@ -1320,11 +1323,26 @@ class MainActivity : AppCompatActivity() {
 
             var finalNavOk = navOk
             if (finalNavOk) {
-                for (hop in 0 until 2) {
-                    for (step in 0 until 4) {
-                        tabEngine.stepTimers(40L)
+                // Follow the page's own redirects. A search check (Google's, Startpage's)
+                // runs its script and then moves on to the results by itself, so while the
+                // page still reads as a check its timers keep running, up to
+                // SEARCH_CHECK_WAIT_MS, before the app judges it.
+                var hops = 0
+                var waitedMs = 0L
+                while (hops < 3) {
+                    tabEngine.stepTimers(40L)
+                    waitedMs += 40L
+                    val nextUrl = tabEngine.takeScriptNavigation()
+                    if (nextUrl == null) {
+                        if (waitedMs < 160L) continue
+                        val stillCheck = SmartSearchService.isSearchWallOrEmpty(
+                            engine, tabEngine.currentUrl ?: targetUrl, tabEngine.getPageTextSnippet(512)
+                        )
+                        if (!stillCheck || waitedMs >= SEARCH_CHECK_WAIT_MS) break
+                        if (navGeneration.get() != myGen) return@submit
+                        Thread.sleep(10L)
+                        continue
                     }
-                    val nextUrl = tabEngine.takeScriptNavigation() ?: break
                     val applyHop = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
                     if (!applyHop) return@submit
                     val hopSnap = tabEngine.beginNavPrefetch(nextUrl)
@@ -1332,16 +1350,27 @@ class MainActivity : AppCompatActivity() {
                     val applyCommit = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
                     finalNavOk = tabEngine.commitNavResult(hopRes, applyCommit)
                     if (!applyCommit || !finalNavOk) break
+                    hops++
+                    waitedMs = 0L
                 }
             }
 
             val snippet = if (finalNavOk) tabEngine.getPageTextSnippet(512) else ""
             val resolvedUrl = tabEngine.currentUrl ?: targetUrl
-            val useFallback = prefs.smartSearchFallback &&
+            val wantFallback = prefs.smartSearchFallback &&
                 (!finalNavOk || SmartSearchService.isSearchWallOrEmpty(engine, resolvedUrl, snippet))
+            val fallbackHtml = if (wantFallback) {
+                SmartSearchService.fetchFormattedChromeSerpHtml(query, engine, prefs.forceDarkWeb)
+            } else {
+                null
+            }
+            // When the app's own results fetch fails too, the engine's page stays: a check
+            // the person can answer on Google's own page beats an error page.
+            val useFallback = fallbackHtml != null &&
+                !(finalNavOk && SmartSearchService.isUnavailableSerpHtml(fallbackHtml))
 
             if (useFallback) {
-                val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine, prefs.forceDarkWeb)
+                val serpHtml = fallbackHtml.orEmpty()
                 tab.cachedHtml = serpHtml
                 tab.url = targetUrl
                 tabEngine.loadHtml(serpHtml, "")
