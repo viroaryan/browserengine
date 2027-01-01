@@ -79,6 +79,12 @@ pub fn parse_function_at(src: &str, at: Span, module: bool, strict: bool, is_dec
     p.peeked = None;
     p.tok = p.lexer.next_token()?;
     p.ctx.strict = strict || module;
+    // In a big script the functions nested in this one are read lazily too, as the script
+    // itself was (see `vm::LAZY_PARSE_MIN_BYTES`); this one's own body is parsed in full.
+    if !module && src.len() >= crate::vm::LAZY_PARSE_MIN_BYTES {
+        p.skip_bodies = true;
+        p.no_skip_next = true;
+    }
     p.function(false, is_decl, unnamed_decl)
 }
 
@@ -148,6 +154,9 @@ pub struct Parser<'a> {
     prev_open: bool,
     /// With `skip_bodies`: the next `function_rest` parses its body in full.
     no_skip: bool,
+    /// With `skip_bodies`: the next `function` parses its body in full (the function that
+    /// `parse_function_at` was asked for, whose nested functions may still be skipped).
+    no_skip_next: bool,
     /// The token after `tok`, lexed once and reused: (lexer state before it, token, state after).
     peeked: Option<(usize, Token, LexState)>,
     /// A primary expression already parsed by the arrow cover grammar, consumed by
@@ -199,6 +208,7 @@ impl<'a> Parser<'a> {
             skip_bodies: false,
             prev_open: false,
             no_skip: false,
+            no_skip_next: false,
             peeked: None,
             pending_primary: None,
             sub_stmt: false,
@@ -783,7 +793,12 @@ impl<'a> Parser<'a> {
         let mut names: Vec<Name> = Vec::new();
         // Whether a `/` here starts a regular expression rather than dividing.
         let mut regex_ok = true;
+        // Open parentheses: true when the `(` follows `if`, `while`, `for` or `with`, so
+        // that a `/` after its `)` starts a regular expression (`if (x) /re/.test(s)`).
+        let mut parens: Vec<bool> = Vec::new();
+        let mut after_cond_kw = false;
         loop {
+            let was_cond_kw = std::mem::take(&mut after_cond_kw);
             match &self.tok.kind {
                 TokenKind::Eof => return Ok(None),
                 TokenKind::PrivateName(_) => return Ok(None),
@@ -813,7 +828,12 @@ impl<'a> Parser<'a> {
                     self.tok = self.lexer.rescan_regex(&slash)?;
                     regex_ok = false;
                 }
-                TokenKind::Punct(p) => regex_ok = !matches!(p, Punct::RParen | Punct::RBracket | Punct::PlusPlus | Punct::MinusMinus),
+                TokenKind::Punct(Punct::LParen) => {
+                    parens.push(was_cond_kw);
+                    regex_ok = true;
+                }
+                TokenKind::Punct(Punct::RParen) => regex_ok = parens.pop().unwrap_or(false),
+                TokenKind::Punct(p) => regex_ok = !matches!(p, Punct::RBracket | Punct::PlusPlus | Punct::MinusMinus),
                 TokenKind::Template { tail, .. } => {
                     if !*tail {
                         open.push(true);
@@ -830,6 +850,7 @@ impl<'a> Parser<'a> {
                         name.as_str(),
                         "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do" | "else" | "yield" | "await"
                     );
+                    after_cond_kw = matches!(name.as_str(), "if" | "while" | "for" | "with");
                     names.push(name.clone());
                 }
                 _ => regex_ok = false,
@@ -1470,7 +1491,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             Some(name)
         };
-        self.no_skip = iife_like;
+        self.no_skip = iife_like || std::mem::take(&mut self.no_skip_next);
         let mut f = self.function_rest(start, is_async, is_generator, false)?;
         if f.strict && matches!(name.as_deref(), Some("eval" | "arguments")) {
             return Err(self.err(start, "a strict function cannot be named 'eval' or 'arguments'"));
@@ -1487,6 +1508,8 @@ impl<'a> Parser<'a> {
         is_generator: bool,
         is_method: bool,
     ) -> PResult<Function> {
+        // Taken here, before the parameters, whose default values may hold functions too.
+        let no_skip = std::mem::take(&mut self.no_skip);
         let ctx = Ctx {
             strict: self.ctx.strict,
             in_function: true,
@@ -1530,7 +1553,7 @@ impl<'a> Parser<'a> {
             if (p.ctx.strict || !simple || is_method) && has_duplicate_params(&params) {
                 return Err(p.err(start, "duplicate parameter name"));
             }
-            let skip = p.skip_bodies && !std::mem::take(&mut p.no_skip) && !is_method && !is_async && !is_generator;
+            let skip = p.skip_bodies && !no_skip && !is_method && !is_async && !is_generator;
             if skip {
                 let cp = p.checkpoint();
                 match p.skip_function_body() {

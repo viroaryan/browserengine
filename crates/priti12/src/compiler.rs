@@ -1699,7 +1699,10 @@ impl Compiler {
         }
         // `#name` references are checked against the enclosing classes while compiling
         // (an early error); a body that may hold one is compiled now.
-        if source.as_bytes()[func.span.start as usize..func.span.end as usize].contains(&b'#') {
+        // An unparsed body has none: reading it stops at a `#name`, and the body is parsed.
+        if !matches!(func.body, FunctionBody::Skipped(_))
+            && source.as_bytes()[func.span.start as usize..func.span.end as usize].contains(&b'#')
+        {
             return None;
         }
         let refs = Refs::take(&self.refs_cache, func);

@@ -1412,6 +1412,13 @@ impl JsRuntime {
             Ok(())
         };
 
+        // `window.event` holds the event while it is being dispatched (old scripts and
+        // inline handlers read it); the value before is put back afterwards, so nested
+        // dispatches and a page's own global `event` come out as they were.
+        let prev_window_event = crate::host::global_get(&mut self.vm, "event");
+        let _pin_prev = self.roots.pin(prev_window_event.as_object());
+        crate::host::global_set(&mut self.vm, "event", event.clone());
+        let phases = (|| -> Result<(), String> {
         // Phase 1: Capture (Window -> Document -> top-down ancestors)
         fire(self, EventTargetId::Window, 1, Some(true), false)?;
         if !stopped.get() {
@@ -1442,6 +1449,10 @@ impl JsRuntime {
                 fire(self, EventTargetId::Window, 3, Some(false), false)?;
             }
         }
+        Ok(())
+        })();
+        crate::host::global_set(&mut self.vm, "event", prev_window_event);
+        phases?;
 
         // Drain microtasks queued by click/event handlers (Promises, React state updates)
         self.flush_microtasks();

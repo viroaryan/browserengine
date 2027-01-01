@@ -126,6 +126,8 @@
       }
     }
   }
+  // Outside a dispatch `window.event` reads as undefined (it exists, as in browsers).
+  if (!('event' in g)) g.event = undefined;
   function dispatch(target, event) {
     if (!event || typeof event.type !== 'string') throw new TypeError('dispatchEvent: parameter 1 is not of type Event');
     if (!('_stop' in event)) { event._stop = false; event._stopNow = false; }
@@ -143,9 +145,16 @@
       if (path[path.length - 1] === doc) path.push(g);
     }
     event._path = path;
-    for (var i = path.length - 1; i > 0 && !event._stop; i--) fire(path[i], event, 1, true);
-    if (!event._stop) fire(path[0], event, 2, undefined);
-    if (event.bubbles) for (var j = 1; j < path.length && !event._stop; j++) fire(path[j], event, 3, false);
+    // `window.event` is the event being dispatched, and what it was before afterwards.
+    var prevWindowEvent = g.event;
+    g.event = event;
+    try {
+      for (var i = path.length - 1; i > 0 && !event._stop; i--) fire(path[i], event, 1, true);
+      if (!event._stop) fire(path[0], event, 2, undefined);
+      if (event.bubbles) for (var j = 1; j < path.length && !event._stop; j++) fire(path[j], event, 3, false);
+    } finally {
+      g.event = prevWindowEvent;
+    }
     event.eventPhase = 0;
     event.currentTarget = null;
     return !event.defaultPrevented;

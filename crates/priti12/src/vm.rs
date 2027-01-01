@@ -13267,13 +13267,38 @@ const SCRIPT_CACHE_MAX_ENTRIES: usize = 48;
 /// every reload, and parsing and compiling them was about half of a big page's script
 /// time. Each run gets a `fresh_copy` with inline caches of its own; the lazily compiled
 /// function bodies are shared. The least recently used entries go first.
+/// Scripts at least this big are parsed lazily, the way browsers parse them: the bodies of
+/// functions that are not called at once are read only for where they end (and the names
+/// they mention), and parsed when first called. Big scripts are bundles, where most
+/// functions never run during page load. Smaller scripts get the full parse, which reports
+/// every syntax error up front.
+pub(crate) const LAZY_PARSE_MIN_BYTES: usize = 128 * 1024;
+
+/// Parses and compiles a page script, lazily when it is big (see [`LAZY_PARSE_MIN_BYTES`]).
+/// If the lazy parse or its compile fails, the script gets the full parse, so a real
+/// syntax error is reported the same way as for any script. A syntax error inside a lazily
+/// parsed function body is thrown when that function is first called.
+fn compile_page_script(src: &str, name: Option<&str>, source: Rc<str>) -> Result<Rc<FunctionCode>, String> {
+    if src.len() >= LAZY_PARSE_MIN_BYTES
+        && let Ok(program) = crate::parser::parse_script_skipping(src)
+        && let Ok(code) = crate::compiler::compile_script_with_source(&program, name, Rc::clone(&source))
+    {
+        return Ok(code);
+    }
+    let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
+    crate::compiler::compile_script_with_source(&program, name, source).map_err(|e| format!("SyntaxError: {e}"))
+}
+
 fn compile_script_cached(src: &str, name: Option<&str>) -> Result<Rc<FunctionCode>, String> {
     use std::hash::{Hash, Hasher};
     thread_local! {
         static CACHE: std::cell::RefCell<Vec<CachedScript>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    if src.len() < SCRIPT_CACHE_MIN_BYTES || src.len() > SCRIPT_CACHE_BUDGET_BYTES / 2 {
+    if src.len() < SCRIPT_CACHE_MIN_BYTES {
         return Vm::precompile_script(src, name);
+    }
+    if src.len() > SCRIPT_CACHE_BUDGET_BYTES / 2 {
+        return compile_page_script(src, name, Rc::from(src));
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     src.hash(&mut h);
@@ -13291,9 +13316,7 @@ fn compile_script_cached(src: &str, name: Option<&str>) -> Result<Rc<FunctionCod
         return Ok(code);
     }
     let source: Rc<str> = Rc::from(src);
-    let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
-    let code = crate::compiler::compile_script_with_source(&program, name, Rc::clone(&source))
-        .map_err(|e| format!("SyntaxError: {e}"))?;
+    let code = compile_page_script(src, name, Rc::clone(&source))?;
     let run = code.fresh_copy();
     CACHE.with(|c| {
         let mut c = c.borrow_mut();

@@ -85,7 +85,6 @@ fn deeply_nested_blocks_are_a_syntax_error() {
 fn deeply_nested_conditionals_functions_and_templates() {
     for src in [
         format!("var x = {}1;", "a?b:".repeat(50_000)),
-        format!("{}{}", "function f(){".repeat(30_000), "}".repeat(30_000)),
         format!("`{}1{}`", "${`".repeat(30_000), "`}".repeat(30_000)),
         format!("var {} a {} = 1", "[".repeat(30_000), "]".repeat(30_000)),
         format!("{}1", "- ".repeat(100_000)),
@@ -97,6 +96,15 @@ fn deeply_nested_conditionals_functions_and_templates() {
         let out = run_built(src);
         assert!(out.starts_with("ERROR SyntaxError"), "{out}");
     }
+}
+
+#[test]
+fn deeply_nested_functions_in_a_big_script_are_read_as_deep_as_they_run() {
+    // 30,000 nested functions make a 390 KB script, which is parsed lazily: each body is
+    // parsed when its function is first called, so the nesting costs nothing up front.
+    let nested = format!("{}{}", "function f(){".repeat(30_000), "}".repeat(30_000));
+    assert_eq!(run_built(nested.clone()), "undefined");
+    assert_eq!(run_built(format!("{nested}; f(); 'ran'")), "ran");
 }
 
 #[test]

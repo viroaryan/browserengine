@@ -17,6 +17,38 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 51 (Jan 1 2027): big page scripts parsed lazily; window.event
+
+- Page scripts of 128 KB or more (`vm::LAZY_PARSE_MIN_BYTES`) go through
+  `parse_script_skipping` (round 50) in `vm::compile_page_script`, used by
+  `compile_script_cached` (so by `Vm::eval` / `eval_v`): bodies of plain functions not
+  called at once are parsed when first called. A failed lazy parse or compile falls back
+  to the full parse, so a real error is reported as before. The one visible difference:
+  a syntax error inside a body that never runs is not reported, and one in a body that
+  runs later is thrown as a SyntaxError at that call (browsers differ here too: V8's
+  preparser finds most of them up front). Smaller scripts, so all of test262, are
+  parsed in full as before.
+- `parse_function_at` (lazy compile of one function) skips the function's nested bodies
+  too when the source is that big (`Parser::no_skip_next` keeps the asked-for body
+  itself parsed). `no_skip` is now taken at the start of `function_rest`, before the
+  parameters, whose default values may hold functions.
+- `Compiler::lazy_function`: a skipped body no longer counts its `#` bytes (the skipper
+  stops at a real `#name`), so functions with `"#"` in a string stay lazy.
+- `skip_function_body`: a `/` after the `)` of `if (...)`, `while (...)`, `for (...)`
+  starts a regular expression.
+- typescript.js (9 MB) 452 -> 260 ms to load; whole page in the app's probe: TypeScript
+  page 650 -> 505 ms, d3 90 -> 69 ms, Babel 710 -> 650 ms, Prettier 135 -> 120 ms.
+- `window.event`: set while an event is dispatched, in the DOM prelude's `dispatch`
+  (script `dispatchEvent`/`click()`) and in `JsRuntime::dispatch_event_impl` (taps),
+  restored after; `'event' in window` and undefined outside a dispatch.
+- Test pages for 8 more libraries (Babel JSX + React, marked, Handlebars, RxJS, Lodash,
+  Moment, Day.js, Immutable, Zod, TypeScript, Prettier) in
+  /mnt/project-files/screenshots/js-engine/round51-pages; all pass.
+- robustness_test: 30,000 nested functions (390 KB) now run, as in browsers, instead
+  of being a nesting SyntaxError.
+
+Tests: `priti12/tests/round51_lazy_page_script_test.rs`, `nirvana_js/tests/window_event_test.rs`.
+
 ## Round 50 (Jan 1 2027): built-in scripts read without their function bodies
 
 - `parser::parse_script_skipping` and `Vm::precompile_builtin_script` (used by
