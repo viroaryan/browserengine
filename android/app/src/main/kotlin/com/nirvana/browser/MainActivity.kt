@@ -1662,7 +1662,23 @@ class MainActivity : AppCompatActivity() {
                     rebuildHomeShortcutsGrid()
                 }
             },
-            onAddShortcutClick = { showAddShortcutDialog() }
+            onAddShortcutClick = { showAddShortcutDialog() },
+            onOpenInNewTab = { url ->
+                createNewTab(currentTab().isIncognito)
+                navigateTo(url)
+            },
+            onEditShortcut = { idx ->
+                val list = storage.getShortcuts().toMutableList()
+                val old = list.getOrNull(idx) ?: return@renderShortcutsGrid
+                PageDialogs.showAddShortcutSheet(this, currentPalette(), old.title, old.url) { title, finalUrl ->
+                    val fresh = storage.getShortcuts().toMutableList()
+                    val at = fresh.indexOfFirst { it.url == old.url && it.title == old.title }.takeIf { it >= 0 } ?: return@showAddShortcutSheet
+                    fresh[at] = ShortcutItem(title, finalUrl, storage.inferIconKey(finalUrl), HomeController.inferShortcutColorHex(finalUrl, storage))
+                    storage.saveShortcuts(fresh)
+                    rebuildHomeShortcutsGrid()
+                    notice("Shortcut updated")
+                }
+            }
         )
     }
 

@@ -69,7 +69,9 @@ object HomeController {
         palette: BrowserPalette,
         onOpenUrl: (String) -> Unit,
         onRemoveShortcut: (Int) -> Unit,
-        onAddShortcutClick: () -> Unit
+        onAddShortcutClick: () -> Unit,
+        onOpenInNewTab: ((String) -> Unit)? = null,
+        onEditShortcut: ((Int) -> Unit)? = null
     ) {
         container.removeAllViews()
         if (!showShortcuts) {
@@ -82,13 +84,11 @@ object HomeController {
         for ((index, item) in shortcuts.take(MAX_SHORTCUTS).withIndex()) {
             cells += buildCell(activity, palette, item.title, onClick = { onOpenUrl(item.url) },
                 onLongClick = {
-                    androidx.appcompat.app.AlertDialog.Builder(activity)
-                        .setTitle(item.title)
-                        .setMessage(item.url)
-                        .setPositiveButton("Open") { _, _ -> onOpenUrl(item.url) }
-                        .setNegativeButton("Remove") { _, _ -> onRemoveShortcut(index) }
-                        .setNeutralButton("Cancel", null)
-                        .show()
+                    showShortcutActions(activity, item, palette,
+                        onOpen = { onOpenUrl(item.url) },
+                        onOpenInNewTab = onOpenInNewTab?.let { f -> { f(item.url) } },
+                        onEdit = onEditShortcut?.let { f -> { f(index) } },
+                        onRemove = { onRemoveShortcut(index) })
                 }) { icon -> SiteIcons.bind(icon, item.url, item.iconKey, item.title, palette) }
         }
         cells += buildCell(activity, palette, "Add", muted = true, onClick = onAddShortcutClick) { icon ->
@@ -182,6 +182,52 @@ object HomeController {
         cell.addView(tile)
         cell.addView(label)
         return cell
+    }
+
+    /** A long-pressed shortcut's sheet: its tile and address, then open, new tab, edit, remove. */
+    private fun showShortcutActions(
+        activity: Activity,
+        item: ShortcutItem,
+        palette: BrowserPalette,
+        onOpen: () -> Unit,
+        onOpenInNewTab: (() -> Unit)?,
+        onEdit: (() -> Unit)?,
+        onRemove: () -> Unit
+    ) {
+        val p = palette
+        fun dp(v: Int) = Ui.dp(activity, v)
+        val f = com.nirvana.browser.ui.sheets.BrowserListsSheet.frame(activity, p, item.title)
+        val head = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(20), dp(10))
+        }
+        val tile = FrameLayout(activity).apply {
+            background = Ui.rounded(p.controlBg, dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) }
+        }
+        val logo = ImageView(activity).apply { layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER) }
+        SiteIcons.bind(logo, item.url, item.iconKey, item.title, p, fetch = false)
+        tile.addView(logo)
+        head.addView(tile)
+        head.addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, item.url, 2).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        f.body.addView(head)
+        f.body.addView(Ui.insetDivider(activity, p, 0))
+        fun action(icon: Int, title: String, well: Int, color: Int = p.primaryText, run: () -> Unit) {
+            val row = Ui.row(activity, p, icon, title, titleColor = color, iconWell = well) {
+                f.dialog.dismiss()
+                run()
+            }
+            row.setPadding(dp(20), row.paddingTop, dp(20), row.paddingBottom)
+            f.body.addView(row)
+        }
+        action(R.drawable.ic_open_external, "Open", Ui.Wells.INDIGO, run = onOpen)
+        if (onOpenInNewTab != null) action(R.drawable.ic_add, "Open in new tab", Ui.Wells.VIOLET, run = onOpenInNewTab)
+        if (onEdit != null) action(R.drawable.ic_pin, "Edit shortcut", Ui.Wells.BLUE, run = onEdit)
+        action(R.drawable.ic_trash, "Remove from start page", Ui.Wells.RED, p.dangerColor, onRemove)
+        f.dialog.show()
     }
 
     /** Search result pages aren't worth jumping back to; real pages are. */
