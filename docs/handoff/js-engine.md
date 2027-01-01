@@ -17,6 +17,27 @@ this file holds the JS engine's status.
 - `cargo clippy --release -p priti12 --all-targets` must be clean (CI fails on warnings).
 - Never run `cargo fmt -p priti12` (the crate is not rustfmt-formatted; it would rewrite every file).
 
+## Round 60 (Jan 1 2027): YouTube search works by tap and typing
+
+- nirvana_style compute.rs / incremental.rs: `pointer-events: auto` was ignored (the
+  value does not arrive as a `Keyword`, and only keywords were read), so anything that
+  turns taps back on under `pointer-events: none` stayed dead: YouTube's whole top bar
+  (search, logo, menu), and overlay patterns on many sites. Every value but `none` now
+  clears the flag. The JS `getComputedStyle` said `auto` all along, so it looked right to
+  scripts.
+- The tap-handler focus fix (YouTube's search button focuses its box, and the engine
+  used to blur it after the tap) landed from another agent at the same time; I kept
+  theirs (`script_focused` / `adopt_script_focus`) and dropped mine at the rebase. My
+  test for it stays in the test file below.
+- site_steps example: `type:`, `enter:`, `save:`, `dl:<x>,<y>` (display-list structure
+  around hit boxes at a point) and `boxes:<tag>` (layout boxes) steps.
+- Checked live: YouTube search end to end (tap search, type, 12 suggestions, Enter opens
+  the results); the results feed loads more as it scrolls (17 -> 36 -> 54 videos).
+- For the rendering side: YouTube's search suggestion list has no background, so the
+  page shows through it.
+
+Tests: `nirvana_android/tests/tap_pointer_events_focus_test.rs`.
+
 ## Round 59 (Jan 1 2027): real taps are real events
 
 - runtime.rs `dispatch_event_impl`: events the engine delivers were plain objects, so

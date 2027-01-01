@@ -4420,9 +4420,9 @@ fn apply_declaration(
             }
         }
         "pointer-events" => {
-            if let PropertyValue::Keyword(k) = &decl.value {
-                computed.pointer_events_none = k.trim().eq_ignore_ascii_case("none");
-            }
+            // `auto` parses as a length-like `auto`, not a keyword: every value but `none`
+            // turns hit testing back on (YouTube's top bar is `none` then `auto`).
+            computed.pointer_events_none = matches!(&decl.value, PropertyValue::Keyword(k) if k.trim().eq_ignore_ascii_case("none"));
         }
         "visibility" => {
             if let PropertyValue::Keyword(k) = &decl.value {

@@ -4536,9 +4536,8 @@ fn apply_incremental_declaration(
             }
         }
         "pointer-events" => {
-            if let PropertyValue::Keyword(ref k) = decl.value {
-                computed.pointer_events_none = k.eq_ignore_ascii_case("none");
-            }
+            // Every value but `none` turns hit testing on; `auto` is not a keyword value.
+            computed.pointer_events_none = matches!(decl.value, PropertyValue::Keyword(ref k) if k.trim().eq_ignore_ascii_case("none"));
         }
         "isolation" => {
             if let PropertyValue::Keyword(ref k) = decl.value {
