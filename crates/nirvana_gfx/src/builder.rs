@@ -26,7 +26,50 @@ pub struct FormState {
     /// The word the keyboard is still composing: the field, and the word's start and
     /// length in characters. It is underlined, as browsers show it.
     pub composition: Option<(NodeId, usize, usize)>,
+    /// Find in page: every match of the words is highlighted, the current one brighter.
+    pub find: Option<FindPaint>,
 }
+
+/// What Find in page highlights: the words, lower-cased character by character, and the
+/// current match as (text node, index of its line run, first character in the run).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FindPaint {
+    pub query: Vec<char>,
+    pub active: Option<(NodeId, usize, usize)>,
+}
+
+/// The character positions where `query` (lower-cased by [`find_fold`]) starts in
+/// `text`, case-insensitively, without overlaps.
+pub fn find_matches(text: &str, query: &[char]) -> Vec<usize> {
+    let hay: Vec<char> = text.chars().map(find_fold).collect();
+    let mut out = Vec::new();
+    if query.is_empty() || hay.len() < query.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + query.len() <= hay.len() {
+        if hay[i..i + query.len()] == *query {
+            out.push(i);
+            i += query.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// One character as Find in page compares it: lower case (the first character of the
+/// lower-case form, so positions stay one to one), no-break space as a space.
+pub fn find_fold(c: char) -> char {
+    if c == '\u{a0}' {
+        return ' ';
+    }
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// Chrome's colours: yellow for a match, orange for the current one.
+const FIND_MATCH: Rgba = Rgba::new(255, 235, 59, 255);
+const FIND_ACTIVE: Rgba = Rgba::new(255, 150, 50, 255);
 
 /// Builds a `DisplayList` by traversing the layout tree in CSS 2.1 Appendix E painting order.
 pub fn build_display_list(
@@ -2148,7 +2191,26 @@ fn paint_box_self(
         // available font (layout puts it there); glyphs from a fallback font sit on it.
         let primary = text_line_font(dom, style_tree, id);
         if !layout_box.text_runs.is_empty() {
-            for run in &layout_box.text_runs {
+            for (run_index, run) in layout_box.text_runs.iter().enumerate() {
+                if let Some(find) = form_state.find.as_ref()
+                    && !rtl
+                {
+                    // The font's box, not the whole line, as browsers highlight.
+                    let f = &run.font.face.font;
+                    let content_h = (f.ascent(run.font_size) - f.descent(run.font_size)).max(run.font_size).min(run.rect.height());
+                    let top = run.rect.origin.y + (run.rect.height() - content_h) * 0.5;
+                    for start in find_matches(&run.text, &find.query) {
+                        let before: String = run.text.chars().take(start).collect();
+                        let word: String = run.text.chars().skip(start).take(find.query.len()).collect();
+                        let x = run.rect.origin.x + nirvana_font::measure_run(&run.font, &before, run.font_size, run.letter_spacing);
+                        let w = nirvana_font::measure_run(&run.font, &word, run.font_size, run.letter_spacing);
+                        let active = find.active == Some((id, run_index, start));
+                        list.push(DisplayCommand::SolidColor {
+                            rect: Rect::new(x, top, w.max(1.0), content_h),
+                            color: if active { FIND_ACTIVE } else { FIND_MATCH },
+                        });
+                    }
+                }
                 let face = &run.font.face.font;
                 let pface = primary.as_ref().map_or(face, |f| &f.face.font);
                 // Negative when the line height is less than the font's content area: the

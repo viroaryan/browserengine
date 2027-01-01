@@ -2215,6 +2215,9 @@ class MainActivity : AppCompatActivity() {
         if (q.isEmpty()) {
             lastFindTotal = 0
             tvFindCount.text = getString(R.string.find_count, 0, 0)
+            // Closing the bar (or emptying it) takes the highlights off the page.
+            nirvanaView.engine.clearFind()
+            nirvanaView.requestRender()
             return
         }
         val total = nirvanaView.engine.findInPage(q, findMatchIndex)
@@ -2224,8 +2227,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             val dispIdx = (findMatchIndex % total) + 1
             tvFindCount.text = getString(R.string.find_count, dispIdx, total)
-            nirvanaView.requestRender()
         }
+        // The highlights change either way (none left when nothing matches).
+        nirvanaView.requestRender()
     }
 
     private fun toggleReaderMode() {

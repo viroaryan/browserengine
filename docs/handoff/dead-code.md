@@ -1111,3 +1111,27 @@ What was fake or unused, and what it is now:
 - Tests: `next_field_test.rs` (2), `KeyboardSpecTest` (+1); `typing_events_test` expects
   the new info fields. Suite 4087 pass, 1 known; Kotlin CI and aarch64 clippy pass.
 - Screenshot: /mnt/project-files/browserengine-shots/round52-keyboard-next.png.
+
+## Round 53: Find in page highlights (Jan 1)
+- **Half fake:** `find_in_page` counted layout runs whose ASCII-lower-cased text contained
+  the words (two matches in a line counted once, `É`/`CAFÉ` and other scripts' capitals
+  never matched) and scrolled to the line; nothing was highlighted, so the user had to
+  find the word on the screen. Closing the bar did nothing. (`browser_ux_bridge`'s
+  find session, never called by the app, guessed highlight rects from byte ratios of
+  a box's width; it is still unused.)
+- `nirvana_gfx::builder`: `FindPaint` in `FormState` (the words, the current match as
+  text node, line run and start); `find_matches`/`find_fold` (character-wise Unicode
+  lower case, no-break space as space, no overlaps). The painter measures the text
+  before each match with `measure_run` and fills the font's box behind it: yellow
+  (255,235,59), the current match orange (255,150,50), as in Chrome.
+- Engine: `find_in_page` lists every occurrence in layout order (`collect_find_matches`),
+  wraps the index, scrolls only when the current match is outside the upper part of the
+  screen the keyboard leaves free, re-renders; an empty query or `clear_find` removes the
+  highlights; navigation clears them.
+- Kotlin: emptying or closing the find bar calls `NirvanaEngine.clearFind()`; a search
+  with no matches redraws too.
+- Tests: `find_in_page_test.rs` (3, pixel checks of the colours). Suite 4093 pass, 1
+  known; Kotlin CI and aarch64 clippy pass.
+- Screenshot: /mnt/project-files/browserengine-shots/round53-find-in-page-before-after.png.
+- Left: a match that spans two elements (`en<b>gine</b>`) or a line break is not found;
+  right-to-left runs are counted but not highlighted.
