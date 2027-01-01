@@ -822,12 +822,20 @@ class NirvanaEngine internal constructor(
         }
 
     /**
-     * Finds text matches across the active layout tree, scrolls to `matchIndex`, and returns total match count.
+     * Find in page: highlights every match of [query] (ignoring case), the [matchIndex]th
+     * brighter, scrolls it into view and returns how many there are.
      */
     @Synchronized
     fun findInPage(query: String, matchIndex: Int): Int {
         checkOpen()
         return nativeFindInPage(nativePtr, query, matchIndex)
+    }
+
+    /** Ends Find in page: the highlights go. */
+    @Synchronized
+    fun clearFind() {
+        if (nativePtr == 0L) return
+        nativeFindInPage(nativePtr, "", 0)
     }
 
     /**
