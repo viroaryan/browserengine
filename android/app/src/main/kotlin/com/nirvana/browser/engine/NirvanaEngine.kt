@@ -124,6 +124,7 @@ class NirvanaEngine internal constructor(
     @Synchronized
     fun beginNavPrefetch(url: String): Long {
         if (closed.get() || nativePtr == 0L) return 0L
+        applySystemProxy()
         return nativeBeginNavPrefetch(nativePtr, url)
     }
 
@@ -1221,6 +1222,30 @@ class NirvanaEngine internal constructor(
         @JvmStatic
         private external fun nativeWarmUpScriptEnvironment()
 
+        @JvmStatic
+        private external fun nativeSetProxy(host: String, port: Int, bypass: String)
+
+        private var lastProxy: String? = null
+
+        /**
+         * Hands the network's proxy (Android keeps the Wi-Fi proxy setting in these system
+         * properties and updates them when it changes) to the engine, so pages open on
+         * networks that reach the web only through a proxy. Cheap; run before each load.
+         */
+        @JvmStatic
+        fun applySystemProxy() {
+            val host = System.getProperty("https.proxyHost") ?: System.getProperty("http.proxyHost") ?: ""
+            val port = (System.getProperty("https.proxyPort") ?: System.getProperty("http.proxyPort"))?.toIntOrNull() ?: 0
+            val bypass = System.getProperty("http.nonProxyHosts") ?: ""
+            val key = "$host:$port|$bypass"
+            if (key == lastProxy) return
+            try {
+                nativeSetProxy(host, port, bypass)
+                lastProxy = key
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        }
+
         /**
          * Resolves [query] via the Rust `nirvana_net::search_engine` Chrome-header HTTP/2+zstd
          * pipeline for [providerName], returning a mobile-bounded SERP HTML string or null.
@@ -1284,6 +1309,7 @@ class NirvanaEngine internal constructor(
             NativeLibrary.ensure()
             ImageCodec.install()
             JsDialogs.install()
+            applySystemProxy()
         }
     }
 }

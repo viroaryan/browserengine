@@ -507,6 +507,28 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
         }
     });
     global_set(vm, "__nirvanaHttpSync", Value::Object(sync_fn));
+    // __nirvanaDataUrl(url) -> response | null: a `data:` URL read as fetch() and
+    // XMLHttpRequest do (Fetch §4.2 "scheme fetch"): status 200, its MIME type (text/plain;
+    // charset=US-ASCII when it names none), its bytes. Null when the URL is malformed,
+    // which the caller reports as a network error.
+    let data_fn = host_fn(vm, "__nirvanaDataUrl", 1, move |vm, _this, args, _| {
+        let url = arg_str(vm, args, 0)?;
+        let Some(payload) = url.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &url[5..]) else {
+            return Ok(Value::Null);
+        };
+        if payload.len() > MAX_BODY_BYTES * 2 {
+            return Ok(Value::Null);
+        }
+        match nirvana_net::handler::process_data_url(payload) {
+            Ok((body, mime)) => {
+                let mut resp = nirvana_net::Response::ok(body, Some(mime));
+                resp.final_url = Some(url.clone());
+                Ok(response_to_js(vm, &resp, "basic"))
+            }
+            Err(_) => Ok(Value::Null),
+        }
+    });
+    global_set(vm, "__nirvanaDataUrl", Value::Object(data_fn));
     if let Err(e) = eval_cached_prelude!(vm, NET_PRELUDE, "nirvana:net_prelude") {
         eprintln!("nirvana_js: network prelude failed: {e}");
     }
