@@ -1783,6 +1783,10 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onAddShortcutClick = { showAddShortcutDialog() },
+            onMoveShortcut = { from, to ->
+                storage.saveShortcuts(HomeController.moved(storage.getShortcuts(), from, to))
+                rebuildHomeShortcutsGrid()
+            },
             onOpenInNewTab = { url ->
                 createNewTab(currentTab().isIncognito)
                 navigateTo(url)

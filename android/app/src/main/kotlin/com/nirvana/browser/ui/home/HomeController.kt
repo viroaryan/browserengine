@@ -71,7 +71,8 @@ object HomeController {
         onRemoveShortcut: (Int) -> Unit,
         onAddShortcutClick: () -> Unit,
         onOpenInNewTab: ((String) -> Unit)? = null,
-        onEditShortcut: ((Int) -> Unit)? = null
+        onEditShortcut: ((Int) -> Unit)? = null,
+        onMoveShortcut: ((from: Int, to: Int) -> Unit)? = null
     ) {
         container.removeAllViews()
         if (!showShortcuts) {
@@ -81,6 +82,7 @@ object HomeController {
         container.visibility = View.VISIBLE
 
         val cells = mutableListOf<View>()
+        val shownCount = shortcuts.take(MAX_SHORTCUTS).size
         for ((index, item) in shortcuts.take(MAX_SHORTCUTS).withIndex()) {
             cells += buildCell(activity, palette, item.title, onClick = { onOpenUrl(item.url) },
                 onLongClick = {
@@ -88,6 +90,8 @@ object HomeController {
                         onOpen = { onOpenUrl(item.url) },
                         onOpenInNewTab = onOpenInNewTab?.let { f -> { f(item.url) } },
                         onEdit = onEditShortcut?.let { f -> { f(index) } },
+                        onMoveEarlier = if (index > 0) onMoveShortcut?.let { f -> { f(index, index - 1) } } else null,
+                        onMoveLater = if (index < shownCount - 1) onMoveShortcut?.let { f -> { f(index, index + 1) } } else null,
                         onRemove = { onRemoveShortcut(index) })
                 }) { icon -> SiteIcons.bind(icon, item.url, item.iconKey, item.title, palette) }
         }
@@ -184,7 +188,7 @@ object HomeController {
         return cell
     }
 
-    /** A long-pressed shortcut's sheet: its tile and address, then open, new tab, edit, remove. */
+    /** A long-pressed shortcut's sheet: its tile and address, then open, new tab, edit, move, remove. */
     private fun showShortcutActions(
         activity: Activity,
         item: ShortcutItem,
@@ -192,6 +196,8 @@ object HomeController {
         onOpen: () -> Unit,
         onOpenInNewTab: (() -> Unit)?,
         onEdit: (() -> Unit)?,
+        onMoveEarlier: (() -> Unit)?,
+        onMoveLater: (() -> Unit)?,
         onRemove: () -> Unit
     ) {
         val p = palette
@@ -226,8 +232,18 @@ object HomeController {
         action(R.drawable.ic_open_external, "Open", Ui.Wells.INDIGO, run = onOpen)
         if (onOpenInNewTab != null) action(R.drawable.ic_add, "Open in new tab", Ui.Wells.VIOLET, run = onOpenInNewTab)
         if (onEdit != null) action(R.drawable.ic_pin, "Edit shortcut", Ui.Wells.BLUE, run = onEdit)
+        if (onMoveEarlier != null) action(R.drawable.ic_back, "Move earlier", Ui.Wells.TEAL, run = onMoveEarlier)
+        if (onMoveLater != null) action(R.drawable.ic_forward, "Move later", Ui.Wells.TEAL, run = onMoveLater)
         action(R.drawable.ic_trash, "Remove from start page", Ui.Wells.RED, p.dangerColor, onRemove)
         f.dialog.show()
+    }
+
+    /** [list] with the item at [from] moved to [to]; out-of-range moves leave it as it is. */
+    fun <T> moved(list: List<T>, from: Int, to: Int): List<T> {
+        if (from !in list.indices || to !in list.indices || from == to) return list
+        val m = list.toMutableList()
+        m.add(to, m.removeAt(from))
+        return m
     }
 
     /** Search result pages aren't worth jumping back to; real pages are. */
