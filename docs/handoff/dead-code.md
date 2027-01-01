@@ -1032,3 +1032,33 @@ What was fake or unused, and what it is now:
   JSON invalid).
 - Tests: `nirvana_android/tests/link_target_test.rs` (2). Suite 4056 pass, 1 known;
   Kotlin and aarch64 clippy pass on CI (wip/deadcode-round-49).
+
+## Round 50: downloads, and video/audio addresses (Jan 1)
+- **There was no download at all.** A link to a zip, an APK, an office file or any
+  `Content-Disposition: attachment` response was parsed as a page and showed its bytes
+  as garbage text (and became the tab's page and a history entry).
+- `document_viewer::download_offer`: an attachment, or a type no page view shows
+  (archives, APKs, installers, `application/vnd.*` office files, fonts, unsniffable
+  `octet-stream`), over http(s), is a download: JSON `{"url","filename","mime","size"}`
+  with the name from `filename*=` (RFC 8187 UTF-8) or `filename=`, else the address,
+  made safe (`safe_file_name`: no folders, reserved or control characters, not hidden,
+  at most 120 characters). `fetch_navigation_offline_safe` returns it as
+  `PreparedNavigation::download`; committing it (JNI and `apply_prepared_navigation*`)
+  keeps the page and history and leaves `pending_download`
+  (`take_download_offer`, JNI `nativeTakeDownloadOffer`).
+- Kotlin `engine/Downloads.kt`: the system `DownloadManager` with the tab's cookies
+  (so signed-in downloads work), progress and "open" in its notification; to the shared
+  Downloads folder on Android 10+, the app's own Downloads folder before (the shared one
+  needs a storage permission). `MainActivity.loadUrlInternal` restores the tab (page,
+  home screen, omnibox, the back entry it pushed) and shows "Downloading name".
+- **A video or audio address** (`video/*`, `audio/*`) now opens a player page
+  (`ViewerKind::Media`, `<video controls>` on black; a tap plays it in the app's player)
+  instead of garbage.
+- Also fixed the lint error on main that failed CI's Kotlin job
+  (`BrowserListsSheet.kt`: `importantForAutofill` needs API 26; now guarded).
+- Tests: `nirvana_android/tests/downloads_test.rs` (3). Suite 4070 pass, 1 known; Kotlin
+  compile/tests/lint and aarch64 clippy pass on CI (wip/deadcode-round-50).
+- Left: the engine's navigation fetch still reads the whole file before it knows it is a
+  download (the download manager then fetches it again); `<a download>` and `blob:`/
+  `data:` downloads ("Export CSV" buttons in web apps) are not handled; POST results
+  that are files are not downloaded.

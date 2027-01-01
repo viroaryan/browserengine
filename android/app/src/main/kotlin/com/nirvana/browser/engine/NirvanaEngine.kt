@@ -458,6 +458,16 @@ class NirvanaEngine internal constructor(
         return nativeVideoLayers(nativePtr)
     }
 
+    /**
+     * The file the last navigation turned out to be, once, as JSON
+     * (`{"url","filename","mime","size"}`): the page stayed, and the app downloads it.
+     */
+    @Synchronized
+    fun takeDownloadOffer(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeDownloadOffer(nativePtr)
+    }
+
     /** The `Cookie` header this browser sends to [url], for media the player fetches. */
     @Synchronized
     fun cookieHeader(url: String): String? {
@@ -959,6 +969,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeGetRuntimeHealthJson(enginePtr: Long): String?
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
+    private external fun nativeTakeDownloadOffer(enginePtr: Long): String?
     private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)
     private external fun nativeClearStorage(enginePtr: Long)
     private external fun nativeClearImageCache(enginePtr: Long)

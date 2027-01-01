@@ -869,6 +869,26 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeChoos
     jboolean::from(result.unwrap_or(false))
 }
 
+/// The file the last navigation turned out to be (JSON `{"url","filename","mime","size"}`),
+/// once, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeDownloadOffer(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine_mut(engine_ptr, NirvanaEngine::take_download_offer).flatten() else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// The caret's position in the focused field, in characters, or -1.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFocusedCaret(
@@ -1794,6 +1814,11 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
             return 0;
         };
 let committed = match *boxed {
+            // A file to download: the page and the history stay as they are.
+            Ok(prepared) if prepared.download.is_some() => {
+                engine.pending_download = prepared.download;
+                0
+            }
             Ok(prepared) => {
                 // Paint now; the page's scripts run on the next timer tick, once this frame
                 // is on screen and the tab lock has been let go.

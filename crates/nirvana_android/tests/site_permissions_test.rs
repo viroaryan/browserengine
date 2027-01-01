@@ -23,6 +23,7 @@ fn open(manager: &mut TabManager, id: TabId, url: &str) {
     let nav = PreparedNavigation {
         final_url: Url::parse(url).expect("url"),
         dom: DomTree::new(),
+        download: None,
         page_title: None,
         parse_time_ms: 0.0,
         csp_policy: None,

@@ -428,6 +428,9 @@ pub struct NirvanaEngine {
     crash_reason: Option<String>,
     last_budget_report: Option<String>,
     pub last_nav_error: Option<String>,
+    /// A file the last navigation turned out to be, for the app to download (JSON, see
+    /// [`crate::document_viewer::download_offer`]); the current page stays.
+    pub pending_download: Option<String>,
     pub scale_factor: f32,
     /// Page zoom from the document's `<meta name="viewport">`: device CSS width divided
     /// by the layout viewport width (1.0 for `width=device-width`, about 0.42 for a page
@@ -529,6 +532,9 @@ pub struct DiscoveredScript {
 pub struct PreparedNavigation {
     pub final_url: Url,
     pub dom: DomTree,
+    /// The response is a file to save, not a page (JSON offer): committing it keeps the
+    /// current page and leaves the offer in [`NirvanaEngine::pending_download`].
+    pub download: Option<String>,
     pub page_title: Option<String>,
     pub parse_time_ms: f32,
     pub csp_policy: Option<nirvana_net::security::CspPolicy>,
@@ -730,6 +736,7 @@ impl NirvanaEngine {
             crash_reason: None,
             last_budget_report: None,
             last_nav_error: None,
+            pending_download: None,
             scale_factor: 1.0,
             page_zoom: 1.0,
             content_is_app_html: true,
@@ -2143,8 +2150,17 @@ impl NirvanaEngine {
 
     /// Commits an off-thread `PreparedNavigation` into engine state and renders the page.
     pub fn apply_prepared_navigation(&mut self, nav: PreparedNavigation) {
+        if nav.download.is_some() {
+            self.pending_download = nav.download;
+            return;
+        }
         self.begin_prepared_navigation(nav, false);
         self.run_pending_page_scripts();
+    }
+
+    /// The file the last navigation turned out to be, once: the app downloads it.
+    pub fn take_download_offer(&mut self) -> Option<String> {
+        self.pending_download.take()
     }
 
     /// Commits a fetched page the way a browser shows one: the parsed HTML and CSS are laid
@@ -2152,6 +2168,10 @@ impl NirvanaEngine {
     /// ([`Self::step_timers`]), after that first frame is on screen. A heavy script then
     /// delays only what it changes, not the whole page.
     pub fn apply_prepared_navigation_progressive(&mut self, nav: PreparedNavigation) {
+        if nav.download.is_some() {
+            self.pending_download = nav.download;
+            return;
+        }
         self.begin_prepared_navigation(nav, true);
     }
 
@@ -8043,6 +8063,34 @@ impl TrackingParamStripper {
     }
 }
 
+/// A navigation with nothing to show: `about:` pages, and a file to download.
+fn empty_navigation(url: Url) -> PreparedNavigation {
+    PreparedNavigation {
+        final_url: url,
+        dom: DomTree::new(),
+        download: None,
+        page_title: None,
+        parse_time_ms: 0.0,
+        csp_policy: None,
+        cross_origin_isolated: false,
+        raw_set_cookies: Vec::new(),
+        external_stylesheets: Vec::new(),
+        external_stylesheet_sources: Vec::new(),
+        external_stylesheet_urls: Vec::new(),
+        decoded_images: Vec::new(),
+        animated_images: Vec::new(),
+        ordered_scripts: Vec::new(),
+        prefetched_modules: Vec::new(),
+        loaded_web_fonts: Vec::new(),
+        blocked_delta: 0,
+        budget_truncations: Vec::new(),
+        http_status: 0,
+        load_breakdown: String::new(),
+        script_downloads: None,
+        late_web_fonts: None,
+    }
+}
+
 pub fn fetch_navigation_offline_safe(
     url_str: &str,
     snap: &NavSnapshot,
@@ -8076,30 +8124,7 @@ pub fn fetch_navigation_offline_safe(
     }
 
     if url.scheme().eq_ignore_ascii_case("about") {
-        let empty = DomTree::new();
-        return Ok(PreparedNavigation {
-            final_url: url,
-            dom: empty,
-            page_title: None,
-            parse_time_ms: 0.0,
-            csp_policy: None,
-            cross_origin_isolated: false,
-            raw_set_cookies: Vec::new(),
-            external_stylesheets: Vec::new(),
-            external_stylesheet_sources: Vec::new(),
-            external_stylesheet_urls: Vec::new(),
-            decoded_images: Vec::new(),
-            animated_images: Vec::new(),
-            ordered_scripts: Vec::new(),
-            prefetched_modules: Vec::new(),
-            loaded_web_fonts: Vec::new(),
-            blocked_delta: 0,
-            budget_truncations: Vec::new(),
-            http_status: 0,
-            load_breakdown: String::new(),
-            script_downloads: None,
-            late_web_fonts: None,
-        });
+        return Ok(empty_navigation(url));
     }
 
     let ua = if snap.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
@@ -8190,7 +8215,24 @@ pub fn fetch_navigation_offline_safe(
         break;
     }
 
-    // A picture, text file or PDF is shown in a document the browser builds for it.
+    // A file to save (an attachment, an archive, an app) is downloaded, and the current
+    // page stays.
+    if resp.status < 400
+        && let Some(offer) = crate::document_viewer::download_offer(
+            &url,
+            resp.headers.get("content-type").map(String::as_str),
+            resp.headers.get("content-disposition").map(String::as_str),
+            resp.headers.get("content-length").and_then(|v| v.trim().parse().ok()),
+            &resp.body,
+        )
+    {
+        let mut nav = empty_navigation(url);
+        nav.download = Some(offer);
+        nav.http_status = resp.status;
+        return Ok(nav);
+    }
+
+    // A picture, text file, PDF or video is shown in a document the browser builds for it.
     let viewer = crate::document_viewer::classify(resp.headers.get("content-type").map(String::as_str), &resp.body);
     let mut decoded = if viewer.is_some() { String::new() } else { resp.decoded_text() };
 
@@ -8277,6 +8319,10 @@ pub fn fetch_navigation_offline_safe(
             &url,
             resp.headers.get("content-type").map(String::as_str),
             &resp.decoded_text(),
+        )),
+        Some(crate::document_viewer::ViewerKind::Media) => Some(crate::document_viewer::media_document(
+            &url,
+            resp.headers.get("content-type").map(String::as_str),
         )),
         Some(crate::document_viewer::ViewerKind::Pdf) => {
             let view = crate::document_viewer::pdf_document(&url, &resp.body, snap.viewport_w);
@@ -8733,6 +8779,7 @@ pub fn fetch_navigation_offline_safe(
     Ok(PreparedNavigation {
         final_url: url,
         dom,
+        download: None,
         page_title,
         parse_time_ms,
         csp_policy,
